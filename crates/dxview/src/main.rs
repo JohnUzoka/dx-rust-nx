@@ -614,6 +614,8 @@ fn main() {
         // Else the usual Steam / GOG / Heroic places (Steam Deck included).
         .or_else(|| unreal_pkg::gamedir::detect().map(|p| p.display().to_string()))
         .unwrap_or_else(|| r"C:\Games\Deus Ex".to_string());
+    // The Switch: the game folder found under another name or a level too deep (horizon.rs).
+    let root = horizon::game_folder(root);
     // Mods (unreal_pkg::mods): the launcher's Mods page writes Mod.<id>= / ModOn.<id>= lines in launcher.txt (Lay D
     // Denton's older LDDPPath= still counts). Overlays (Lay D Denton) are laid over the game folder, addons searched
     // after it, HD texture packs used texture by texture. DXVIEW_MOD (';'-separated folders) adds overlays for tests.
@@ -735,6 +737,7 @@ fn main() {
     let level = match dx_level::load_level(&PathBuf::from(&root), &map) {
         Ok(l) => l,
         Err(e) => {
+            horizon::cant_start(&root, &e.to_string());
             eprintln!("ERROR: {e}\nUsage: dxview.exe [\"C:\\Games\\Deus Ex\"] [map.dx]");
             eprintln!("Press Enter to close.");
             let _ = std::io::stdin().read_line(&mut String::new());

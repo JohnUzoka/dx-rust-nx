@@ -1,4 +1,4 @@
-DX RUST for Nintendo Switch 0.1.0
+DX RUST for Nintendo Switch 0.1.1
 =================================
 
 DX RUST (https://github.com/Grissyelda/dx-rust) is Deus Ex rebuilt from the ground up on a modern engine (Rust and
@@ -10,8 +10,10 @@ Install
 -------
 1. Extract the archive to the root of the SD card: it puts dxview.nro, launcher.txt and this file in
    sdmc:/switch/dxview/.
-2. Copy your Deus Ex folder (the one holding System, Maps, Textures, Music and Sounds) to sdmc:/switch/dxview/DeusEx/.
-   launcher.txt points the game there; change its GamePath= line if you put it elsewhere.
+2. Copy your Deus Ex folder (the one holding System, Maps, Textures, Music and Sounds; from Steam it is
+   steamapps/common/Deus Ex) to sdmc:/switch/dxview/DeusEx/, so that sdmc:/switch/dxview/DeusEx/Maps/DX.dx is there.
+   launcher.txt points the game there; change its GamePath= line if you put it elsewhere. A folder left under another
+   name ("Deus Ex") or a level too deep is found too, and if the game finds none it says so on the screen.
 3. Start it from the Homebrew Menu in title-override mode (hold R while starting a game) or from a forwarder. It
    needs a game's memory: started from the album it has too little.
 
@@ -24,6 +26,7 @@ The face buttons go by their letters, as on the Switch: A confirms and B goes ba
   D-pad up: augmentation wheel (hold), down: flashlight, left / right: belt
   Minus: inventory (hold: goals)    Plus: menu
   B also closes a newspaper's, book's or datacube's text (so does opening the inventory or the menu).
+  In a conversation the D-pad moves through the choices, and A or B picks one.
   A on a text box (a computer's login, an ATM, the new game's name) or on Add Note opens the Switch's keyboard.
 Settings > Enhancements > Controller has the layout picture, the look sensitivity, the dead zone and Aiming
 Sensitivity (the stick's speed through a scope: every choice but Unchanged slows it with the zoom, for sniping);
@@ -48,13 +51,14 @@ settings and saves stay as they are. A no_update_check line in options.txt turns
 
 Known limits
 ------------
-- Played on a Switch so far: the title, the intro and Liberty Island. Other maps should work but are untested there.
+- Played on a Switch so far: the title, the intro, Liberty Island and UNATCO HQ. Other maps should work but are
+  untested there.
 - Handheld, VSync on: the title holds 60 fps; Liberty Island runs at about 42-48 fps.
 
 Source
 ------
-This build is DX RUST's port branch, tag switch-v0.1.0 of https://github.com/JohnUzoka/dx-rust-nx (the port's code in
-crates/dxview/src/horizon.rs and switch/: build script, patches), with bevy-horizon at commit 2521ac7
+This build is DX RUST's port branch, tag switch-v0.1.1 of https://github.com/JohnUzoka/dx-rust-nx (the port's code in
+crates/dxview/src/horizon.rs and switch/: build script, patches), with bevy-horizon at commit ff4002f
 (https://github.com/JohnUzoka/bevy-horizon, branch splash), whose patches/mesa-switch/ and nvk/BUILD_INFO name the
 Mesa it carries. DX RUST is free software under the GNU GPL, version 3 or later (the LICENSE file in its repository).
 

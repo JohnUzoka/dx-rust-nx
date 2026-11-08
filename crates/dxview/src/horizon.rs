@@ -608,6 +608,86 @@ pub fn type_into(edit: &mut crate::menuui::Edit, header: &str, password: bool, f
     }
 }
 
+/// The game folder for `root`, launcher.txt's `GamePath` (main.rs): `root` if the game is there, else on the Switch the
+/// first folder within two levels of the NRO's that holds it (`find_game`), so a Deus Ex folder copied under Steam's
+/// name ("Deus Ex"), one level too deep or straight beside the NRO still starts. With no game anywhere there, and off
+/// the Switch, `root`: the load fails and `cant_start` says why.
+pub fn game_folder(root: String) -> String {
+    #[cfg(target_os = "horizon")]
+    {
+        if holds_game(std::path::Path::new(&root)) {
+            return root;
+        }
+        let base = std::env::current_dir().unwrap_or_default();
+        match find_game(&base) {
+            Some(found) => {
+                eprintln!("[DX RUST] game files: none in {root} (launcher.txt's GamePath); using {}", found.display());
+                return found.display().to_string();
+            }
+            None => eprintln!("[DX RUST] game files: none in {root}, nor within two folders of {}", base.display()),
+        }
+    }
+    root
+}
+
+/// Whether `dir` holds Deus Ex: the map the game opens first, and the folder of its code.
+#[cfg_attr(not(any(target_os = "horizon", test)), allow(dead_code))]
+fn holds_game(dir: &std::path::Path) -> bool {
+    dir.join("Maps").join("DX.dx").is_file() && dir.join("System").is_dir()
+}
+
+/// The first folder that holds the game at `base` or within two levels below it, the shallowest first and by name.
+#[cfg_attr(not(any(target_os = "horizon", test)), allow(dead_code))]
+fn find_game(base: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut level = vec![base.to_path_buf()];
+    for depth in 0..=2 {
+        if let Some(found) = level.iter().find(|dir| holds_game(dir)) {
+            return Some(found.clone());
+        }
+        if depth == 2 {
+            break;
+        }
+        level = level
+            .iter()
+            .flat_map(|dir| {
+                let mut inside: Vec<std::path::PathBuf> =
+                    std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+                inside.sort();
+                inside
+            })
+            .collect();
+    }
+    None
+}
+
+/// When the first map can't load (main.rs): on the Switch, a page saying why and what to do until the player presses
+/// A, B or + (`bevy_horizon::notice`), where the app otherwise went back to HOME with the reason only in log.txt.
+/// Nothing elsewhere.
+pub fn cant_start(root: &str, error: &str) {
+    #[cfg(target_os = "horizon")]
+    {
+        let base = std::env::current_dir().unwrap_or_default();
+        let base = base.display();
+        let text = if holds_game(std::path::Path::new(root)) {
+            format!(
+                "Deus Ex is in {root}, but its first map couldn't be read:\n  {error}\n\nThe files should come from Deus \
+                 Ex: Game of the Year Edition for PC (from Steam or GOG). Copy them to the SD card again."
+            )
+        } else {
+            format!(
+                "The Deus Ex game files weren't found.\n\nCopy the folder of your Deus Ex: Game of the Year Edition for \
+                 PC (from Steam or GOG) that holds System, Maps, Textures, Music and Sounds to\n  {base}/DeusEx/\nso \
+                 that this file is there:\n  {base}/DeusEx/Maps/DX.dx\n\nOr put your folder's path after GamePath= in \
+                 {base}/launcher.txt.\n\nLooked in {root} and in the folders within two levels of {base}."
+            )
+        };
+        eprintln!("[DX RUST] can't start: the reason is on the screen until A, B or + is pressed");
+        bevy_horizon::notice::show("DX RUST can't start", &text);
+    }
+    #[cfg(not(target_os = "horizon"))]
+    let _ = (root, error);
+}
+
 /// Starts the code packages' read (`CLASS_PREFETCH`), once the game folder and its mods are known (main.rs).
 /// `no_class_prefetch` in options.txt leaves it to the title's setup, to compare.
 pub fn prefetch_classes(_root: &std::path::Path) {
@@ -1082,5 +1162,38 @@ mod clocks {
         // SAFETY: as above.
         unsafe { clkrstExit() };
         Some(rates)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    /// Deus Ex at `dir`: its first map and its code folder.
+    fn game_at(dir: &Path) {
+        std::fs::create_dir_all(dir.join("Maps")).unwrap();
+        std::fs::create_dir_all(dir.join("System")).unwrap();
+        std::fs::write(dir.join("Maps").join("DX.dx"), b"").unwrap();
+    }
+
+    #[test]
+    fn the_game_is_found_up_to_two_folders_down_the_shallowest_first() {
+        let base = std::env::temp_dir().join(format!("dx-game-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        // The archive's empty DeusEx, saves, a Maps folder without System, and the game three levels down: none count.
+        std::fs::create_dir_all(base.join("DeusEx")).unwrap();
+        std::fs::create_dir_all(base.join("Save")).unwrap();
+        std::fs::create_dir_all(base.join("Maps only").join("Maps")).unwrap();
+        std::fs::write(base.join("Maps only").join("Maps").join("DX.dx"), b"").unwrap();
+        game_at(&base.join("a").join("b").join("c"));
+        assert_eq!(find_game(&base), None);
+        // Copied one level too deep.
+        game_at(&base.join("DeusEx").join("Deus Ex"));
+        assert_eq!(find_game(&base), Some(base.join("DeusEx").join("Deus Ex")));
+        // Under Steam's name beside the NRO: shallower, so it wins.
+        game_at(&base.join("Deus Ex"));
+        assert_eq!(find_game(&base), Some(base.join("Deus Ex")));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
