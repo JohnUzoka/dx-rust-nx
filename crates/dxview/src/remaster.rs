@@ -61,7 +61,7 @@ pub const PRESET: &[(&str, f32)] = &[
     ("RoomReverb", 1.0),
     ("SoundOcclusion", 1.0),
     ("Soundscape", 1.0),
-    ("RestrictedCombatMusic", 1.0),
+    ("RestrictedCombatMusic", 0.0),
     // Gameplay and AI.
     ("BodyAlarms", 1.0),
     ("SmarterAI", 1.0),
@@ -106,7 +106,7 @@ pub const PRESET: &[(&str, f32)] = &[
     // Visual mods (only with the mod installed; applied at map load).
     ("HDTextures", 1.0),
     ("HDModels", 1.0),
-    ("HDCharacters", 1.0),
+    ("HDCharacters", 0.0),
     ("DdsCharacters", 1.0),
     ("DdsItems", 1.0),
     ("DdsWorld", 0.0),
@@ -390,6 +390,11 @@ pub fn wipe_system(
                 let _ = switch(!is_modern());
                 return;
             }
+            // Multiplayer: the room sets the look for everyone.
+            if keys.just_pressed(KeyCode::Tab) && free && crate::netplay::look_locked() {
+                crate::classic_hud::client_message("The room's host chose the look for everyone.");
+            }
+            let free = free && !crate::netplay::look_locked();
             if (keys.just_pressed(KeyCode::Tab) && free) || auto {
                 eprintln!("REMASTER capture");
                 if let Ok(mut c) = CAPTURED.lock() {

@@ -2,6 +2,108 @@
 
 ## Unreleased
 
+### Multiplayer, first playable co-op (November 5-6, night)
+- **Multiplayer** on the main menu (Achievements moved below it). Nothing goes online until you press it, then a
+  "Connecting to online services..." box (Cancel stops it). Its screens are drawn like the rest of the menus:
+  - **Host Room** gives your room a four-character code (letters and digits without look-alikes, like DX23) and
+    lets you choose co-op or deathmatch, public or private, 2 to 16 players, Classic or Modern for everyone,
+    tougher enemies with more players, and friendly fire (off unless you turn it on).
+  - **Join Room** takes a code. **Lobby Browser** lists the public rooms (code, host, mode, look, players, ping)
+    with a filter over each column and Refresh.
+- **Co-op** with the host as the story: his save, his conversations and his mission scripts. Everyone else loads
+  the same map and sees his world as it happens - every NPC where it is and doing what it does, doors, flags,
+  lights and sounds set off by switches, conversation lines and infolinks (heard where they're said, written in
+  the log), and map changes (everyone travels with the host and arrives next to him).
+  - Each player is his own JC (or Lay D Denton, when her files are installed) with his own face, animated from how
+    he moves, holding his own weapon, and heard when he fires.
+  - Enemies fight every player: a guard who sees you shoots you, wherever the host is. Your shots count on the
+    host's side, so the guard you hit turns on you, and a kill is everyone's.
+  - Loot is your own: every item and every body's pockets are there for each player.
+  - Anyone can use doors, switches, keypads and computers (the host's game does it, so it's the same for all);
+    only the host can start conversations.
+  - A player who dies gets up again near the host after four seconds - with his inventory on Easy and Medium,
+    with nothing on Hard and Realistic.
+  - Joining players keep their own characters in multiplayer saves (inventory, skills, augmentations), written
+    every 30 seconds and before each map change.
+  - The host's goals show on everyone's Goals screen; other players' flashlights light where they look, and
+    the augmentations they run glow on their bodies. Security cameras and turrets watch for every player.
+  - Leaving (Leave Multiplayer on the main menu, or the host closing the room) takes a joiner back to the title.
+  - Classic / Modern is the room's choice for everyone (Tab doesn't switch it while playing together), and the
+    game doesn't pause behind the menus.
+- **Deathmatch, first step**: the same rooms with players able to hurt each other, respawning away from the
+  others, and "X killed Y (n kills)" in the log. The original's deathmatch rules and maps are still to come.
+- **Safety and speed**: players connect straight to the host when their routers allow it (the lobby helps both
+  sides open the way at once), else through the lobby's relay. Every game packet is encrypted and signed end to
+  end with keys made fresh for each room (Noise protocol), replays are thrown away, and only the real host can
+  answer a joiner, so nobody in between - the lobby included - can read or change the game.
+- **Online services**: `dxlobby.exe` (built by `BUILD_LOBBY.bat` into the `online` folder) is the lobby server's
+  controller (the in-game Multiplayer > Online Services screen sets which lobby to use): it starts the server in the background, shows the rooms, and can stop, restart or reset it, open
+  its log, or start it with Windows. Players reach it at `LobbyServer=<address>:27962` in `launcher.txt` (forward
+  port 27962, TCP and UDP, to the PC running it).
+
+### Frame-rate pass from the render profile (November 5, night)
+- The renderer's own bookkeeping runs on one thread instead of being split into many tiny jobs, and the game uses
+  half the CPU's threads for its workers (2 to 8; Settings > Enhancements > Display: CPU Worker Threads still
+  overrides it). In the side-by-side runs on the RTX 3050 PC each was worth 1.5-2 ms a frame in Modern (17.5 ms
+  as it was) and about half a millisecond in Classic.
+- Character parts that draw nothing (the blank grey / black / pink mask textures some outfits leave in unused
+  slots) are no longer drawn: with NPCs on screen, from about 110 see-through draws a frame to about 25.
+
+### Architecture sweep (November 5, night)
+- Sound no longer holds the game up: the game used to wait for the audio thread to finish mixing (music, reverb,
+  every voice) each time it started, moved or checked a sound, dozens of times a frame. It now queues its changes
+  and the mixer picks them up at the start of its next buffer; the mixer itself no longer allocates memory while
+  it mixes.
+- The game's largest systems (the AI, weapons, frobbing, menus, the inventory and persona screens, computers,
+  security devices, the HUD and the player's movement and level building) are split into named steps, so each
+  reads as what it does in order. Nothing should play differently.
+- Burning: the player's burn timer ticked once for every living NPC on the map each frame, so with many people
+  around you burned out sooner and took damage faster, and on a map with no one alive the fire never went out. It
+  now ticks once a frame.
+- Small allocation cuts in skeletal characters' aiming, menu buttons and frob checks.
+- `PROFILE_RENDER_AB.bat` measures four ways of running the renderer side by side (as now, the render schedule on
+  its own thread, six worker threads, DirectX 12) for the next performance step.
+
+### Modern defaults and the Steam Deck HUD (November 5, night)
+- The Modern look's default mix (the one you get before you've picked your own) no longer turns on HDTP's people
+  or the two-attacker rule for combat music.
+- On a Steam Deck the HUD, menus, inventory and computers start at Large HUD Scale (Settings > Display), so they
+  read at arm's length. A setting you've already chosen is kept.
+
+### CPU pass and the debug menu (November 5, night)
+- Procedural textures (the animated water, fire and electricity pictures) are worked out on a background thread
+  instead of in the frame: the Classic water picture alone took up to a millisecond each step.
+- Skeletal characters: bones are written only when they move, people further away are posed less often (every 2nd
+  frame past 10 m, 3rd past 30 m, 4th past 60 m), and coat cloth no longer works out its bone order every frame.
+- NPCs only trace whether you can see them when they need to know (for those that wait to be seen before acting),
+  and the guns they hold are relit less often as they walk.
+- The Insert debug menu scrolls with the mouse wheel and shows a scroll bar; the wheel no longer changes your fly
+  speed or belt item while it is open.
+- The PgDn debug readout is drawn in the game's own font as part of the HUD, wrapped to the screen.
+
+### Hazards and the quest rig (November 5, evening)
+- Pain zones work on every map, not only the training's pool, and switch off the way the original's do: the NSF
+  HQ's halon gas stops when the switches are thrown, the airfield's steam vent when its valve is turned and the
+  Area 51 fan shaft once the fan is destroyed (they used to hurt forever). The halon gas's glowing clouds clear with
+  it, and any switched-off light loses its glow. NPCs standing in a pain zone are hurt too, as
+  ScriptedPawn.PainTimer does. Pain zones switched on or off are kept in saves.
+- Water currents push you while you swim (the Hong Kong storage pipes lift you, the training's last pool drifts).
+- Map exits that name a spot in the next map ("map#spot", and the Ocean Lab's "map.dx #spot") arrive there instead
+  of at the start; the Ocean Lab silo exit to Area 51 named its map in a way the loader couldn't read.
+- Hanging things sway: lanterns, hanging meat, shop and pool-table lights, chandeliers, traffic lights and clothes
+  racks swing when bumped, shot or blown at, and the ones the maps set to drift in the wind drift. Hanging chickens
+  and pigs bleed when shot. On the freighter, every blast swings them and rolls the carts.
+- Utility carts roll when pushed, as the original's do: a bump sends them along at almost your walking speed for
+  two seconds, with their rattle.
+- A quest rig for testing the whole game (Debug Mode, the Insert menu): warp to any map with the earlier missions'
+  story flags set, complete every goal, set this mission's flags, and write the goals and flags to quest_state.txt.
+  `QUESTRUN.bat` loads every map in mission order unattended and writes questrun.log: each map's mission script,
+  conversations, pawns, load time, the goals and flags it set by itself, and anything that went wrong.
+- A whole-game audit (`QUEST_GAME=<Deus Ex folder> cargo test -p dxview quest_audit -- --nocapture`) checks the
+  install against our code: every name in the original mission scripts, every flag an original class sets, flags
+  nothing sets, map exits and the portals they name, events nothing receives, placed classes with their own
+  script, locked doors with no way through, zone hazards and conversations without their speaker.
+
 ### Performance settings and speed-ups (thanks to JohnUzoka, PRs #17-#36)
 From his Nintendo Switch port of DX RUST, one change per pull request:
 - New Settings > Enhancements > Performance group: Anti-Aliasing, HDR Rendering, Lean Rendering, Lean Updates and an
@@ -31,6 +133,30 @@ From his Nintendo Switch port of DX RUST, one change per pull request:
 - The mouse is released when the game loses focus, and the window keeps its size on a Retina display.
 - Upscaling works without temporal antialiasing on macOS, because Metal can't draw the skeletal bodies with its
   motion vectors. Native AA only sharpens there.
+- The README walks Mac users through building the app step by step: Apple's command line tools, Rust, the
+  source, `BUILD_MAC.sh`, and opening a copied app.
+
+### Classic mode completeness (November 5, afternoon)
+- Datacubes, books and newspapers show their text in the original's information window: the game's bitmap font,
+  the HUD window background and border, each paragraph on its own, headlines centred, placed between the InfoLink
+  and the belt; the crosshair and the frob box hide while you read, and it closes when you look away (#38).
+  Readables that hold a DataVault image now give it to you ("Image ... added to DataVault"), and one with nothing to
+  read says "There's nothing interesting to read".
+- The death prompt and the FPS counter use the game's bitmap font too; no smooth system font is left on screen in
+  normal play (our quick key editor on Home is now a Debug Mode tool; Settings > Customize Keys is the original's).
+- The key ring turns in the lock and comes back, as the original's does (UseBegin, then UseEnd) (#37).
+- The training can't kill you, as in the original (it keeps your head and torso at 10 or more), and feet stepping
+  into a pain zone always hurt at once; under water the toxic pool waits until your breath runs out, as the
+  original's script does (#39).
+- Persona screens have the original's scroll bars (up / down buttons and a draggable thumb) on every scrolling
+  pane, the inventory's item description included; the conversation list scrolls on its own, so older
+  conversations can be reached.
+- The Images screen's notes work: Add Note, click on the picture, type; click a note to edit it, Delete Note
+  removes it, Show Notes hides them. Notes are kept in saves.
+- Settings > Game: Augmentation Display (show only running augs) and Gore Level (Low: no blood spurts, drops,
+  splats or pools) now do what they say.
+- Choosing Training or Play Intro with a game running asks first, as the original does.
+- Settings > Colors shows the original's sample HUD window in the chosen theme.
 
 ### GitHub fixes (November 5)
 - A thrown body flies as the original's flat carcass instead of a standing person's tall cylinder, so it lands on

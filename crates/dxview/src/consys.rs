@@ -370,6 +370,7 @@ pub struct ConState {
     pub goals: Vec<Goal>,
     pub notes: Vec<String>,
     pub images: Vec<String>,
+    pub image_notes: HashMap<String, Vec<ImageNote>>,
     pub time: f32,
     last_first: Option<(Who, f32)>,
     last_third: Option<(Who, f32)>,
@@ -476,7 +477,7 @@ pub fn warm_db(sys: PathBuf) {
     });
 }
 
-fn cached_db(sys: &std::path::Path) -> Option<std::sync::Arc<ConDb>> {
+pub(crate) fn cached_db(sys: &std::path::Path) -> Option<std::sync::Arc<ConDb>> {
     static DB: Mutex<Option<(PathBuf, std::sync::Arc<ConDb>)>> = Mutex::new(None);
     let path = unreal_pkg::paths::find_ci(sys, "DeusExConText.u")?;
     let mut g = DB.lock().ok()?;
@@ -598,6 +599,17 @@ pub struct ConSave {
     pub notes: Vec<String>,
     pub images: Vec<String>,
     pub history: Vec<History>,
+    /// DataVaultImage.firstNote chains, by image class.
+    #[serde(default)]
+    pub image_notes: std::collections::HashMap<String, Vec<ImageNote>>,
+}
+
+/// DataVaultImageNote: a note placed on a DataVault image (persona Images screen).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ImageNote {
+    pub x: i32,
+    pub y: i32,
+    pub text: String,
 }
 
 impl ConState {
@@ -619,7 +631,13 @@ impl ConState {
     }
 
     pub fn save_state(&self) -> ConSave {
-        ConSave { goals: self.goals.clone(), notes: self.notes.clone(), images: self.images.clone(), history: self.history.clone() }
+        ConSave {
+            goals: self.goals.clone(),
+            notes: self.notes.clone(),
+            images: self.images.clone(),
+            history: self.history.clone(),
+            image_notes: self.image_notes.clone(),
+        }
     }
     /// Put the logs back and drop anything the fresh level started (its opening infolink, barks): the saved
     /// flags say what's been played.
@@ -628,6 +646,7 @@ impl ConState {
         self.notes = s.notes.clone();
         self.images = s.images.clone();
         self.history = s.history.clone();
+        self.image_notes = s.image_notes.clone();
         self.play = None;
         self.link = None;
         self.link_queue.clear();
@@ -642,6 +661,11 @@ impl ConState {
 }
 
 impl ConState {
+    /// How many conversations this mission lists (the quest rig's report).
+    pub fn mission_conversations(&self) -> usize {
+        self.db.missions.get(&self.mission).map_or(0, |m| m.len())
+    }
+
     /// The conversation called `name`, this mission's first.
     fn con_named(&self, name: &str) -> Option<usize> {
         let mine = self.db.missions.get(&self.mission);
@@ -944,6 +968,17 @@ pub fn has_vault_note(text: &str) -> bool {
     lock().as_ref().is_some_and(|st| st.notes.iter().any(|n| n.trim() == text))
 }
 
+/// DeusExPlayer.AddImage: a DataVaultImage class for the Images screen; false when the player already has it.
+pub fn add_image(class: &str) -> bool {
+    let mut g = lock();
+    let Some(st) = g.as_mut() else { return false };
+    if st.images.iter().any(|c| c.eq_ignore_ascii_case(class)) {
+        return false;
+    }
+    st.images.insert(0, class.to_string());
+    true
+}
+
 pub fn add_vault_note(text: &str) {
     let text = text.trim().to_string();
     if text.is_empty() {
@@ -1115,6 +1150,7 @@ impl ConState {
             goals: Vec::new(),
             notes: Vec::new(),
             images: Vec::new(),
+            image_notes: HashMap::new(),
             time: 0.0,
             last_first: None,
             last_third: None,
@@ -1947,6 +1983,7 @@ impl ConState {
                 self.set_camera_actors();
                 let display = self.display_name(&speaker, false);
                 let familiar = self.display_name(&speaker, true);
+                let net_name = display.clone();
                 let len = self.speech_len(con, sound_id);
                 let path = if len.is_some() {
                     self.speech_path(con, sound_id)
@@ -2006,6 +2043,9 @@ impl ConState {
                             radius,
                             1.0,
                         );
+                        // Multiplayer: the other players hear it from where it's said (the host's JC: from his
+                        // body), with the line in their logs.
+                        crate::netplay::speech(pos.or(Some(player_pos)), &path, &net_name, &text, radius.min(4096.0));
                         p.sound_owner = Some(owner);
                         if let (Some(w), Some(track)) = (
                             sw,
@@ -2240,12 +2280,14 @@ impl ConState {
                         }
                     }
                     if let Some(h) = l.history.as_mut() {
-                        h.lines.push((display, text.clone()));
+                        h.lines.push((display.clone(), text.clone()));
                     }
                     l.ev = next;
                     if l.silent {
                         continue;
                     }
+                    // Multiplayer: every player hears the infolink, with the line in the log.
+                    crate::netplay::speech(None, path.as_deref().unwrap_or(""), &display, &text, 0.0);
                     crate::sound::stop(crate::sound::PLAYER, crate::sound::slot::TALK);
                     crate::haptics::stop_speech();
                     match (len, path) {
@@ -2836,7 +2878,11 @@ pub fn consys_system(
         );
     }
     // ScriptedPawn / DeusExDecoration Tick: StartConversation(IM_Radius), at low priority.
+    // (Multiplayer: never on a joiner's side - conversations are the host's.)
     st.radius_timer -= dt;
+    if crate::netplay::conversations_blocked() {
+        st.radius_timer = 0.2;
+    }
     if st.radius_timer <= 0.0 {
         st.radius_timer = 0.2;
         let me = st.pos(Who::Player);

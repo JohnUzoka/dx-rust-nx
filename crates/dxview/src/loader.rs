@@ -171,7 +171,24 @@ fn prefetch_tick(world: &mut World) {
 
 /// Go to `map` (file name; ".dx" added if missing).
 pub fn request(map: &str, goal: Goal) {
-    let mut m = map.to_string();
+    // Multiplayer: a joiner goes where the host goes, and only then; the host takes everyone along.
+    if matches!(goal, Goal::Travel(_)) && !crate::netplay::may_travel() {
+        return;
+    }
+    if matches!(goal, Goal::Travel(_) | Goal::Load(_) | Goal::Restart) && crate::netplay::is_host() {
+        let m = map.split(['#', '?']).next().unwrap_or(map).trim().trim_end_matches(".dx");
+        crate::netplay::host_travel(m);
+    }
+    // A URL as maps write it: "Map#Portal", "Map.dx #Portal" (14_Oceanlab_Silo's MapExit), "Map?options".
+    let (name, portal) = match map.split_once('#') {
+        Some((m, t)) => (m, Some(t.split('?').next().unwrap_or("").trim().to_string()).filter(|t| !t.is_empty())),
+        None => (map, None),
+    };
+    let goal = match goal {
+        Goal::Travel(None) => Goal::Travel(portal),
+        g => g,
+    };
+    let mut m = name.split('?').next().unwrap_or("").trim().to_string();
     if !crate::util::ends_with_ci(&m, ".dx") {
         m.push_str(".dx");
     }
@@ -369,7 +386,10 @@ fn swap(world: &mut World, map: String, goal: Goal, mut level: dx_level::Level, 
                 };
                 level.player_start = Some(dx_level::PlayerStart { position: dx_level::ue_to_bevy(l), yaw });
             }
-            None => eprintln!("loader: no actor tagged {tag} on {map}; arriving at the PlayerStart"),
+            None => {
+                eprintln!("loader: no actor tagged {tag} on {map}; arriving at the PlayerStart");
+                crate::questrun::note(format!("no portal '{tag}'"));
+            }
         }
     }
 
@@ -395,7 +415,11 @@ fn swap(world: &mut World, map: String, goal: Goal, mut level: dx_level::Level, 
             crate::save::new_game();
             crate::travel::set_session(ng);
             crate::achievements::character_changed();
-            crate::save::Arrive::Fresh
+            // Multiplayer: a joiner's own character comes into the host's game with what he carried last time.
+            match crate::netplay::take_character_carry() {
+                Some(s) => crate::save::mp_arrival(s),
+                None => crate::save::Arrive::Fresh,
+            }
         }
         Goal::Load(s) => {
             crate::save::prepare_load(&s);
@@ -429,6 +453,10 @@ fn swap(world: &mut World, map: String, goal: Goal, mut level: dx_level::Level, 
 /// Module-level state of the map being left (queues, per-map tables, open windows). What travels with the player
 /// is put back afterwards from the captured save.
 fn reset_modules() {
+    crate::netplay::reset_level();
+    crate::info::reset_level();
+    crate::zones::reset_level();
+    crate::hanging::reset_level();
     crate::stamina::reset_level();
     crate::smartai::reset_level();
     crate::diegetic::reset_level();
@@ -722,6 +750,25 @@ fn dev_goto(world: &mut World) {
                 *crate::actors::BODY_LOG.lock().unwrap() = Some(name.clone());
                 println!("GOTO threw {name}");
             }
+            return;
+        }
+        // "secs;x,y,z;look": the view turns to look at that point; "secs;;use" frobs what's under the crosshair.
+        Some("look") => {
+            let v: Vec<f64> = map.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if v.len() == 3 {
+                let p = world.resource::<crate::Player>();
+                let eye = p.body.location + glam::DVec3::new(0.0, 0.0, p.eye_height);
+                let d = glam::DVec3::new(v[0], v[1], v[2]) - eye;
+                let mut q = world.query::<&mut crate::FlyCam>();
+                for mut c in q.iter_mut(world) {
+                    c.yaw = (-d.x).atan2(-d.y) as f32;
+                    c.pitch = (d.z.atan2(d.truncate().length())) as f32;
+                }
+            }
+            return;
+        }
+        Some("use") => {
+            world.resource_mut::<crate::pickups::FrobRequest>().0 = true;
             return;
         }
         // "secs;x,y,z;tp": the player is moved there (trigger tests).
