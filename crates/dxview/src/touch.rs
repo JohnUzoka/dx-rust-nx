@@ -26,10 +26,18 @@ use bevy::input::ButtonState;
 use bevy::prelude::*;
 use std::sync::Mutex;
 
-/// Touch controls are on: a touchscreen the game can drive (see `available`) and `DXVIEW_NO_TOUCH`
-/// not in options.txt. The desktop test switch counts on its own.
+/// Touch controls are on: a touchscreen the game can drive (see `available`), the Touch Controls
+/// switch in Settings > Touch Controls on (off by default on the Switch, where a thumb or palm
+/// resting near the screen edge hijacks the pad cursor and eats its clicks; on by default on
+/// Android, where the controls are the game's main input), and `DXVIEW_NO_TOUCH` not in options.txt.
+/// The desktop test switch counts on its own.
 pub fn enabled() -> bool {
-    (available() && !env_on!("DXVIEW_NO_TOUCH")) || emulating()
+    if emulating() {
+        return true;
+    }
+    available()
+        && !env_on!("DXVIEW_NO_TOUCH")
+        && (crate::platform::android() || crate::settings::get("TouchControls") > 0.5)
 }
 
 /// A touchscreen the game can drive as a control: Android, or the Switch's own screen. Docked, the

@@ -1148,12 +1148,15 @@ const DISPLAY_ADVANCED: [&str; 8] = [
 ];
 
 /// Ours, where a touchscreen is available (touch::available): Settings > Touch Controls, the touch
-/// options on one screen. The Switch has no gyro and no rumble, so its rows leave those out.
+/// options on one screen. The Switch has no gyro and no rumble, so its rows leave those out; the
+/// on/off switch is its first row (Android's controls are always on).
 fn touch_rows() -> Vec<&'static str> {
     let mut rows: Vec<&'static str> =
         ["TouchLookSpeed", "TouchLookVertical", "TouchInvertY", "TouchTapFire", "TouchSize", "TouchOpacity"].into();
     if crate::platform::android() {
         rows.extend(["TouchVibrate", "GyroAim", "GyroSensitivity"]);
+    } else {
+        rows.insert(0, "TouchControls");
     }
     rows
 }
@@ -1563,6 +1566,7 @@ impl Enhance {
     fn touch_items(items: &mut Vec<Choice>) {
         let rows = touch_rows();
         for (key, label, help, values) in [
+            ("TouchControls", "Touch Controls", "The on-screen controls: a move stick on the left, look and tap on the right, buttons over the belt. Off to start: holding the console can brush the screen and move or click the cursor by itself.", vec!["Off", "On"]),
             ("TouchLookSpeed", "Touch Look Speed", "How far the view turns for a drag on the right half of the screen.", vec!["1", "2", "3", "4", "5 (Normal)", "6", "7", "8", "9", "10"]),
             ("TouchLookVertical", "Up / Down Look Speed", "How fast the view tilts up and down, against the turn left and right.", vec!["50%", "75%", "100%", "125%", "150%"]),
             ("TouchInvertY", "Invert Touch Look", "Dragging up looks down (touch only; the mouse has its own switch).", vec!["Off", "On"]),

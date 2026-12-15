@@ -368,6 +368,10 @@ fn touch_default(key: &str) -> Option<f32> {
         "TouchOpacity" => 2.0,
         "TouchVibrate" => 1.0,
         "GyroAim" => 0.0,
+        // The Switch's on/off switch for the controls (Settings > Touch Controls). Off to start:
+        // a thumb or palm resting near the screen edge hijacks the pad cursor there and eats its
+        // clicks (the user's run29 test). Android needs no switch: the controls are its main input.
+        "TouchControls" => 0.0,
         _ => return None,
     })
 }
