@@ -156,6 +156,7 @@ mod healui;
 mod optfixes;
 mod alertui;
 mod fps;
+mod horizon;
 mod hudfade;
 mod upscale;
 mod viewcam;
@@ -876,8 +877,6 @@ fn add_startup_systems(app: &mut App) {
         .add_systems(First, cursor_watchdog_system)
         .add_systems(PostUpdate, cursor_record_system)
         .add_systems(Update, (loader::settle_system, loader::loading_screen_system).chain())
-        .add_systems(Startup, fps::spawn_fps_text)
-        .add_systems(Update, fps::fps_system)
         .add_systems(Update, movers::mover_riders_system.after(movers::tick_movers).before(actors::deco_physics))
         .add_systems(Update, fps::fps_system);
 }
@@ -2481,6 +2480,7 @@ struct FlyCx<'a> {
     time: &'a Time,
     keys: &'a ButtonInput<KeyCode>,
     mouse: &'a ButtonInput<MouseButton>,
+    zoom: &'a weapons::Zoom,
     level: &'a Level,
     blockers: &'a Blockers,
     movers: &'a movers::Movers,
@@ -2559,6 +2559,7 @@ fn fly(
         time: &time,
         keys: &keys,
         mouse: &mouse,
+        zoom: &zoom,
         level: &level.0,
         blockers: &blockers,
         movers: &movers_res,
@@ -2656,7 +2657,7 @@ fn look_step(
         // The gamepad's right stick turns at a rate (gamepad.rs), which Aiming Sensitivity can slow with the zoom of a
         // scope, binoculars or Modern Aiming's sights.
         let normal = weapons::base_fov();
-        let aiming = aimmode::fov(zoom.0.unwrap_or(normal));
+        let aiming = aimmode::fov(cx.zoom.0.unwrap_or(normal));
         let pad = gamepad::look_delta(time.delta_secs(), aiming / normal);
         let dyaw = motion.delta.x * k + pad.x;
         let dpitch = -inv * motion.delta.y * k + pad.y;

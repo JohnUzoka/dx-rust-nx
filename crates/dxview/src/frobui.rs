@@ -715,8 +715,10 @@ pub fn frob_draw_system(
     if key != label_state.1 || label.is_empty() {
         label_state.1 = key;
         let c = draw_info(&font, &lines, iw, ih, t.bars.as_ref(), si);
+        // (The whole scale si it's drawn at against the shown ui_scale: filtered down when they differ, prompts.rs.)
         crate::prompts::present::<FrobLabel, _>(
-            &mut commands, &mut images, &mut layers, &mut label, &mut label_state.0, Some(&c), (iw, ih), si, pos, k,
+            &mut commands, &mut images, &mut layers, &mut label, &mut label_state.0, Some(&c), (iw, ih), si,
+            si as f32 != s, pos, k,
         );
     } else {
         for (_, mut nd, mut v) in label.iter_mut() {

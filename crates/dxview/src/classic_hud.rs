@@ -1201,7 +1201,6 @@ impl HudFrame {
     /// Where a window goes this frame and whether it shows: (x, y, width, height, visible) in UI units.
     fn layout(&self, w: Win, snap: &Snapshot, window: &Window) -> (i32, i32, i32, i32, bool) {
         let HudFrame {
-            s,
             sw,
             sh,
             hit_h,
@@ -1334,7 +1333,8 @@ impl HudFrame {
             ),
             Win::ConCursor => {
                 let pos = window.cursor_position().map(|c| {
-                    let k = window.scale_factor() / d;
+                    // (The shown scale, which may be fractional with UI Scale; s above is the whole one drawn at.)
+                    let k = window.scale_factor() / crate::hud::ui_scale(window);
                     ((c.x * k) as i32 - 32, (c.y * k) as i32 - 32)
                 });
                 let choosing = third && con.play.as_ref().is_some_and(|p| !p.choices.is_empty() && p.win_pos >= 1.0);
