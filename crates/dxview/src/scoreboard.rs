@@ -103,7 +103,7 @@ pub fn scoreboard_system(
         *key = h;
         let (s, k, sw, sh) = crate::mphud::screen_units(win);
         if let Some(c) = crate::mphud::draw_board(&mut hud, &mut assets, &board, sw, sh, s) {
-            crate::prompts::present::<ScoreNode, _>(&mut commands, &mut images, &mut layers, &mut node, img, Some(&c), (sw, sh), s, Vec2::ZERO, k);
+            crate::prompts::present::<ScoreNode, _>(&mut commands, &mut images, &mut layers, &mut node, img, Some(&c), (sw, sh), s, s as f32 != crate::hud::ui_scale(win), Vec2::ZERO, k);
         }
         return;
     }

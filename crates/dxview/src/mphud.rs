@@ -426,14 +426,14 @@ pub fn mphud_system(
                         let col = [(col[0] as f32 * fade) as u8, (col[1] as f32 * fade) as u8, (col[2] as f32 * fade) as u8];
                         c.text_styled(&font, 0, 0, w, font.height + 2, HAlign::Center, VAlign::Top, col, &text, Style::Translucent);
                         let pos = Vec2::new((win.width() - w as f32 * k) / 2.0, win.height() * 0.33);
-                        crate::prompts::present::<MsgNode, _>(&mut commands, &mut images, &mut layers, &mut nodes.p0(), img, Some(&c), (w, font.height + 2), s, pos, k);
+                        crate::prompts::present::<MsgNode, _>(&mut commands, &mut images, &mut layers, &mut nodes.p0(), img, Some(&c), (w, font.height + 2), s, s as f32 != crate::hud::ui_scale(win), pos, k);
                     }
                 }
             }
             None => {
                 if *key != 0 {
                     *key = 0;
-                    crate::prompts::present::<MsgNode, _>(&mut commands, &mut images, &mut layers, &mut nodes.p0(), img, None, (1, 1), 1, Vec2::ZERO, 1.0);
+                    crate::prompts::present::<MsgNode, _>(&mut commands, &mut images, &mut layers, &mut nodes.p0(), img, None, (1, 1), 1, false, Vec2::ZERO, 1.0);
                 }
             }
         }
@@ -448,14 +448,14 @@ pub fn mphud_system(
                 if h != *key || nodes.p1().is_empty() {
                     *key = h;
                     if let Some(c) = draw_death(&mut hud, &mut assets, &d, ready, show_profile, sw, sh, s) {
-                        crate::prompts::present::<DeathNode, _>(&mut commands, &mut images, &mut layers, &mut nodes.p1(), img, Some(&c), (sw, sh), s, Vec2::ZERO, k);
+                        crate::prompts::present::<DeathNode, _>(&mut commands, &mut images, &mut layers, &mut nodes.p1(), img, Some(&c), (sw, sh), s, s as f32 != crate::hud::ui_scale(win), Vec2::ZERO, k);
                     }
                 }
             }
             None => {
                 if *key != 0 {
                     *key = 0;
-                    crate::prompts::present::<DeathNode, _>(&mut commands, &mut images, &mut layers, &mut nodes.p1(), img, None, (1, 1), 1, Vec2::ZERO, 1.0);
+                    crate::prompts::present::<DeathNode, _>(&mut commands, &mut images, &mut layers, &mut nodes.p1(), img, None, (1, 1), 1, false, Vec2::ZERO, 1.0);
                 }
             }
         }
@@ -471,14 +471,14 @@ pub fn mphud_system(
                 if h != *key || nodes.p2().is_empty() {
                     *key = h;
                     if let Some(c) = draw_skills(&mut hud, &mut assets, open, &rows, sw, sh, s) {
-                        crate::prompts::present::<SkillNode, _>(&mut commands, &mut images, &mut layers, &mut nodes.p2(), img, Some(&c), (sw, sh), s, Vec2::ZERO, k);
+                        crate::prompts::present::<SkillNode, _>(&mut commands, &mut images, &mut layers, &mut nodes.p2(), img, Some(&c), (sw, sh), s, s as f32 != crate::hud::ui_scale(win), Vec2::ZERO, k);
                     }
                 }
             }
             None => {
                 if *key != 0 {
                     *key = 0;
-                    crate::prompts::present::<SkillNode, _>(&mut commands, &mut images, &mut layers, &mut nodes.p2(), img, None, (1, 1), 1, Vec2::ZERO, 1.0);
+                    crate::prompts::present::<SkillNode, _>(&mut commands, &mut images, &mut layers, &mut nodes.p2(), img, None, (1, 1), 1, false, Vec2::ZERO, 1.0);
                 }
             }
         }
