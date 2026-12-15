@@ -73,9 +73,31 @@ fn f_prop(p: &[Property], n: &str, d: f64) -> f64 {
         _ => d,
     }
 }
-/// bHighlight defaults to true on decorations and pawns.
+/// bHighlight defaults to true on decorations and pawns; a mission script can turn it on for a Tag.
 fn highlighted(p: &[Property]) -> bool {
-    !matches!(find(p, "bHighlight"), Some(Value::Bool(false)))
+    if !matches!(find(p, "bHighlight"), Some(Value::Bool(false))) {
+        return true;
+    }
+    let tag = match find(p, "Tag") {
+        Some(Value::Name(t)) => t.as_str(),
+        _ => return false,
+    };
+    FORCED.lock().is_ok_and(|f| f.iter().any(|t| t.eq_ignore_ascii_case(tag)))
+}
+
+/// Tags a mission script made highlightable (bHighlight = True), for the map being played.
+static FORCED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn force_highlight(tag: &str) {
+    if let Ok(mut f) = FORCED.lock() {
+        f.push(tag.to_string());
+    }
+}
+
+pub fn reset_level() {
+    if let Ok(mut f) = FORCED.lock() {
+        f.clear();
+    }
 }
 
 /// DeusExPlayer.GetDisplayName (nobody has been spoken to yet, so the unfamiliar name).
@@ -264,7 +286,7 @@ pub fn frob_target_system(
                 // each) drawn on it, or "Bypassed" / "INF".
                 if crate::devices::is_hackable(&a.props) {
                     let hackable = !matches!(find(&a.props, "bHackable"), Some(Value::Bool(false)));
-                    let s = *hacking.strength.get(&b).unwrap_or(&crate::devices::initial_strength(&a.props));
+                    let s = hacking.strength.get(&b).copied().unwrap_or_else(|| crate::devices::initial_strength(&a.props)).max(0.0);
                     if s != 0.0 {
                         let tools = hackable.then(|| {
                             let n = ((s / crate::devices::tech_skill()) + 0.99) as i32;
@@ -303,7 +325,7 @@ pub fn frob_target_system(
         if let Some((b, t)) = crate::devices::wireless_target(lvl, &blockers, &hacking, eye, dir) {
             let c = blockers.list[b];
             let a = &lvl.actors[c.actor];
-            let s = *hacking.strength.get(&b).unwrap_or(&crate::devices::initial_strength(&a.props));
+            let s = hacking.strength.get(&b).copied().unwrap_or_else(|| crate::devices::initial_strength(&a.props)).max(0.0);
             let tools = ((s / crate::devices::tech_skill()) + 0.99) as i32;
             let text = format!("{}\nBypass Str: {}%", display_name(&a.props), (s * 100.0 + 0.5) as i32);
             let bars = Some(Bars::Hack { strength: s as f32, tools: Some(tool_text(tools, "Multitool", "tool", "tools")) });
@@ -417,7 +439,8 @@ pub fn frob_target_system(
             continue;
         }
         let r = n.params.radius * 2.0;
-        let c = d.body.location - DVec3::new(0.0, 0.0, n.params.height - 10.0);
+        // The body's own collision height: a thrown body is a flat carcass (see pickups::nearest_target, #72).
+        let c = d.body.location - DVec3::new(0.0, 0.0, d.body.height - 10.0);
         if let Some(t) = ray_cylinder(eye, end, c, r, 14.0) {
             if t <= wall + 0.01 {
                 let a = &lvl.actors[n.actor];
@@ -609,7 +632,7 @@ pub fn frob_draw_system(
         .target
         .as_ref()
         // (InformationDevices.Frob hides the frob display while its text is up.)
-        .filter(|_| !crate::consys::third_person() && !crate::info::reading())
+        .filter(|_| !crate::consys::third_person() && !crate::info::reading() && !crate::radish::active())
     else {
         hide(&mut corners, &mut label);
         return;

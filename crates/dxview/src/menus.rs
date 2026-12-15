@@ -68,6 +68,11 @@ pub fn intro_map() -> bool {
     MISSION.load(Ordering::Relaxed) < 0
 }
 
+/// The map's DeusExLevelInfo.MissionNumber.
+pub fn mission() -> i32 {
+    MISSION.load(Ordering::Relaxed)
+}
+
 #[derive(Component)]
 pub struct MenuBackdrop;
 
@@ -252,8 +257,52 @@ struct MenuBtn {
     enabled: bool,
 }
 
+static TNM_VERSION_LINE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// What kind of window a pushed class is: The Nameless Mod's subclasses of Deus Ex's screens act as those.
+fn tnm_role(class: &str) -> &str {
+    if !crate::tnmmode::active() {
+        return class;
+    }
+    const ROLES: [(&str, &str); 12] = [
+        ("tnmMenuSettings", "MenuSettings"),
+        ("tnmMenuMain", "MenuMain"),
+        ("TNMMenuMainInGame", "MenuMain"),
+        ("TNMMenuScreenDisplay", "MenuScreenDisplay"),
+        ("TNMMenuScreenSound", "MenuScreenSound"),
+        ("TNMMenuScreenControls", "MenuScreenControls"),
+        ("TNMMenuScreenOptions", "MenuScreenOptions"),
+        ("tnmMenuScreenCustomizeKeys", "MenuScreenCustomizeKeys"),
+        ("TNMMenuScreenLoadGame", "MenuScreenLoadGame"),
+        ("TNMMenuScreenSaveGame", "MenuScreenSaveGame"),
+        ("TNMAchievementsMenu", "MenuScreenAchievements"),
+        ("TNMMenuSelectDifficulty", "tnmMenuSelectDifficulty"),
+    ];
+    ROLES.iter().find(|(t, _)| t.eq_ignore_ascii_case(class)).map(|(_, r)| *r).unwrap_or(class)
+}
+
+/// The class a menu window is built from: The Nameless Mod's main menus stand in for MenuMain.
+fn main_menu_class(class: &str) -> &str {
+    if class == "MenuMain" && crate::tnmmode::active() {
+        if intro_map() {
+            "tnmMenuMain"
+        } else {
+            "TNMMenuMainInGame"
+        }
+    } else {
+        class
+    }
+}
+
+/// The main menu's strings (message boxes): from The Nameless Mod's menu while it plays.
+fn main_defaults(assets: &mut RuntimeAssets) -> std::sync::Arc<[Property]> {
+    assets.classes.defaults(main_menu_class("MenuMain"))
+}
+
 fn menu_buttons(assets: &mut RuntimeAssets, class: &str) -> (Vec<MenuBtn>, i32, i32) {
     let d = assets.classes.defaults(class);
+    // Invoked classes are object indices in the menu class's own package.
+    let pkg = assets.classes.package_of(class).unwrap_or_else(|| "deusex".into());
     let names: Vec<String> = indexed(&d, "ButtonNames")
         .into_iter()
         .filter_map(|(_, v)| match v {
@@ -274,7 +323,7 @@ fn menu_buttons(assets: &mut RuntimeAssets, class: &str) -> (Vec<MenuBtn>, i32, 
         let invoke_i = r.compact_index().unwrap_or(0);
         let key = r.fstring().unwrap_or_default();
         let invoke = if invoke_i != 0 {
-            assets.classes.packages.get("deusex").map(|p| short(&p.object_path(invoke_i))).unwrap_or_default()
+            assets.classes.packages.get(&pkg).map(|p| short(&p.object_path(invoke_i))).unwrap_or_default()
         } else {
             String::new()
         };
@@ -320,7 +369,10 @@ pub const RESOLUTIONS: &[(u32, u32)] = &[
 
 fn choice(assets: &mut RuntimeAssets, class: &str) -> Choice {
     let d = assets.classes.defaults(class);
-    let key = class.trim_start_matches("MenuChoice_").to_string();
+    let mut key = class.trim_start_matches("MenuChoice_").to_string();
+    if let Some(c) = tnm_choice(&d, class, &mut key) {
+        return c;
+    }
     let enums: Vec<String> = indexed(&d, "enumText")
         .into_iter()
         .filter_map(|(_, v)| match v {
@@ -375,6 +427,85 @@ fn choice(assets: &mut RuntimeAssets, class: &str) -> Choice {
         dropdown: key == "Resolution",
         key,
     }
+}
+
+/// The Nameless Mod's choices on its settings screens: which of our settings each one is.
+/// * Ones that set a Trestkon variable (configSetting "Trestkon bX", the soundtrack) are its option flags.
+/// * The rain multiplier is kept (TnmRainMultiplier); the mod's own rain never reads Trestkon.rainMultiplier, so it
+///   changes nothing there either.
+/// * Mouse sensitivity steps 0.1 .. 0.9 then 1 .. 10 (TNMMenuChoice_MouseSensitivity.SetEnumerators).
+/// * Item Refusal opens its screen.
+/// * The renderer, sample rate / quality, effects channels, surround, 3D hardware, field of view and UI scaling are
+///   ours (Display's own field of view and HUD Scale stand in): their keys are dropped with Deus Ex's.
+// uc: MenuChoice_WeatherMult.SaveSetting, TNMMenuChoice_Soundtrack.SaveSetting, TNMMenuChoice_MouseSensitivity.SetEnumerators
+// uc: TNMMenuChoice_ItemRefusal.ButtonActivated
+fn tnm_choice(d: &[Property], class: &str, key: &mut String) -> Option<Choice> {
+    let renamed = match class {
+        "TNMMenuChoice_RenderDevice" | "MenuChoice_TNMRenderDevice" => Some("RenderDevice"),
+        "MenuChoice_TNMResolution" => Some("Resolution"),
+        "MenuChoice_TNMSampleRate" => Some("SampleRate"),
+        "MenuChoice_TNMSoundQuality" => Some("SoundQuality"),
+        "TNMMenuChoice_EffectsChannels" => Some("EffectsChannels"),
+        "tnmMenuChoice_SurroundSound" => Some("SurroundSound"),
+        "MenuChoice_TNMUse3DHardware" => Some("Use3DHardware"),
+        "TNMMenuChoiceFOV" => Some("TnmFOV"),
+        "TNMMenuChoice_UIScaling" => Some("TnmUIScaling"),
+        _ => None,
+    };
+    if let Some(k) = renamed {
+        *key = k.to_string();
+        return None;
+    }
+    let base = |key: String, kind: ChoiceKind, value: f32| Choice {
+        label: pstr(d, "actionText"),
+        help: pstr(d, "HelpText"),
+        kind,
+        value,
+        saved: value,
+        info_w: pint(d, "defaultInfoWidth", 77),
+        info_x: pint(d, "defaultInfoPosX", 270),
+        control_x: pint(d, "choiceControlPosX", 270),
+        voff: pint(d, "buttonVerticalOffset", 0),
+        dropdown: false,
+        key,
+    };
+    let enums = || -> Vec<String> {
+        indexed(d, "enumText")
+            .into_iter()
+            .filter_map(|(_, v)| match v {
+                Value::Str(s) if !s.is_empty() => Some(s.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let option = |var: &str| -> Choice {
+        let v = if crate::tnmmode::option(var) { 1.0 } else { 0.0 };
+        base(crate::tnmmode::option_key(var), ChoiceKind::Enum(enums()), v)
+    };
+    if let Some(var) = pstr(d, "configSetting").strip_prefix("Trestkon ") {
+        return Some(option(var.trim()));
+    }
+    match class {
+        "TNMMenuChoice_Soundtrack" => Some(option("bAltSoundtrack")),
+        "MenuChoice_WeatherMult" => Some(base("TnmRainMultiplier".into(), ChoiceKind::Enum(enums()), crate::settings::get("TnmRainMultiplier"))),
+        "TNMMenuChoice_MouseSensitivity" => {
+            let labels: Vec<String> = (0..9).map(|i| format!("0.{}", i + 1)).chain((9..19).map(|i| (i - 8).to_string())).collect();
+            let s = crate::settings::mouse_sensitivity();
+            let tick = if s < 1.0 { s * 10.0 - 1.0 } else { s + 8.0 };
+            Some(base("MouseSensitivity".into(), ChoiceKind::Enum(labels), tick.round().clamp(0.0, 18.0)))
+        }
+        "TNMMenuChoice_ItemRefusal" => Some(base(String::new(), ChoiceKind::Action { action: 1, invoke: "TNMMenuScreenItemRefusal".into() }, 0.0)),
+        _ => None,
+    }
+}
+
+/// A choice's value as the setting keeps it (The Nameless Mod's sensitivity list is a step number).
+fn setting_value(c: &Choice) -> f32 {
+    if c.key == "MouseSensitivity" && matches!(c.kind, ChoiceKind::Enum(_)) {
+        let t = c.value.round();
+        return if t < 9.0 { (t + 1.0) / 10.0 } else { t - 8.0 };
+    }
+    c.value
 }
 
 /// Our own choice: HUD Scale on the Display screen.
@@ -517,7 +648,7 @@ pub fn fullscreen_when_ready_system(
     if *done || !cfg!(target_os = "linux") {
         return;
     }
-    let want = setting!("DisplayMode").round() as i32;
+    let want = crate::recomp::display_mode(setting!("DisplayMode")).round() as i32;
     let Ok(mut w) = windows.single_mut() else { return };
     if want == 1 {
         *done = true;
@@ -639,6 +770,8 @@ impl Keys {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum MsgPurpose {
     Exit,
+    /// The Nameless Mod's in-game menu: back to the title screen.
+    TitleScreen,
     AskToTrain,
     Info,
     NameBlank,
@@ -665,6 +798,8 @@ enum MsgPurpose {
     MpLeave,
     /// Ours: the Achievements screen's Reset All.
     AchReset,
+    /// Ours: the Mods screen's Restart.
+    ModRestart,
 }
 
 /// Open the controller layout picture (paddiagram).
@@ -683,6 +818,16 @@ fn pad_map_box(hud: &mut ClassicHud, assets: &mut RuntimeAssets) -> Option<Win> 
 
 /// root.MessageBox(title, text, MB_YesNo) for another screen; its answer comes back through `take_box_answer`.
 static EXTERNAL_BOX: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+/// A box whose title and lines are a window class's own localized strings: (class, title key, line keys).
+static CLASS_BOX: std::sync::Mutex<Option<(String, String, Vec<String>)>> = std::sync::Mutex::new(None);
+
+/// An OK box built from a window class's defaults (a mod's ToolWindow with a title and labels, e.g. The Nameless
+/// Mod's NarcissusWindow): the lines are joined, a blank line before the last. Its OK answers take_box_answer.
+pub fn open_class_box(class: &str, title: &str, lines: &[&str]) {
+    if let Ok(mut b) = CLASS_BOX.lock() {
+        *b = Some((class.to_string(), title.to_string(), lines.iter().map(|l| l.to_string()).collect()));
+    }
+}
 static EXTERNAL_ANSWER: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
 
 pub fn open_yes_no(title: &str, text: &str) {
@@ -851,6 +996,8 @@ enum Body {
     Enhance(Enhance),
     /// Ours: the main menu's Achievements screen (every character's).
     Achieve(AchieveView),
+    /// The Nameless Mod's TNMAchievementsMenu.
+    TnmAch(TnmAchView),
     /// Ours: the welcome window (welcome.rs), its text scroll.
     Welcome(i32),
     /// Ours: the multiplayer screens - hosting a room, joining one by code, the public room list.
@@ -865,6 +1012,70 @@ enum Body {
     Wait(MpWait),
     /// Ours: the deathmatch character creator (dmchar.rs).
     DmChar(DmEdit),
+    /// Ours: Modern deathmatch loadouts (dmchar.rs, MULTIPLAYER Phase 2).
+    Loadout(LoadEdit),
+    /// Ours: Settings > Mods, the mod manager (modscreen.rs).
+    Mods(crate::modscreen::ModsView),
+    /// The Nameless Mod's switch lists: tnmMenuTNMOptions, TNMMenuScreenItemRefusal, TNMMenuCheats.
+    TnmList(TnmList),
+    /// The Nameless Mod's music player (a ToolWindow).
+    Juke(Box<JukeView>),
+}
+
+/// TNMAchievementsMenu: the shown category (0 = all), the selected row, the list's scroll and its sort (column,
+/// descending), the description's scroll.
+#[derive(Default)]
+struct TnmAchView {
+    cat: usize,
+    sel: Option<usize>,
+    scroll: i32,
+    sort: (u8, bool),
+    desc_scroll: i32,
+}
+
+/// TNMAchievementsMenu's strings, read from the player's TNMGUI.u: (strAchievementType[0..10], strHidden,
+/// strLocked, strUnlocked, the three header labels).
+fn tnm_ach_strings(assets: &mut RuntimeAssets) -> (Vec<String>, String, String, String, [String; 3]) {
+    let d = assets.classes.defaults("TNMAchievementsMenu");
+    let mut types = vec![String::new(); 10];
+    for (i, v) in indexed(&d, "strAchievementType") {
+        if let (Some(slot), Value::Str(t)) = (types.get_mut(i as usize), v) {
+            *slot = t.clone();
+        }
+    }
+    (
+        types,
+        pstr(&d, "strHidden"),
+        pstr(&d, "strLocked"),
+        pstr(&d, "strUnlocked"),
+        [pstr(&d, "HeaderTypeLabel"), pstr(&d, "HeaderTitleLabel"), pstr(&d, "HeaderValueLabel")],
+    )
+}
+
+/// populateAchievementList: the rows of the shown category (every category for 0), rows without a title left out,
+/// a hidden one's title replaced until it's earned (Trestkon.bRevealAchievements isn't kept: always hidden), then
+/// ListWindow's sort on the chosen column. Each row: (category name, title, status, achievement).
+fn tnm_ach_rows(assets: &mut RuntimeAssets, v: &TnmAchView) -> Vec<(String, String, String, crate::tnmach::Ach, bool)> {
+    let (types, hidden, locked, unlocked, _) = tnm_ach_strings(assets);
+    let mut rows: Vec<_> = crate::tnmach::list()
+        .into_iter()
+        .filter(|(a, _)| (v.cat == 0 || a.cat == v.cat) && !a.title.is_empty())
+        .map(|(a, got)| {
+            let title = if a.secret && !got { hidden.clone() } else { a.title.clone() };
+            (types.get(a.cat).cloned().unwrap_or_default(), title, if got { unlocked.clone() } else { locked.clone() }, a, got)
+        })
+        .collect();
+    let (col, desc) = v.sort;
+    rows.sort_by(|a, b| {
+        let k = |r: &(String, String, String, crate::tnmach::Ach, bool)| match col {
+            1 => r.1.to_lowercase(),
+            2 => r.2.to_lowercase(),
+            _ => r.0.to_lowercase(),
+        };
+        let o = k(a).cmp(&k(b));
+        if desc { o.reverse() } else { o }
+    });
+    rows
 }
 
 struct AchieveView {
@@ -911,8 +1122,10 @@ fn split_group(label: &str) -> (&str, &str) {
 /// screen (DISPLAY_ADVANCED), so they're found where players look for them. They stay on the Enhancements list too
 /// (same setting, same choice), without the "Group: " prefix here.
 const DISPLAY_EXTRA: [&str; 3] = ["FPSLimit", "FOV", "Upscaling"];
-const DISPLAY_ADVANCED: [&str; 7] =
-    ["AntiAliasing", "HDRRendering", "RealtimeShadows", "LeanRendering", "LeanUpdates", "WorkerThreads", "FPSCounter"];
+const DISPLAY_ADVANCED: [&str; 8] = [
+    "AntiAliasing", "HDRRendering", "RealtimeShadows", "StaticBatching", "LeanRendering", "LeanUpdates", "WorkerThreads",
+    "FPSCounter",
+];
 
 /// The Enhancements list's choices for these keys, in this order (missing ones - hidden on this platform - left out).
 fn enhancement_picks(keys: &[&str]) -> Vec<Choice> {
@@ -944,20 +1157,21 @@ impl Enhance {
         Self::controller_items(&mut items);
         Self::toggle_items(&mut items);
         Self::mod_items(&mut items);
+        Self::tnm_items(&mut items);
         Self::option_items(&mut items);
         Self::performance_items(&mut items);
         Self::hud_items(&mut items);
         if crate::touch::enabled() {
             Self::touch_items(&mut items);
         }
-        // Android is Classic only: no Modern feature to turn on one by one, no mods.
-        if crate::platform::android() {
+        // Classic-only phones (gpuinit::modern_capable): no Modern feature to turn on one by one, no mods.
+        if crate::platform::classic_only() {
             items.retain(|c| !crate::remaster::modern_only(&c.key));
         }
         Enhance {
             items,
             search: Edit::new(40),
-            sel: Some(if crate::platform::android() { Row::Group(0) } else { Row::Master }),
+            sel: Some(if crate::platform::classic_only() { Row::Group(0) } else { Row::Master }),
             scroll: 0,
             open: Default::default(),
             modern: crate::remaster::is_modern(),
@@ -1080,6 +1294,34 @@ impl Enhance {
             c.value = crate::settings::get(key);
             c.saved = c.value;
             items.push(tag(c, group));
+        }
+    }
+    /// The Nameless Mod's own settings screen (tnmMenuTNMOptions): Trestkon's option flags, with the mod's labels.
+    fn tnm_items(items: &mut Vec<Choice>) {
+        if !crate::tnmmode::active() {
+            return;
+        }
+        for (var, lbl, help, dflt) in crate::tnmmode::options() {
+            let key = crate::tnmmode::option_key(&var);
+            let mut c = debug_mode_choice();
+            c.value = if crate::settings::has(&key) { crate::settings::get(&key) } else { f32::from(u8::from(dflt)) };
+            c.saved = c.value;
+            c.key = key;
+            c.label = lbl;
+            c.help = help;
+            items.push(tag(c, "The Nameless Mod"));
+        }
+        // TNMMenuScreenItemRefusal: kinds of items never to pick up (the first frob refuses, the second takes).
+        for (var, ty, lbl) in crate::tnmmode::refusals() {
+            let key = format!("Tnm.{var}");
+            let mut c = debug_mode_choice();
+            c.kind = ChoiceKind::Enum(vec!["Allowed".into(), "Refused".into()]);
+            c.value = crate::settings::get(&key);
+            c.saved = c.value;
+            c.key = key;
+            c.label = format!("{ty}: {lbl}");
+            c.help = "Item Refusal: a refused kind of item is left lying the first time you try to pick one up; try again to take it anyway.".into();
+            items.push(tag(c, "Item Refusal"));
         }
     }
     /// Mod switches (while the mod is on in the launcher), Augmentique's people / outfits, the Precipitation rain.
@@ -1238,12 +1480,13 @@ impl Enhance {
     }
     /// Performance switches (perf.rs) and Remastered Lighting (relight.rs).
     fn performance_items(items: &mut Vec<Choice>) {
-        // Performance (perf.rs): by default 4x MSAA and HDR are on and the lean switches off.
+        // Performance (perf.rs): by default 4x MSAA, HDR, Static Batching and Lean Updates are on, Lean Rendering off.
         for (key, lbl, help) in [
             ("AntiAliasing", "Anti-Aliasing (4x MSAA)", "Smooths the edges of the world and the weapon with 4x multisampling. Off saves a lot of GPU time and memory on slow GPUs. (With Ambient Occlusion on, SMAA smooths the edges instead; with Upscaling, its own antialiasing.)"),
             ("HDRRendering", "HDR Rendering", "Draws the scene in 16-bit colour before it reaches the screen. Off draws it in 8-bit, half the memory traffic; the picture is the same except for faint differences where bright things show through glass. Glow And Bloom turns it back on."),
-            ("LeanRendering", "Lean Rendering", "Leaves out GPU work that adds nothing to the picture, for slow GPUs. Dynamic lights (muzzle flashes, fires, flares, the flashlight) light the walls and floors as in the original game, with its broad falloff and no highlight."),
-            ("LeanUpdates", "Lean Updates", "Leaves out CPU work that changes nothing on screen, such as redrawing windows that haven't changed. For slow CPUs."),
+            ("StaticBatching", "Static Batching", "Draws decorations that stay put and share a texture as one mesh, so the CPU sends the GPU far fewer draws. Anything that moves or breaks is drawn on its own again."),
+            ("LeanRendering", "Lean Rendering", "For slow GPUs: leaves out GPU work that adds nothing to the picture. Dynamic lights (muzzle flashes, fires, flares) light walls and floors as in the original, broad and flat."),
+            ("LeanUpdates", "Lean Updates", "Leaves out CPU work that changes nothing on screen, such as redrawing windows that haven't changed and posing birds and rats nobody sees. On by default."),
             ("FPSCounter", "FPS Counter", "Shows frames per second and the average frame time in the top-right corner, over each half second."),
         ] {
             let mut c = debug_mode_choice();
@@ -1355,8 +1598,8 @@ impl Enhance {
                 .map(Row::Item)
                 .collect();
         }
-        // (Android is Classic only: no master switch.)
-        let mut rows = if crate::platform::android() { Vec::new() } else { vec![Row::Master] };
+        // (Classic-only phones: no master switch.)
+        let mut rows = if crate::platform::classic_only() { Vec::new() } else { vec![Row::Master] };
         for (gi, g) in self.groups().iter().enumerate() {
             rows.push(Row::Group(gi));
             if self.open.contains(g) {
@@ -1495,7 +1738,9 @@ struct KeypadWin {
 
 /// Ours: a code or password appears in one of the player's notes as a whole word.
 pub(crate) fn in_notes(code: &str) -> bool {
-    if code.is_empty() || setting!("NotesAutofill") < 0.5 {
+    // (The Nameless Mod's Password Manager / Keycode Manager options do the same.)
+    let tnm = crate::tnmmode::option("bKeycodeManager") || crate::tnmmode::option("bPasswordManager");
+    if code.is_empty() || (setting!("NotesAutofill") < 0.5 && !tnm) {
         return false;
     }
     let Some(st) = crate::consys::lock().as_ref().map(|s| s.notes.clone()) else { return false };
@@ -1549,6 +1794,17 @@ pub fn keypad_press_index(i: usize) {
 /// Codes entered: (keypad blocker, right?), for devices.rs to run the keypad's events.
 pub fn take_keypad_results() -> Vec<(usize, bool)> {
     KEYPAD_RESULTS.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default()
+}
+
+// uc: tnmHUDKeypadWindow.CreateKeypadButtons
+/// Where button i (0..8 = 1..9, 9 = *, 10 = 0, 11 = #) sits on the pad (x + 3 y). The Nameless Mod's Alternative
+/// Keypad option (bAltKeypad) lays the digits out like a calculator: 7 8 9 on top, 1 2 3 above * 0 #.
+fn keypad_slot(i: usize) -> usize {
+    if crate::tnmmode::option("bAltKeypad") && i < 9 {
+        (2 - i / 3) * 3 + i % 3
+    } else {
+        i
+    }
 }
 
 /// HUDKeypadWindow.IndexToString.
@@ -1614,10 +1870,19 @@ fn open_window(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str) ->
     if class == "PadLayout" {
         return pad_map_box(hud, assets);
     }
-    let mut f = frame(assets, class);
+    // The Nameless Mod's main menu: tnmMenuMain on the title map, TNMMenuMainInGame (its first button goes back to
+    // the title screen) anywhere else; kept under the name MenuMain for the window stack.
+    // The Nameless Mod's own screens are built like the Deus Ex ones they extend, from their own defaults (art,
+    // choices, buttons).
+    let own = class;
+    let class = tnm_role(own);
+    let src = if class == "MenuMain" { main_menu_class(class) } else { own };
+    let mut f = frame(assets, src);
+    f.class = class.to_string();
     let body = match class {
-        "MenuMain" | "MenuSelectDifficulty" | "MenuSettings" => {
-            let (mut buttons, x, w) = menu_buttons(assets, class);
+        "MenuMain" | "MenuSelectDifficulty" | "MenuSettings" | "tnmMenuSelectDifficulty" | "tnmMenuSelectExtras" | "tnmMenuSelectStealthDifficulty"
+        | "tnmMenuSelectCombatDifficulty" => {
+            let (mut buttons, x, w) = menu_buttons(assets, src);
             if class == "MenuSettings" {
                 // Ours: Enhancements, in the free slot above Previous Menu (optional features beyond the original).
                 let at = buttons.iter().position(|b| b.action == 2).unwrap_or(buttons.len());
@@ -1626,8 +1891,41 @@ fn open_window(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str) ->
                     at,
                     MenuBtn { label: "Enhancements".into(), y, action: 1, invoke: "MenuScreenEnhancements".into(), key: String::new(), enabled: true },
                 );
+                // Ours: Mods (the mod manager; not on Classic-only phones, which play without mods).
+                if !crate::platform::classic_only() {
+                    // The art has no well for it: the Enhancements well is drawn twice (as the main menu's
+                    // Achievements) and Previous Menu moves down a row.
+                    f.dups.push((y - 9, 36));
+                    f.ch += 36;
+                    let at = at + 1;
+                    buttons.insert(
+                        at,
+                        MenuBtn { label: "Mods".into(), y: y + 36, action: 1, invoke: "MenuScreenMods".into(), key: String::new(), enabled: true },
+                    );
+                    for b in buttons.iter_mut().skip(at + 1) {
+                        b.y += 36;
+                    }
+                }
             }
-            if class == "MenuMain" {
+            if class == "MenuMain" && crate::tnmmode::active() {
+                // tnmMenuMain.UpdateButtonStatus: no Save Game (button 1) or Back to Game (7) on the title map or
+                // while dead, and no saving where Trestkon.IsSaveAllowed says no; its own title and Achievements.
+                // uc: tnmMenuMain.UpdateButtonStatus
+                let dead = DEAD.load(Ordering::Relaxed);
+                // tnmMenuMain.ShowVersionInfo: "<GameName> <version>" at the window's bottom left.
+                let line = format!("{} {}", pstr(&assets.classes.defaults(src), "GameName"), crate::tnmconsole::tnm_version(assets));
+                if let Ok(mut v) = TNM_VERSION_LINE.lock() {
+                    *v = line;
+                }
+                for (i, b) in buttons.iter_mut().enumerate() {
+                    if (i == 1 || i == 7) && (intro_map() || dead) {
+                        b.enabled = false;
+                    }
+                    if i == 1 && !crate::save::can_save(dead) {
+                        b.enabled = false;
+                    }
+                }
+            } else if class == "MenuMain" {
                 // Our title.
                 f.title = "Welcome to DX RUST!".into();
                 // UpdateButtonStatus: no saving or "back to game" on the logo map (or dead).
@@ -1647,7 +1945,7 @@ fn open_window(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str) ->
             Body::Menu { buttons, x, w, notes: Vec::new() }
         }
         "MenuScreenMultiplayer" | "MenuScreenHostRoom" | "MenuScreenJoinRoom" | "MenuScreenLobbyBrowser" | "MenuScreenChooseCharacter"
-        | "MenuScreenOnlineServices" | "MenuScreenWaitingRoom" | "MenuScreenDmCharacter" => {
+        | "MenuScreenOnlineServices" | "MenuScreenWaitingRoom" | "MenuScreenDmCharacter" | "MenuScreenLoadout" => {
             let (mf, body) = mp_window(assets, class);
             f = mf;
             body
@@ -1656,8 +1954,9 @@ fn open_window(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str) ->
             let skills = fresh_skills();
             let mut order: Vec<usize> = (0..skills.list.len()).collect();
             order.sort_by_key(|&i| skills.list[i].def.name.to_lowercase());
+            crate::tnmlook::reset_pending();
             let mut name = Edit::new(32);
-            name.text = "JC Denton".chars().collect();
+            name.text = crate::tnmmode::default_name().chars().collect();
             name.cur = name.text.len();
             name.anchor = 0;
             Body::NewGame(NewGame {
@@ -1686,6 +1985,12 @@ fn open_window(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str) ->
         }
         "MenuScreenSaveGame" | "MenuScreenLoadGame" => {
             let mut sl = SaveLoad::new(class == "MenuScreenSaveGame");
+            if sl.saving && crate::tnmmode::active() {
+                let p = tnm_save_prefix(assets);
+                if let Ok(mut g) = TNM_SAVE_PREFIX.lock() {
+                    *g = Some(p);
+                }
+            }
             if sl.saving {
                 sl.edit.text = default_save_name().chars().collect();
                 sl.edit.cur = sl.edit.text.len();
@@ -1701,6 +2006,15 @@ fn open_window(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str) ->
             f.actions = vec![(0, 21, "Don't Show Again".into(), String::new()), (2, 20, ok, String::new())];
             Body::Welcome(0)
         }
+        "MenuScreenAchievements" if crate::tnmmode::active() => {
+            // The Nameless Mod: its own TNMAchievementsMenu (frame, art and strings from the player's TNMGUI.u).
+            f = frame(assets, "TNMAchievementsMenu");
+            f.class = class.to_string();
+            if f.actions.is_empty() {
+                f.actions = vec![(2, 4, "Previous Menu".into(), String::new())];
+            }
+            Body::TnmAch(TnmAchView::default())
+        }
         "MenuScreenAchievements" => {
             f = frame(assets, "MenuScreenCustomizeKeys");
             f.class = class.to_string();
@@ -1710,6 +2024,18 @@ fn open_window(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str) ->
             f.actions = vec![(0, 22, "Reset All".into(), String::new()), (2, 4, prev, String::new())];
             let (chars, global) = crate::achievements::all_characters();
             Body::Achieve(AchieveView { scroll: 0, chars, global })
+        }
+        "MenuScreenMods" => {
+            f = frame(assets, "MenuScreenCustomizeKeys");
+            f.class = class.to_string();
+            f.title = "Mods".into();
+            f.actions = vec![
+                (2, 2, "Close".into(), String::new()),
+                (2, ACT_MOD_INSTALL, "Install".into(), String::new()),
+                (0, ACT_MOD_PAGE, "Get It".into(), String::new()),
+                (0, ACT_MOD_REMOVE, "Remove".into(), String::new()),
+            ];
+            Body::Mods(crate::modscreen::ModsView::new())
         }
         "MenuScreenEnhancements" => {
             f = frame(assets, "MenuScreenCustomizeKeys");
@@ -1741,10 +2067,26 @@ fn open_window(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str) ->
             f = frame(assets, "MenuScreenDisplay");
             f.class = class.to_string();
             f.title = "Match Settings".into();
-            let choices = match crate::deathmatch::rules().filter(|r| r.classic()) {
+            let classic = crate::deathmatch::rules().filter(|r| r.classic());
+            let choices = match &classic {
                 Some(r) => classic_match_choices(r.classic.game),
                 None => match_choices(),
             };
+            if classic.is_none() {
+                // Modern: the Phase 3 mechanics have a page of their own (Mechanics..., left of the bar's right side).
+                let at = f.actions.iter().rposition(|a| a.0 != 2).map_or(0, |i| i + 1);
+                f.actions.insert(at, (0, ACT_DISPLAY_ADVANCED, "Mechanics...".into(), "MenuScreenMechanics".into()));
+            }
+            let slots = art_rows(&f);
+            cut_empty_rows(&mut f, choices.len(), slots);
+            Body::Choices { choices }
+        }
+        "MenuScreenMechanics" => {
+            // Ours: Modern multiplayer's Phase 3 mechanics, each the host's switch (deathmatch::rules_from_settings).
+            f = frame(assets, "MenuScreenDisplay");
+            f.class = class.to_string();
+            f.title = "Mechanics".into();
+            let choices = mechanics_choices();
             let slots = art_rows(&f);
             cut_empty_rows(&mut f, choices.len(), slots);
             Body::Choices { choices }
@@ -1806,8 +2148,9 @@ fn open_window(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str) ->
             f.min_title = 250;
             Body::Msg(Msg { text: String::new(), yes_no: true, purpose: MsgPurpose::Info })
         }
+        "TNMMenuCheats" | "tnmMenuTNMOptions" | "TNMMenuScreenItemRefusal" => Body::TnmList(tnm_list(assets, class)),
         _ => {
-            let d = assets.classes.defaults(class);
+            let d = assets.classes.defaults(src);
             let paths: Vec<String> = indexed(&d, "choices")
                 .into_iter()
                 .filter_map(|(_, v)| match v {
@@ -1819,10 +2162,15 @@ fn open_window(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str) ->
                 return None;
             }
             let mut choices: Vec<Choice> = paths.iter().map(|p| choice(assets, p)).collect();
+            if class == "tnmMenuScreenCustomDifficulty" {
+                tnm_custom_choices(assets, &mut choices);
+            }
             let original: Vec<String> = choices.iter().map(|c| c.key.clone()).collect();
             // Settings the renderer and mixer decide for themselves (always the best): not offered.
             // So do the old-hardware sound options (voice count, Dolby Surround, A3D/EAX hardware): the mixer is ours.
-            const DROPPED: [&str; 11] = [
+            const DROPPED: [&str; 13] = [
+                "TnmFOV",
+                "TnmUIScaling",
                 "RenderDevice",
                 "TextureColorBits",
                 "WorldTextureDetail",
@@ -2051,6 +2399,98 @@ fn match_choices() -> Vec<Choice> {
         e("DmTimeLimit", "|&Time Limit", "Minutes until the match ends: the most kills wins.", n(&crate::deathmatch::TIME_LIMITS, " minutes")),
         e("DmAfter", "After the |&Match", "When a match ends and its results have shown: the next of the five maps, the same map again, or back to the room.", ["Next Map", "Same Map", "Back to Room"].iter().map(|s| s.to_string()).collect()),
         e("DmAutoBalance", "Team |&Auto-Balance", "Team Deathmatch: when one team is two players bigger, its next player to die joins the other.", ["Off", "On"].iter().map(|s| s.to_string()).collect()),
+        {
+            // The living level (living.rs): Full unless the host picked otherwise.
+            let mut c = e(
+                "DmLevel",
+                "|&Level Activity",
+                "The level's own security. Off: nothing. Light: cameras watch, and alarms show on everyone's screen who was seen armed in sight of them, in a security room or shooting near them. Full: also turrets and patrolling guards, who hunt whoever the alarm is about. Hack a security computer, camera or turret to make it yours for a while.",
+                [crate::deathmatch::Activity::Off, crate::deathmatch::Activity::Light, crate::deathmatch::Activity::Full].iter().map(|a| a.name().to_string()).collect(),
+            );
+            if !crate::settings::has("DmLevel") {
+                c.value = 2.0;
+                c.saved = 2.0;
+            }
+            c
+        },
+        e(
+            "DmLoadouts",
+            "|&Loadouts",
+            "Equal: every player's loadout is paid for out of the same points budget; unlocks only add choices. Full: no budget, for private rooms - whatever your character has unlocked.",
+            ["Equal", "Full"].iter().map(|s| s.to_string()).collect(),
+        ),
+        {
+            // On unless the host turned it off.
+            let mut c = e(
+            "DmDowned",
+            "|&Downed State",
+            "On: a blow from a non-lethal weapon (prod, baton, pepper spray, gas, tranquilizer darts) that would kill leaves a player down for 30 seconds instead. A teammate's medkit revives him, any hit finishes him, and a rival with a multitool can interrogate him to learn where everyone else is. Off: non-lethal kills are kills.",
+            ["Off", "On"].iter().map(|s| s.to_string()).collect(),
+        );
+            if !crate::settings::has("DmDowned") {
+                c.value = 1.0;
+                c.saved = 1.0;
+            }
+            c
+        },
+        e(
+            "DmRadar",
+            "|&Sound Radar",
+            "On: rivals' footsteps and gunfire show as marks round your crosshair, pointing where the sound came from. Crouching, walking slowly and silenced weapons stay off it. Off: you listen for yourself.",
+            ["Off", "On"].iter().map(|s| s.to_string()).collect(),
+        ),
+    ]
+}
+
+/// Modern Match Settings > Mechanics: the Phase 3 switches (uniforms, Overwatch, lockdowns, framing, killphrases).
+fn mechanics_choices() -> Vec<Choice> {
+    let e = |key: &str, label: &str, help: &str, on_by_default: bool| {
+        let v = if crate::settings::has(key) { crate::settings::get(key) } else if on_by_default { 1.0 } else { 0.0 };
+        Choice {
+            key: key.into(),
+            label: label.into(),
+            help: help.into(),
+            kind: ChoiceKind::Enum(vec!["Off".into(), "On".into()]),
+            value: v,
+            saved: v,
+            info_w: 140,
+            info_x: 270,
+            control_x: 270,
+            voff: 0,
+            dropdown: false,
+        }
+    };
+    vec![
+        e(
+            "DmUniforms",
+            "|&Uniforms",
+            "Use on a knocked-out guard takes his uniform: staff take you for one of them, rivals see a guard. Running, a weapon near guards or a restricted room makes staff suspicious, then blows the cover. A rival who looks at you closely, or has Vision running, sees who you are.",
+            true,
+        ),
+        e(
+            "DmOverwatch",
+            "|&Overwatch",
+            "Security computers are Overwatch seats: every camera live, the turrets, the doors nearby, and the guards sent after a rival the cameras see. Your body stays in the room - a hit throws you out, and a multitool or an EMP blast cuts the seat's power.",
+            true,
+        ),
+        e(
+            "DmLockdowns",
+            "|&Lockdowns",
+            "From an Overwatch seat, seal a sector: its doors shut and lock and its gas, steam, fire or current runs for half a minute, then a cooldown. A multitool forces a sealed door; a hazmat suit takes most of the hazard.",
+            true,
+        ),
+        e(
+            "DmFraming",
+            "|&Framing",
+            "Weapons are registered to their owners and a dying player drops his. Guards who find a body blame the owner of a gun lying beside it, else whoever did it; a gun lying about on its own makes its owner suspicious.",
+            true,
+        ),
+        e(
+            "DmKillphrases",
+            "|&Killphrases",
+            "Every player has a three-word phrase, new each life. Its words hide in datacubes, intercepted messages at the security computers and interrogations. Know all three and say them to his face (Use on him): he dies at once.",
+            false,
+        ),
     ]
 }
 
@@ -2171,6 +2611,9 @@ fn msg_box(hud: &mut ClassicHud, assets: &mut RuntimeAssets, title: &str, text: 
 fn win_size(f: &Frame, fonts: &Fonts) -> (i32, i32) {
     if f.class == "HUDKeypadWindow" {
         return (103, 162);
+    }
+    if f.class == "tnmJukeboxWindow" {
+        return (JUKE_W, JUKE_H);
     }
     let (so, ss) = f.shadow.unwrap_or(((0, 0), (0, 0)));
     let tw = title_width(f, fonts);
@@ -2298,6 +2741,9 @@ fn win_key(win: &Win, h: &mut impl Hasher) {
         Body::NewGame(NewGame { name, portrait, retro_morpheus, male_interactions, skills, order, sel, difficulty, desc_scroll, multiplayer }) => {
             edit_key(name, h);
             (portrait, retro_morpheus, male_interactions, order, sel, difficulty.to_bits(), desc_scroll, multiplayer).hash(h);
+            if crate::tnmmode::active() {
+                crate::tnmlook::pending().hash(h);
+            }
             hash_debug(h, skills);
             crate::travel::lddp().hash(h);
         }
@@ -2323,6 +2769,12 @@ fn win_key(win: &Win, h: &mut impl Hasher) {
             (crate::save::can_save(false), crate::save::format_date(0)).hash(h);
         }
         Body::Welcome(scroll) => scroll.hash(h),
+        Body::TnmAch(tv) => {
+            (tv.cat, tv.sel, tv.scroll, tv.sort, tv.desc_scroll).hash(h);
+            for (a, got) in crate::tnmach::list() {
+                (a.id, got).hash(h);
+            }
+        }
         Body::Achieve(AchieveView { scroll, chars, global }) => {
             scroll.hash(h);
             for c in chars {
@@ -2353,6 +2805,19 @@ fn win_key(win: &Win, h: &mut impl Hasher) {
             hash_debug(h, &d.c);
             (d.sel, d.scroll, d.others.len(), &d.weapons).hash(h);
         }
+        Body::Mods(m) => m.key(h),
+        Body::TnmList(l) => hash_debug(h, l),
+        Body::Juke(v) => {
+            (v.cd, v.sel, v.scroll, v.rows.len(), &v.now).hash(h);
+            // The position readout (UpdatePosition, twice a second).
+            ((juke_pos(v, juke_now()) * 2.0) as i64).hash(h);
+        }
+        Body::Loadout(l) => {
+            edit_key(&l.name, h);
+            hash_debug(h, &l.c);
+            hash_debug(h, &l.b);
+            (l.sel, l.scroll, l.idx).hash(h);
+        }
         Body::Join(MpJoin { code }) => code.hash(h),
         Body::Addr(MpAddr { edit }) => edit_key(edit, h),
         Body::Chars(MpChars { list, rows, room, sel, scroll }) => (list, rows, room, sel, scroll).hash(h),
@@ -2380,6 +2845,9 @@ fn win_key(win: &Win, h: &mut impl Hasher) {
     }
 }
 
+/// How dark the backing under a window drawn over another one is (draw_win `over`).
+const OVER_BACKING: f32 = 1.0;
+
 #[allow(clippy::too_many_arguments)]
 /// MenuScreenAdjustColorsExample.DrawWindow (207 x 135): background and borders in the HUD theme's colours and
 /// translucency, then the title / header / normal text and the two button labels.
@@ -2406,12 +2874,18 @@ fn draw_colors_example(u: &mut Ui<W>, x: i32, y: i32) {
     }
 }
 
-fn draw_win(u: &mut Ui<W>, win: &mut Win, fonts: &Fonts, help_text: &str, waiting_keys: bool) {
+/// `over`: the window is drawn on top of another window (message boxes); with translucent menus its client gets a
+/// dark backing (ours) so the window below doesn't show through its text.
+fn draw_win(u: &mut Ui<W>, win: &mut Win, fonts: &Fonts, help_text: &str, waiting_keys: bool, over: bool) {
     let f = win.f.clone();
     let (so, _) = f.shadow.unwrap_or(((0, 0), (0, 0)));
     let (ox, oy) = (so.0, so.1);
     let (ww, wh) = win_size(&f, fonts);
     u.hit(W::Win, (0, 0, ww, wh), true);
+    if let Body::Juke(v) = &mut win.body {
+        draw_jukebox(u, v, juke_now());
+        return;
+    }
     if let Body::Keypad(k) = &win.body {
         // Diegetic keypads are used in the world: no window (diegetic.rs).
         if !crate::diegetic::keypad_active() {
@@ -2468,6 +2942,10 @@ fn draw_win(u: &mut Ui<W>, win: &mut Win, fonts: &Fonts, help_text: &str, waitin
     let (cx, cy) = (ox + TITLE_LEFT_BOTTOM.0, oy + TITLE_H);
     u.c.set_clip(Some((cx, cy, f.cw, f.ch)));
     let style = if translucent { Style::Translucent } else { Style::Masked };
+    if over && translucent {
+        let bar = if f.bar { BAR_H } else { 0 };
+        u.c.shade(cx, cy, f.cw, f.ch + bar, OVER_BACKING);
+    }
     for (by, bh, shift) in art_bands(&f) {
         u.c.set_clip(Some((cx, cy + by, f.cw, bh)));
         for (i, t) in f.textures.iter().enumerate() {
@@ -2575,6 +3053,14 @@ fn draw_body(u: &mut Ui<W>, win: &mut Win, fonts: &Fonts, cx: i32, cy: i32, wait
             for (y, text) in notes.iter() {
                 draw_menu_note(u, *x, *w, *y, text, cx, cy);
             }
+            if win.f.class == "MenuMain" && crate::tnmmode::active() {
+                // uc: tnmMenuMain.ShowVersionInfo
+                let line = TNM_VERSION_LINE.lock().map(|v| v.clone()).unwrap_or_default();
+                let fh = fonts.small.height;
+                let ft = fonts.small.clone();
+                let left = cx - crate::menuui::TITLE_LEFT_BOTTOM.0;
+                u.text(&ft, left + 57, cy + win.f.ch - fh, 400, fh, HAlign::Left, VAlign::Bottom, WHITE, &line);
+            }
         }
         Body::Host(h) => draw_mp_host(u, h, &win.f, &mut win.drop, cx, cy),
         Body::Join(j) => draw_mp_join(u, j, cx, cy),
@@ -2583,6 +3069,8 @@ fn draw_body(u: &mut Ui<W>, win: &mut Win, fonts: &Fonts, cx: i32, cy: i32, wait
         Body::Addr(a) => draw_mp_addr(u, a, cx, cy),
         Body::Wait(w) => draw_mp_wait(u, w, cx, cy),
         Body::DmChar(d) => draw_dm_char(u, d, cx, cy),
+        Body::Loadout(l) => draw_loadout(u, l, cx, cy),
+        Body::Mods(m) => draw_mods(u, m, cx, cy),
         Body::Choices { choices } => draw_choices(u, choices, &win.f, &mut win.drop, cx, cy),
         Body::NewGame(ng) => draw_new_game(u, ng, focus, fonts, cx, cy),
         Body::Keys(k) if k.pad => draw_pad_keys(u, k, cx, cy, waiting_keys),
@@ -2592,6 +3080,12 @@ fn draw_body(u: &mut Ui<W>, win: &mut Win, fonts: &Fonts, cx: i32, cy: i32, wait
             text_area(u, 0, (cx + 11, cy + 23, 369, 268), crate::welcome::TEXT, false, scroll);
         }
         Body::Achieve(av) => draw_achieve(u, av, fonts, cx, cy),
+        Body::TnmAch(tv) => draw_tnm_ach(u, tv, fonts, cx, cy),
+        Body::TnmList(l) => {
+            let class = win.f.class.clone();
+            draw_tnm_list(u, l, &class, fonts, cx, cy)
+        }
+        Body::Juke(_) => {}
         Body::Keys(k) => draw_keys(u, k, cx, cy, waiting_keys),
         Body::SaveLoad(sl) => draw_save_load(u, sl, fonts, cx, cy),
         Body::Keypad(_) => {}
@@ -2683,7 +3177,8 @@ fn draw_new_game(u: &mut Ui<W>, ng: &mut NewGame, focus: Option<W>, fonts: &Font
     let ft = fonts.title.clone();
     let fs = fonts.small.clone();
     let fh = fonts.headers.clone();
-    let d = u.assets.classes.defaults("MenuScreenNewGame");
+    let tnm = crate::tnmmode::active();
+    let d = u.assets.classes.defaults(if tnm { "tnmMenuScreenNewGame" } else { "MenuScreenNewGame" });
     let l = |k: &str| pstr(&d, k);
     u.text(&ft, cx + 21, cy + 17, 120, ft.height, HAlign::Left, VAlign::Top, m_col(8), &l("HeaderCodeNameLabel"));
     u.text(&ft, cx + 21, cy + 73, 120, ft.height, HAlign::Left, VAlign::Top, m_col(8), &l("HeaderNameLabel"));
@@ -2694,11 +3189,29 @@ fn draw_new_game(u: &mut Ui<W>, ng: &mut NewGame, focus: Option<W>, fonts: &Font
     u.text(&ft, cx + 409, cy + 344, 80, ft.height, HAlign::Left, VAlign::Top, m_col(8), &l("HeaderSkillPointsLabel"));
     // Code name (fixed) and real name.
     let mut code = Edit::new(32);
-    code.text = "JC Denton".chars().collect();
+    code.text = if tnm { crate::tnmmode::default_name() } else { "JC Denton" }.chars().collect();
     menu_edit(u, W::Edit(9), cx + 18, cy + 36, 113, &mut code, false, false);
     menu_edit(u, W::Edit(0), cx + 18, cy + 92, 113, &mut ng.name, focus == Some(W::Edit(0)), true);
     // Portrait and arrows.
-    if crate::travel::lddp() {
+    if tnm {
+        // The Nameless Mod: texPortraits[face + eyewear + coat], and the look's buttons under it.
+        let look = crate::tnmlook::pending();
+        let path = d.iter().find(|p| p.name.eq_ignore_ascii_case("texPortraits") && p.index == look.portrait() as u32).and_then(|p| match &p.value {
+            Value::Path(t) => Some(t.clone()),
+            _ => None,
+        });
+        if let Some(t) = path.and_then(|p| u.hud.tex(u.assets, &p)) {
+            u.c.texture(cx + 18, cy + 152, 114, 161, 0, 0, &t, Style::Masked, WHITE);
+        }
+        // The look in 3D over it (newgame_view.rs; the portrait stays under it until the model is up).
+        crate::newgame_view::set_box(Some((cx + 18, cy + 152, 114, 161)));
+        action_button(u, W::Header(30), cx + 15, cy + 333, 70, &label(&l("strCoat")), true);
+        action_button(u, W::Header(31), cx + 15, cy + 350, 70, &label(&l("strEyewear")), true);
+        action_button(u, W::Header(33), cx + 85, cy + 333, 70, &label(&l("strBoots")), true);
+        if crate::tnmlook::vest_offered() {
+            action_button(u, W::Header(32), cx + 85, cy + 350, 70, &label(&l("strVest")), true);
+        }
+    } else if crate::travel::lddp() {
         let sex = if ng.portrait % 2 == 1 { "Female" } else { "Male" };
         if let Some(t) = u.hud.tex(u.assets, &format!("FemJC.MenuPlayerSetupJCDenton{sex}_{}", ng.portrait / 2 + 1)) {
             u.c.texture(cx + 18, cy + 152, 114, 161, 0, 0, &t, Style::Masked, WHITE);
@@ -2834,6 +3347,77 @@ fn draw_enhance(u: &mut Ui<W>, en: &mut Enhance, cx: i32, cy: i32) {
 }
 
 /// The main menu's Achievements screen: every achievement with who unlocked it.
+/// TNMAchievementsMenu: the Category / Title / Status headers (click to sort), the list in FontMenuHeaders (the
+/// selected row's text green once earned, red while locked), the description box (title, a blank line, the
+/// description; the hidden label for a hidden one), the " ~ <category>" box (green for all) with its arrows
+/// (categories without a name are skipped) and the "Unlocked: n/total" counter.
+fn draw_tnm_ach(u: &mut Ui<W>, tv: &mut TnmAchView, fonts: &Fonts, cx: i32, cy: i32) {
+    let (types, hidden, _, _, heads) = tnm_ach_strings(u.assets);
+    let unlocked_label = pstr(&u.assets.classes.defaults("TNMAchievementsMenu"), "strUnlocked");
+    let rows = tnm_ach_rows(u.assets, tv);
+    let fh = fonts.headers.clone();
+    header_button(u, W::Header(0), cx + 7, cy + 17, 45, &heads[0]);
+    header_button(u, W::Header(1), cx + 56, cy + 17, 297, &heads[1]);
+    header_button(u, W::Header(2), cx + 356, cy + 17, 128, &heads[2]);
+    let (lx, ly, lw, lh) = (cx + 7, cy + 40, 477, 191);
+    let rh = fh.height.max(ROW_H);
+    let inner = scrollbar(u, 0, lx, ly, lw, lh, rows.len() as i32 * rh, &mut tv.scroll);
+    u.c.set_clip(Some((lx, ly, inner, lh)));
+    let green = [0, 255, 0];
+    let red = [255, 0, 0];
+    for (i, r) in rows.iter().enumerate() {
+        let ry = ly + i as i32 * rh - tv.scroll;
+        if ry + rh <= ly || ry >= ly + lh {
+            continue;
+        }
+        let selected = tv.sel == Some(i);
+        if selected {
+            u.c.fill(lx, ry, inner, rh, Style::Normal, m_col(10));
+        }
+        let col = if selected { if r.4 { green } else { red } } else { m_col(8) };
+        let mut x = lx;
+        for (k, w) in [56, 300, 128].iter().enumerate() {
+            let t = match k {
+                0 => &r.0,
+                1 => &r.1,
+                _ => &r.2,
+            };
+            u.c.set_clip(Some((x.max(lx), ly.max(ry), (*w).min(lx + inner - x), lh)));
+            u.c.text(&fh, x + 2, ry, *w, rh, HAlign::Left, VAlign::Center, col, t);
+            u.c.set_clip(Some((lx, ly, inner, lh)));
+            x += w;
+        }
+        let vy = ry.max(ly);
+        let vh = (ry + rh).min(ly + lh) - vy;
+        if vh > 0 {
+            u.hit(W::Row(0, i), (lx, vy, inner, vh), true);
+        }
+    }
+    u.c.set_clip(None);
+    // The description.
+    let desc = tv.sel.and_then(|i| rows.get(i)).map_or(String::new(), |r| {
+        if r.1 == hidden {
+            hidden.clone()
+        } else {
+            format!("{}:\n\n{}", r.1, r.3.desc)
+        }
+    });
+    u.c.fill(cx + 7, cy + 239, 477, 121, Style::Normal, BLACK);
+    let col = m_col(8);
+    u.wrapped(&fh, cx + 12, cy + 244, 467, 111, HAlign::Left, VAlign::Top, col, &desc);
+    // The category box and its arrows.
+    let label = format!(" ~ {}", types.get(tv.cat).cloned().unwrap_or_default());
+    info_button(u, cx + 7, cy + 364, 121, &label, if tv.cat == 0 { green } else { m_col(8) });
+    for (k, (x, name)) in [(147, "MenuLeftArrow"), (162, "MenuRightArrow")].into_iter().enumerate() {
+        let w = W::Header(10 + k as u8);
+        let state = if u.pressed == Some(w) { "Pressed" } else { "Normal" };
+        u.draw(&format!("{name}_{state}"), cx + x, cy + 363, 14, 15, Style::Masked, WHITE);
+        u.hit(w, (cx + x, cy + 363, 14, 15), true);
+    }
+    let got = rows.iter().filter(|r| r.4).count();
+    u.text(&fh, cx + 363, cy + 363, 126, 25, HAlign::Left, VAlign::Top, col, &format!("{unlocked_label}: {got}/{}", rows.len()));
+}
+
 fn draw_achieve(u: &mut Ui<W>, av: &mut AchieveView, fonts: &Fonts, cx: i32, cy: i32) {
     let fh = fonts.headers.clone();
     let total = crate::achievements::LIST.len();
@@ -2882,8 +3466,12 @@ fn draw_save_load(u: &mut Ui<W>, sl: &mut SaveLoad, fonts: &Fonts, cx: i32, cy: 
     let fs = fonts.small.clone();
     let d = u.assets.classes.defaults("MenuScreenLoadGame");
     let l = |k: &str| pstr(&d, k);
-    header_button(u, W::Header(0), cx + 10, cy + 3, 238, &l("strHeaderNameLabel"));
-    header_button(u, W::Header(1), cx + 251, cy + 3, 131, &l("strHeaderDateLabel"));
+    // The Nameless Mod's load / save screens give the date column more room (its day-first dates).
+    // uc: TNMMenuScreenLoadGame.CreateHeaderButtons, TNMMenuScreenLoadGame.CreateGamesList, TNMMenuScreenSaveGame.CreateEditControl
+    let tnm = crate::tnmmode::active();
+    let (name_w, date_x, date_w, col0, edit_w) = if tnm { (223, 236, 146, 225, 220) } else { (238, 251, 131, 240, 236) };
+    header_button(u, W::Header(0), cx + 10, cy + 3, name_w, &l("strHeaderNameLabel"));
+    header_button(u, W::Header(1), cx + date_x, cy + 3, date_w, &l("strHeaderDateLabel"));
     let new_label = l("NewSaveGameButtonText");
     let mut rows: Vec<Vec<String>> = sl.list.iter().map(|r| sl.row_text(*r, &new_label).to_vec()).collect();
     // The row being named shows the typed description.
@@ -2894,12 +3482,12 @@ fn draw_save_load(u: &mut Ui<W>, sl: &mut SaveLoad, fonts: &Fonts, cx: i32, cy: 
         }
     }
     let (lx, ly, lw, lh) = (cx + 11, cy + 22, 371, 270);
-    list(u, 0, (lx, ly, lw, lh), &[240, 131], &rows, sl.sel, &mut sl.scroll, false);
+    list(u, 0, (lx, ly, lw, lh), &[col0, date_w], &rows, sl.sel, &mut sl.scroll, false);
     if let Some(r) = editing {
         let ey = ly + r as i32 * ROW_H - sl.scroll;
         if ey >= ly && ey + ROW_H <= ly + lh {
             u.c.set_clip(Some((lx, ly, lw, lh)));
-            edit_field(u, W::Edit(1), lx + 1, ey - 3, 236, &mut sl.edit, true, true);
+            edit_field(u, W::Edit(1), lx + 1, ey - 3, edit_w, &mut sl.edit, true, true);
             u.c.set_clip(None);
         }
     }
@@ -2965,7 +3553,8 @@ fn draw_keypad(u: &mut Ui<W>, k: &KeypadWin, fonts: &Fonts) {
     }
     let big = u.hud.font(u.assets, "FontMenuExtraLarge").unwrap_or_else(|| fonts.title.clone());
     for i in 0..12 {
-        let (x, y) = ((i % 3) as i32 * 26 + 16, (i / 3) as i32 * 28 + 35);
+        let p = keypad_slot(i);
+        let (x, y) = ((p % 3) as i32 * 26 + 16, (p / 3) as i32 * 28 + 35);
         let w = W::MenuBtn(i as u8);
         let down = u.pressed == Some(w) && u.hover == Some(w);
         let tex = if down { "HUDKeypadButton_Pressed" } else { "HUDKeypadButton_Normal" };
@@ -3047,6 +3636,9 @@ impl Menus {
 
 /// What a click or key asked for, applied after the input pass.
 enum Act {
+    /// The Nameless Mod's extra game modes: a new game straight on their own map (bunrealistic +
+    /// strstartmapunrealistic, no intro).
+    BonusMap(String, crate::travel::NewGame),
     Push(String),
     Pop,
     PopAll,
@@ -3083,11 +3675,41 @@ enum Act {
 /// A new save's description: where the player is (DeusExLevelInfo.MissionLocation), as the original's default.
 fn default_save_name() -> String {
     let l = LOCATION.lock().map(|l| l.clone()).unwrap_or_default();
-    if l.is_empty() {
-        "Saved Game".into()
-    } else {
-        l
+    let l = if l.is_empty() { "Saved Game".into() } else { l };
+    // TNMMenuScreenSaveGame.SaveMissionLocationString: the difficulty in front (its strEasy .. strRealistic, or
+    // strCustom for a custom difficulty).
+    // uc: TNMMenuScreenSaveGame.SaveMissionLocationString
+    if crate::tnmmode::active() {
+        if let Some(p) = TNM_SAVE_PREFIX.lock().ok().and_then(|p| p.clone()) {
+            if !p.is_empty() {
+                return format!("{p} {l}");
+            }
+        }
     }
+    l
+}
+/// The difficulty word The Nameless Mod's save screen puts before the location (set when the screen opens).
+static TNM_SAVE_PREFIX: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn tnm_save_prefix(assets: &mut RuntimeAssets) -> String {
+    let d = assets.classes.defaults("TNMMenuScreenSaveGame");
+    let custom = crate::tnmmode::difficulty().is_some_and(|df| df.custom);
+    if custom {
+        return pstr(&d, "strCustom");
+    }
+    let c = crate::travel::combat_difficulty();
+    let key = if (c - 1.0).abs() < 1e-3 {
+        "strEasy"
+    } else if (c - 1.5).abs() < 1e-3 {
+        "strMedium"
+    } else if (c - 2.0).abs() < 1e-3 {
+        "strHard"
+    } else if (c - 4.0).abs() < 1e-3 {
+        "strRealistic"
+    } else {
+        return String::new();
+    };
+    pstr(&d, key)
 }
 static LOCATION: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
@@ -3109,7 +3731,7 @@ fn menu_action(b: &MenuBtn, _hud: &mut ClassicHud, assets: &mut RuntimeAssets, o
             if setting!("AskedToTrain") < 0.5 {
                 crate::settings::set("AskedToTrain", 1.0);
                 crate::settings::save();
-                let d = assets.classes.defaults("MenuMain");
+                let d = main_defaults(assets);
                 out.push(Act::Msg(pstr(&d, "AskToTrainTitle"), pstr(&d, "AskToTrainMessage"), true, MsgPurpose::AskToTrain));
             } else {
                 out.push(Act::Push("MenuSelectDifficulty".into()));
@@ -3121,7 +3743,7 @@ fn menu_action(b: &MenuBtn, _hud: &mut ClassicHud, assets: &mut RuntimeAssets, o
             let running = !intro_map() && !DEAD.load(Ordering::Relaxed) && !crate::cinematic::active();
             let training = b.action == 4;
             if running {
-                let d = assets.classes.defaults("MenuMain");
+                let d = main_defaults(assets);
                 let key = if training { "TrainingWarningMessage" } else { "IntroWarningMessage" };
                 let purpose = if training { MsgPurpose::Training } else { MsgPurpose::Intro };
                 out.push(Act::Msg(pstr(&d, "MessageBoxTitle"), pstr(&d, key), true, purpose));
@@ -3130,9 +3752,10 @@ fn menu_action(b: &MenuBtn, _hud: &mut ClassicHud, assets: &mut RuntimeAssets, o
             }
         }
         6 => {
-            let d = assets.classes.defaults("MenuMain");
+            let d = main_defaults(assets);
             out.push(Act::Msg(pstr(&d, "MessageBoxTitle"), pstr(&d, "ExitMessage"), true, MsgPurpose::Exit));
         }
+        7 if crate::tnmmode::active() => tnm_menu_key(assets, &b.key, out),
         7 => {
             // MenuSelectDifficulty.ProcessCustomMenuButton.
             let diff = match b.key.as_str() {
@@ -3145,6 +3768,155 @@ fn menu_action(b: &MenuBtn, _hud: &mut ClassicHud, assets: &mut RuntimeAssets, o
             if let Some(dv) = diff {
                 out.push(Act::Push(format!("MenuScreenNewGame:{dv}")));
             }
+        }
+        _ => {}
+    }
+}
+
+/// tnmMenuScreenCustomDifficulty's rows (DifficultySlider_*): their words are the screen's level lists; the values
+/// are kept between visits (the screen's saved* values) as settings.
+const TNM_CUSTOM: [(&str, &str, &str, f32); 6] = [
+    ("DifficultySlider_PCHealth", "TnmCustomPCHealth", "PCHealthLevels", 1.0),
+    ("DifficultySlider_NPCHealth", "TnmCustomNPCHealth", "NPCHealthLevels", 1.0),
+    ("DifficultySlider_ItemAmt", "TnmCustomItemAmt", "ItemAmtLevels", 1.0),
+    ("DifficultySlider_NPCAmt", "TnmCustomNPCAmt", "NPCAmtLevels", 1.0),
+    ("DifficultySlider_Legendary", "TnmCustomLegendary", "", 0.0),
+    ("DifficultySlider_Nightmare", "TnmCustomNightmare", "", 0.0),
+];
+
+fn tnm_custom_choices(assets: &mut RuntimeAssets, choices: &mut [Choice]) {
+    let d = assets.classes.defaults("tnmMenuScreenCustomDifficulty");
+    for c in choices.iter_mut() {
+        let Some(&(_, key, levels, def)) = TNM_CUSTOM.iter().find(|t| t.0 == c.key) else { continue };
+        c.key = key.to_string();
+        if !levels.is_empty() {
+            let words: Vec<String> = indexed(&d, levels)
+                .into_iter()
+                .filter_map(|(_, v)| match v {
+                    Value::Str(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect();
+            if let ChoiceKind::Slider { labels, .. } = &mut c.kind {
+                *labels = words;
+            }
+        }
+        c.value = if crate::settings::has(key) { crate::settings::get(key) } else { def };
+        c.saved = c.value;
+    }
+}
+
+/// Legendary and Nightmare need every easter egg's worth (16 found): DifficultySlider_Legendary.CycleNextValue.
+fn tnm_choice_gate(assets: &mut RuntimeAssets, c: &mut Choice) -> Option<Act> {
+    let class = match c.key.as_str() {
+        "TnmCustomLegendary" => "DifficultySlider_Legendary",
+        "TnmCustomNightmare" => "DifficultySlider_Nightmare",
+        _ => return None,
+    };
+    if crate::tnmeggs::count() >= 16 {
+        return None;
+    }
+    c.value = 0.0;
+    let d = assets.classes.defaults(class);
+    Some(Act::Msg(pstr(&d, "MessageBoxTitle"), pstr(&d, "MessageBoxText"), false, MsgPurpose::Info))
+}
+
+/// The custom screen's choice as the new game's values (tnmMenuScreenCustomDifficulty.SetDifficulty /
+/// SetPawnHealth).
+fn tnm_custom_difficulty() -> crate::tnmmode::Difficulty {
+    let v = |k: &str, def: f32| (if crate::settings::has(k) { crate::settings::get(k) } else { def }).round().clamp(0.0, 3.0) as usize;
+    crate::tnmmode::Difficulty {
+        combat: [1.0, 1.5, 2.0, 4.0][v("TnmCustomPCHealth", 1.0)],
+        pawn_health: [1.33, 1.0, 0.66, 0.5][v("TnmCustomNPCHealth", 1.0)],
+        items: v("TnmCustomItemAmt", 1.0) as i32,
+        enemies: v("TnmCustomNPCAmt", 1.0) as i32,
+        legendary: v("TnmCustomLegendary", 0.0) > 0,
+        nightmare: v("TnmCustomNightmare", 0.0) > 0,
+        custom: true,
+    }
+}
+
+/// The Nameless Mod's own menus in place of Deus Ex's.
+fn tnm_menu(class: &str) -> &str {
+    if !crate::tnmmode::active() {
+        return class;
+    }
+    match class {
+        "MenuSelectDifficulty" => "tnmMenuSelectDifficulty",
+        _ => class,
+    }
+}
+
+/// tnmMenuSelectDifficulty / tnmMenuSelectExtras / the stealth and combat course menus: ProcessCustomMenuButton.
+/// The four difficulties set combat difficulty, how hard the mod's people hit back (PawnHealth: the player's damage
+/// to them is multiplied by it), which of the map's pawns and items appear, and Legendary / Nightmare; the extras are
+/// unlocked by easter eggs found.
+fn tnm_menu_key(assets: &mut RuntimeAssets, key: &str, out: &mut Vec<Act>) {
+    use crate::tnmmode::Difficulty;
+    // TNMMenuMainInGame.ProcessCustomMenuButton / ConfirmTitleScreen.
+    // uc: TNMMenuMainInGame.ConfirmTitleScreen
+    if key == "TITLE SCREEN" {
+        let d = assets.classes.defaults("TNMMenuMainInGame");
+        out.push(Act::Msg(pstr(&d, "MessageBoxTitle"), pstr(&d, "TitleScreenMessage"), true, MsgPurpose::TitleScreen));
+        return;
+    }
+    let d = assets.classes.defaults("tnmMenuSelectDifficulty");
+    let eggs = crate::tnmeggs::count();
+    let locked = |n: usize, out: &mut Vec<Act>| {
+        let text = pstr(&d, "MessageBoxText2").replacen("%d", &n.to_string(), 1);
+        out.push(Act::Msg(pstr(&d, "MessageBoxTitle2"), text, false, MsgPurpose::Info));
+    };
+    let pick = |combat: f32, pawn_health: f32, enemies: i32, items: i32| Difficulty { combat, pawn_health, enemies, items, legendary: false, nightmare: false, custom: false };
+    let ng = |combat: f32| crate::travel::NewGame { difficulty: combat, ..Default::default() };
+    let diff = match key {
+        "EASY" => Some(pick(1.0, 1.33, 0, 0)),
+        "MEDIUM" => Some(pick(1.5, 1.0, 1, 1)),
+        "HARD" => Some(pick(2.0, 1.0, 1, 1)),
+        "REALISTIC" => Some(pick(4.0, 1.0, 2, 2)),
+        _ => None,
+    };
+    if let Some(df) = diff {
+        crate::tnmmode::set_pending_difficulty(Some(df));
+        out.push(Act::Push(format!("MenuScreenNewGame:{}", df.combat)));
+        return;
+    }
+    let bonus = |map: &str, need: usize, out: &mut Vec<Act>| {
+        if eggs >= need {
+            crate::tnmmode::set_pending_difficulty(None);
+            out.push(Act::BonusMap(map.to_string(), ng(1.5)));
+        } else {
+            locked(need, out);
+        }
+    };
+    match key {
+        "CUSTOM" => out.push(Act::Push("tnmMenuScreenCustomDifficulty".into())),
+        "EXTRAS" => out.push(Act::Push("tnmMenuSelectExtras".into())),
+        "UNREALISTIC" => {
+            if eggs >= 8 {
+                out.push(Act::BonusMap("Platform_01".into(), ng(1.5)));
+            } else {
+                out.push(Act::Msg(pstr(&d, "MessageBoxTitle"), pstr(&d, "MessageBoxText"), false, MsgPurpose::Info));
+            }
+        }
+        "COMPUTERS" => bonus("95_ComputerRoom", 1, out),
+        "SKATING" => bonus("95_Skatepark", 4, out),
+        "RACING" => bonus("95_Lollerskates", 4, out),
+        "STEALTH" if eggs >= 4 => out.push(Act::Push("tnmMenuSelectStealthDifficulty".into())),
+        "STEALTH" => locked(4, out),
+        "COMBAT" if eggs >= 5 => out.push(Act::Push("tnmMenuSelectCombatDifficulty".into())),
+        "COMBAT" => locked(5, out),
+        "STEALTHEASY" | "STEALTHNORMAL" | "STEALTHHARD" => {
+            let n = ["STEALTHEASY", "STEALTHNORMAL", "STEALTHHARD"].iter().position(|k| *k == key).unwrap_or(0);
+            crate::settings::set("TnmChallengeDifficulty", n as f32);
+            crate::tnmmode::set_pending_difficulty(None);
+            out.push(Act::BonusMap("95_Stealth1".into(), ng(1.5)));
+        }
+        "COMBATEASY" | "COMBATNORMAL" | "COMBATHARD" => {
+            let n = ["COMBATEASY", "COMBATNORMAL", "COMBATHARD"].iter().position(|k| *k == key).unwrap_or(0);
+            crate::settings::set("TnmChallengeDifficulty", n as f32);
+            let combat = [1.0, 1.5, 2.0][n];
+            crate::tnmmode::set_pending_difficulty(Some(pick(combat, 1.0, n as i32, n as i32)));
+            out.push(Act::BonusMap("95_Combat1".into(), ng(combat)));
         }
         _ => {}
     }
@@ -3165,7 +3937,7 @@ fn save_choices(win: &Win) {
     if let Body::Choices { choices } = &win.body {
         for c in choices {
             if !matches!(c.kind, ChoiceKind::Action { .. }) {
-                crate::settings::set(&c.key, c.value);
+                crate::settings::set(&c.key, setting_value(c));
             }
         }
         crate::settings::save();
@@ -3203,7 +3975,9 @@ fn cancel_choices(win: &Win) {
     if let Body::Choices { choices } = &win.body {
         for c in choices {
             if !matches!(c.kind, ChoiceKind::Action { .. }) {
-                crate::settings::set(&c.key, c.saved);
+                let mut was = c.clone();
+                was.value = c.saved;
+                crate::settings::set(&c.key, setting_value(&was));
             }
         }
     }
@@ -3321,9 +4095,11 @@ pub fn menu_system(
     // The Escape that closed another screen doesn't also open the menu.
     let others_before = std::mem::replace(&mut st.others_last, others);
     open_from_game(st, &binds, &ph, dt, others || others_before, &mut hud, &mut assets);
-    keypad_tick(st, dt);
+    keypad_tick(st, dt, ph.dead);
+    juke_tick(st, &mut assets);
     quick_save_load(st, &binds, &ph, others || others_before, &mut hud, &mut assets);
     mp_tick(st, dt, &mut hud, &mut assets);
+    mods_tick(st, &mut hud, &mut assets);
     let was_open = OPEN.load(Ordering::Relaxed);
     let is_open = !st.stack.is_empty();
     // The key that opened the menu this frame (Escape) mustn't also close it.
@@ -3490,7 +4266,16 @@ fn intro_flyby(
     hud: &mut ResMut<ClassicHud>,
     assets: &mut ResMut<RuntimeAssets>,
 ) {
-    let Some((pts, it)) = st.intro.as_mut() else { return };
+    let Some((pts, it)) = st.intro.as_mut() else {
+        // A title map without the IntroCam path (The Nameless Mod's DX.dx moves its camera by its own script):
+        // the main menu at once.
+        if st.built && intro_map() && st.stack.is_empty() && !st.intro_menu_shown && crate::tnmmode::active() {
+            st.intro_menu_shown = true;
+            let w = open_window(hud, assets, "MenuMain");
+            st.push(w);
+        }
+        return;
+    };
     it.tick(pts, vtime.delta_secs_f64());
     let to_rad = |u: f64| (u / 65536.0 * std::f64::consts::TAU) as f32;
     let rot = Quat::from_rotation_y(-to_rad(it.rot[1]) - std::f32::consts::FRAC_PI_2)
@@ -3516,7 +4301,9 @@ fn intro_flyby(
             || binds.keys.just_pressed(KeyCode::Escape)
             || binds.keys.just_pressed(KeyCode::Enter)
             || binds.keys.just_pressed(KeyCode::Space);
-        if clicked || (at_rest && !st.intro_menu_shown) {
+        // (The Nameless Mod's title flyby never stops: its menu comes after a while.)
+        let waited = crate::tnmmode::active() && st.clock > 12.0;
+        if clicked || ((at_rest || waited) && !st.intro_menu_shown) {
             st.intro_menu_shown = true;
             let w = open_window(hud, assets, "MenuMain");
             st.push(w);
@@ -3540,6 +4327,11 @@ fn dev_menu_open(st: &mut Menus, vtime: &ResMut<Time<Virtual>>, hud: &mut ResMut
             for c in v.split(',') {
                 // "MenuScreenNewGame#3": the new-game screen on portrait 3.
                 let (c, portrait) = c.split_once('#').map(|(a, b)| (a, b.parse().ok())).unwrap_or((c, None));
+                // "Jukebox": The Nameless Mod's music player with every song.
+                if c.trim() == "Jukebox" {
+                    crate::jukebox::open(false);
+                    continue;
+                }
                 let mut w = open_window(hud, assets, c.trim());
                 if let (Some(Body::NewGame(ng)), Some(p)) = (w.as_mut().map(|w| &mut w.body), portrait) {
                     ng.portrait = p;
@@ -3583,11 +4375,21 @@ fn open_from_game(
         let w = msg_box(hud, assets, &title, &text, true, MsgPurpose::External);
         st.push(w);
     }
+    if let Some((class, tkey, keys)) = CLASS_BOX.lock().ok().and_then(|mut b| b.take()) {
+        let d = assets.classes.defaults(&class);
+        let mut lines: Vec<String> = keys.iter().map(|k| pstr(&d, k)).collect();
+        if lines.len() > 1 {
+            let last = lines.len() - 1;
+            lines.insert(last, String::new());
+        }
+        let w = msg_box(hud, assets, &pstr(&d, &tkey), &lines.join("\n"), false, MsgPurpose::External);
+        st.push(w);
+    }
 }
 
 /// HUDKeypadWindow: open one asked for, the pad's notes code, buttons pressed in the world, the result delay, and
 /// what diegetic.rs reads of it.
-fn keypad_tick(st: &mut Menus, dt: f32) {
+fn keypad_tick(st: &mut Menus, dt: f32, dead: bool) {
     if let Some((blocker, valid, instant)) = KEYPAD_OPEN.lock().ok().and_then(|mut k| k.take()) {
         let f = Frame { class: "HUDKeypadWindow".into(), cw: 103, ch: 162, ..default() };
         let noted = in_notes(&valid);
@@ -3603,6 +4405,33 @@ fn keypad_tick(st: &mut Menus, dt: f32) {
         if let Some(Body::Keypad(k)) = st.stack.last_mut().map(|w| &mut w.body) {
             if k.noted && k.wait.is_none() {
                 keypad_from_notes(k);
+            }
+        }
+    }
+    // uc: tnmHUDKeypadWindow.CheckForCode, tnmHUDKeypadWindow.CheckForDeath, tnmHUDKeypadWindow.PreTravel
+    // The Nameless Mod: its Keycode Manager option types a code it finds in the notes by itself, a digit every
+    // 0.1 s; the pad closes when the player dies or the map changes.
+    {
+        static AUTO_T: std::sync::Mutex<(f32, u64)> = std::sync::Mutex::new((0.0, 0));
+        let mut g = AUTO_T.lock().unwrap_or_else(|e| e.into_inner());
+        let gen = crate::loader::generation();
+        let stale = g.1 != gen;
+        g.1 = gen;
+        if let Some(Body::Keypad(k)) = st.stack.last_mut().map(|w| &mut w.body) {
+            if crate::tnmmode::active() && (stale || dead) {
+                st.stack.pop();
+            } else if crate::tnmmode::option("bKeycodeManager") && k.noted && !k.instant && k.wait.is_none() && k.input.len() < k.valid.len() {
+                g.0 += dt;
+                if g.0 >= 0.1 {
+                    g.0 = 0.0;
+                    // Left(validCode, Len + 1): what's typed so far is replaced by the code's start.
+                    let n = k.input.chars().count() + 1;
+                    let want: String = k.valid.chars().take(n).collect();
+                    k.input = want.chars().take(n - 1).collect();
+                    if let Some(i) = want.chars().last().and_then(|ch| (0..12).find(|&i| key_char(i) == ch)) {
+                        keypad_press(k, i);
+                    }
+                }
             }
         }
     }
@@ -3653,7 +4482,7 @@ fn quick_save_load(
             let title = pstr(&assets.classes.defaults("DeusExPlayer"), "QuickSaveGameTitle");
             crate::save::request(crate::save::quick_path(), if title.is_empty() { "Quick Save" } else { &title });
         }
-        if binds.action_just_pressed("Quick Load") && crate::save::quick_path().exists() {
+        if binds.action_just_pressed("Quick Load") && crate::save::quick_path().exists() && !crate::radish::active() {
             let d = assets.classes.defaults("DeusExRootWindow");
             let w = msg_box(hud, assets, &pstr(&d, "QuickLoadTitle"), &pstr(&d, "QuickLoadMessage"), true, MsgPurpose::QuickLoad);
             st.push(w);
@@ -3902,6 +4731,24 @@ fn left_press(cx: &mut InCx) -> Option<&'static str> {
                                 }
                             }
                         }
+                        Body::TnmAch(tv) if l == 0 => {
+                            tv.sel = Some(r);
+                            tv.desc_scroll = 0;
+                        }
+                        Body::TnmList(tl) if l == 0 => {
+                            tl.sel = Some(r);
+                            // ListRowActivated: SwitchVariable.
+                            if double {
+                                tnm_list_switch(tl, cx.assets, acts);
+                            }
+                        }
+                        Body::Juke(v) if l == 0 => {
+                            v.sel = Some(r);
+                            // ListRowActivated: PlaySong(row) from the start.
+                            if double {
+                                juke_play(v, r, Some(0.0), juke_now());
+                            }
+                        }
                         Body::Keys(k) => {
                             k.sel = Some(r);
                             if double {
@@ -3934,6 +4781,22 @@ fn left_press(cx: &mut InCx) -> Option<&'static str> {
                                 }
                             }
                             d.sel = Some(r);
+                        }
+                        Body::Mods(m) if l == 0 => {
+                            m.sel = Some(r);
+                            if double {
+                                if let Some((t, ask)) = m.main_action() {
+                                    acts.push(mods_msg(t, ask));
+                                }
+                            }
+                        }
+                        Body::Loadout(lo) if l == 0 => {
+                            if lo.sel == Some(r) {
+                                if let Some(m) = lo.step(1) {
+                                    acts.push(Act::Msg("Loadout".into(), m, false, MsgPurpose::Info));
+                                }
+                            }
+                            lo.sel = Some(r);
                         }
                         Body::Chars(c) if l == 0 => {
                             c.sel = Some(r);
@@ -4085,6 +4948,20 @@ fn screen_typing(cx: &mut InCx, k: &KeyCode, text: &Option<String>) -> bool {
             KeyCode::Digit9 | KeyCode::Numpad9 => Some(8),
             _ => None,
         };
+        // The Nameless Mod (tnmHUDKeypadWindow.VirtualKeyPressed): Shift+3 and Shift+8 press # and *, so do ' and
+        // the keypad's *, and Backspace / Delete take the last digit back.
+        let tnm = crate::tnmmode::active();
+        let idx = match k {
+            KeyCode::Digit3 if tnm && shift => Some(11),
+            KeyCode::Digit8 if tnm && shift => Some(9),
+            KeyCode::NumpadMultiply if tnm => Some(9),
+            KeyCode::Quote if tnm => Some(11),
+            _ => idx,
+        };
+        if tnm && matches!(k, KeyCode::Backspace | KeyCode::Delete) && kp.wait.is_none() {
+            kp.input.pop();
+            return true;
+        }
         if let Some(i) = idx {
             keypad_press(kp, i);
             return true;
@@ -4118,6 +4995,49 @@ fn screen_typing(cx: &mut InCx, k: &KeyCode, text: &Option<String>) -> bool {
         if !matches!(k, KeyCode::Escape | KeyCode::Tab | KeyCode::Enter | KeyCode::NumpadEnter) || en.sel.is_some() && matches!(k, KeyCode::Enter | KeyCode::NumpadEnter) {
             return true;
         }
+    }
+    // The mod manager: arrows move, Enter installs.
+    if let Body::Mods(m) = &mut win.body {
+        let msg = match k {
+            KeyCode::ArrowUp => {
+                m.move_sel(-1);
+                None
+            }
+            KeyCode::ArrowDown => {
+                m.move_sel(1);
+                None
+            }
+            KeyCode::Enter | KeyCode::NumpadEnter => m.main_action(),
+            _ => return false,
+        };
+        if let Some((t, ask)) = msg {
+            acts.push(mods_msg(t, ask));
+        }
+        return true;
+    }
+    // The loadout screen: the same, typing the loadout's name.
+    if let Body::Loadout(d) = &mut win.body {
+        let msg = match k {
+            KeyCode::ArrowUp => {
+                d.move_sel(-1);
+                None
+            }
+            KeyCode::ArrowDown => {
+                d.move_sel(1);
+                None
+            }
+            KeyCode::ArrowLeft => d.step(-1),
+            KeyCode::ArrowRight | KeyCode::Enter | KeyCode::NumpadEnter => d.step(1),
+            KeyCode::Escape | KeyCode::Tab => return false,
+            _ => {
+                d.name.key(*k, text.as_deref(), shift, ctrl);
+                None
+            }
+        };
+        if let Some(m) = msg {
+            acts.push(Act::Msg("Loadout".into(), m, false, MsgPurpose::Info));
+        }
+        return true;
     }
     // The deathmatch character creator: arrows work the list, everything else types the name.
     if let Body::DmChar(d) = &mut win.body {
@@ -4262,6 +5182,9 @@ fn menu_key(cx: &mut InCx, k: &KeyCode) {
             if let (Some(W::ChoiceBtn(i)), Body::Choices { choices }) = (win.focus, &mut win.body) {
                 if let Some(c) = choices.get_mut(i as usize) {
                     c.cycle(if *k == KeyCode::ArrowLeft { -1 } else { 1 });
+                    if let Some(a) = tnm_choice_gate(assets, c) {
+                        acts.push(a);
+                    }
                     crate::sound::play_player("DeusExSounds.UserInterface.Menu_Press", 0.25, 0.0);
                     live_preview(c);
                 }
@@ -4376,6 +5299,7 @@ fn apply_acts(
         match a {
             Act::Push(c) => {
                 let (class, arg) = c.split_once(':').map(|(a, b)| (a.to_string(), Some(b.to_string()))).unwrap_or((c.clone(), None));
+                let class = tnm_menu(&class).to_string();
                 let mut w = open_window(hud, assets, &class);
                 if let (Some(w), Some(arg)) = (w.as_mut(), arg) {
                     if arg == "mp" {
@@ -4403,7 +5327,7 @@ fn apply_acts(
                             c.saved = c.value;
                         }
                     }
-                    if class == "MenuSelectDifficulty" {
+                    if class == "MenuSelectDifficulty" || class == "tnmMenuSelectDifficulty" {
                         w.focus = Some(W::MenuBtn(1));
                     }
                     mp_opened(&mut st.mp, w);
@@ -4437,26 +5361,35 @@ fn apply_acts(
             }
             Act::NewGame(ng) => {
                 crate::settings::save();
-                let start = assets.classes.defaults("JCDentonMale");
+                let start = assets.classes.defaults(crate::tnmmode::player_class());
                 let map = match find(&start, "strStartMap") {
                     Some(Value::Str(s)) if !s.is_empty() => format!("{s}.dx"),
                     _ => "01_NYC_UNATCOIsland.dx".into(),
                 };
-                // MenuScreenNewGame: ShowIntro(True) - the intro cut scene, then the new game on strStartMap.
-                if root.0.join("Maps").join("00_Intro.dx").exists() {
-                    crate::loader::request("00_Intro.dx", crate::loader::Goal::Intro(Some((ng, map))));
+                // MenuScreenNewGame: ShowIntro(True) - the intro cut scene, then the new game on strStartMap. The
+                // Nameless Mod's intro is its TNMIntro map (its script's EndIntro starts the new game, Trestkon
+                // bStartNewGameAfterIntro / PostIntro).
+                let intro = crate::tnmmode::intro_map();
+                if root.0.join("Maps").join(intro).exists() || unreal_pkg::paths::exists(&root.0.join("Maps").join(intro)) {
+                    crate::loader::request(intro, crate::loader::Goal::Intro(Some((ng, map))));
                 } else {
                     crate::loader::request(&map, crate::loader::Goal::NewGame(ng));
                 }
                 st.stack.clear();
             }
             Act::Intro => {
-                crate::loader::request("00_Intro.dx", crate::loader::Goal::Intro(None));
+                crate::loader::request(crate::tnmmode::intro_map(), crate::loader::Goal::Intro(None));
+                st.stack.clear();
+            }
+            Act::BonusMap(map, ng) => {
+                crate::settings::save();
+                crate::loader::request(&format!("{map}.dx"), crate::loader::Goal::NewGame(ng));
                 st.stack.clear();
             }
             Act::Training => {
                 crate::settings::save();
-                crate::loader::request("00_Training.dx", crate::loader::Goal::NewGame(crate::travel::NewGame::default()));
+                let training = if crate::tnmmode::active() { "25_TNMTraining.dx" } else { "00_Training.dx" };
+                crate::loader::request(training, crate::loader::Goal::NewGame(crate::travel::NewGame::default()));
                 st.stack.clear();
             }
             Act::ToggleFullscreen => {
@@ -4532,6 +5465,8 @@ fn help_text(top_w: &Win, assets: &mut RuntimeAssets) -> String {
         },
         (Body::Host(h), focus) => mp_host_help(h, focus, &top_w.f),
         (Body::DmChar(d), _) => d.help(),
+        (Body::Loadout(l), _) => l.help(),
+        (Body::Mods(m), _) => m.help(),
         (Body::Addr(_), _) => "The online services' host name or IP address, with :port when it isn't 27962 (ask whoever runs \
              the server). Empty: this PC. Save & Connect or [Enter].".into(),
         (Body::Join(_), _) => "Type the host's room code: four characters from online services, or the long direct code (Ctrl+V pastes it). Then Join Room or [Enter].".into(),
@@ -4592,6 +5527,13 @@ fn draw_windows(
         let pos = win_pos(&st.stack[wi], fonts, sw, sh);
         let (ww, wh) = win_size(&st.stack[wi].f, fonts);
         let is_top = wi == top_i;
+        // The Nameless Mod's new-game screen on top: its 3D look over the portrait.
+        if is_top && crate::tnmmode::active() && matches!(st.stack[wi].body, Body::NewGame(_)) {
+            if let Some((bx, by, bw, bh)) = crate::newgame_view::box_rect() {
+                let k = d / sf;
+                crate::newgame_view::request(Some(((pos.0 + bx) as f32 * k, (pos.1 + by) as f32 * k, bw as f32 * k, bh as f32 * k)));
+            }
+        }
         let (w_pressed, w_hover) = if is_top { (pressed, hover_w) } else { (None, None) };
         let w_help = if is_top { help.as_str() } else { "" };
         let key = |win: &Win| {
@@ -4634,7 +5576,7 @@ fn draw_windows(
             hover: w_hover,
             focus,
         };
-        draw_win(&mut ui, &mut st.stack[wi], fonts, w_help, waiting);
+        draw_win(&mut ui, &mut st.stack[wi], fonts, w_help, waiting, wi > first);
         let Ui { c, .. } = ui;
         place(&mut st.win_layers[li], &c, pos, d, sf, images, layers, nodes);
         if let Some(dr) = st.drawn.get_mut(li) {
@@ -4727,6 +5669,7 @@ fn scroll_by(win: &mut Win, id: u8, d: i32) {
         Body::Browse(b) if id == 0 => b.scroll = (b.scroll + d).max(0),
         Body::Chars(c) if id == 0 => c.scroll = (c.scroll + d).max(0),
         Body::Wait(w) if id == 0 => w.scroll = (w.scroll + d).max(0),
+        Body::Mods(m) if id == 0 => m.scroll = (m.scroll + d).max(0),
         Body::Welcome(sc) if id == 0 => *sc = (*sc + d).max(0),
         Body::NewGame(ng) if id == 1 => ng.desc_scroll = (ng.desc_scroll + d).max(0),
         _ => {}
@@ -4748,6 +5691,7 @@ fn set_scroll(win: &mut Win, id: u8, v: i32) {
         Body::Browse(b) if id == 0 => b.scroll = v,
         Body::Chars(c) if id == 0 => c.scroll = v,
         Body::Wait(w) if id == 0 => w.scroll = v,
+        Body::Mods(m) if id == 0 => m.scroll = v,
         Body::Welcome(sc) if id == 0 => *sc = v,
         Body::NewGame(ng) if id == 1 => ng.desc_scroll = v,
         _ => {}
@@ -4785,6 +5729,11 @@ fn box_answer(st: &mut Menus, top: usize, yes: bool, _hud: &mut ClassicHud, _ass
                 }
             }
         }
+        MsgPurpose::ModRestart => {
+            if yes {
+                crate::modscreen::restart();
+            }
+        }
         MsgPurpose::AchReset => {
             if yes {
                 crate::achievements::reset_all();
@@ -4816,6 +5765,13 @@ fn box_answer(st: &mut Menus, top: usize, yes: bool, _hud: &mut ClassicHud, _ass
         MsgPurpose::Intro => {
             if yes {
                 acts.push(Act::Intro);
+            }
+        }
+        // TNMMenuMainInGame.BoxOptionSelected: "OPEN TNMONLY" (its title map).
+        MsgPurpose::TitleScreen => {
+            if yes {
+                crate::loader::request("DX.dx", crate::loader::Goal::Title);
+                acts.push(Act::PopAll);
             }
         }
         MsgPurpose::MpLeave => {
@@ -4914,6 +5870,9 @@ fn activate(st: &mut Menus, top: usize, w: W, right: bool, hud: &mut ClassicHud,
                         crate::deathmatch::reapply_settings();
                         crate::deathmatch::room_go();
                     }
+                    if win.f.class == "MenuScreenMechanics" {
+                        crate::deathmatch::reapply_settings();
+                    }
                     crate::sound::play_player("DeusExSounds.UserInterface.Menu_OK", 0.25, 0.0);
                     acts.push(Act::Pop);
                 }
@@ -4924,6 +5883,19 @@ fn activate(st: &mut Menus, top: usize, w: W, right: bool, hud: &mut ClassicHud,
                 }
                 3 => reset_defaults(win),
                 5 if matches!(win.body, Body::SaveLoad(_)) => save_load_action(st, top, &key, hud, assets, acts),
+                5 if matches!(win.body, Body::TnmList(_)) => {
+                    if let Body::TnmList(tl) = &mut win.body {
+                        tnm_list_action(tl, &key, assets, acts);
+                    }
+                }
+                // TNMMenuScreenOptions.ProcessAction.
+                5 if key == "IRCSettings" => acts.push(Act::Push("TNMMenuScreenIRCSettings".into())),
+                5 if win.f.class == "tnmMenuScreenCustomDifficulty" && key == "DONE" => {
+                    save_choices(win);
+                    let df = tnm_custom_difficulty();
+                    crate::tnmmode::set_pending_difficulty(Some(df));
+                    acts.push(Act::Push(format!("MenuScreenNewGame:{}", df.combat)));
+                }
                 5 => {
                     // MenuScreenNewGame START.
                     if let Body::NewGame(ng) = &win.body {
@@ -4935,12 +5907,17 @@ fn activate(st: &mut Menus, top: usize, w: W, right: bool, hud: &mut ClassicHud,
                         } else if let Some(who) = taken.filter(|_| key == "START") {
                             acts.push(Act::Msg("Name Taken".into(), name_taken_text(&who), false, MsgPurpose::MpResult));
                         } else if key == "START" {
+                            // The Nameless Mod: the look chosen is worn (PlayerSkin = its portrait).
+                            let tnm_skin = crate::tnmmode::active().then(|| {
+                                crate::tnmlook::commit();
+                                crate::tnmlook::current().portrait() as u8
+                            });
                             let lddp = crate::travel::lddp();
                             let female = lddp && ng.portrait % 2 == 1;
                             let name_for_id = name.clone();
                             let new_game = crate::travel::NewGame {
                                 name,
-                                skin: if lddp { (ng.portrait / 2) as u8 } else { ng.portrait as u8 },
+                                skin: tnm_skin.unwrap_or(if lddp { (ng.portrait / 2) as u8 } else { ng.portrait as u8 }),
                                 female,
                                 retro_morpheus: lddp && ng.retro_morpheus,
                                 male_interactions: female && ng.male_interactions,
@@ -5016,6 +5993,9 @@ fn activate(st: &mut Menus, top: usize, w: W, right: bool, hud: &mut ClassicHud,
                 }
                 _ => {
                     c.cycle(if right { -1 } else { 1 });
+                    if let Some(a) = tnm_choice_gate(assets, c) {
+                        acts.push(a);
+                    }
                     live_preview(c);
                     acts.extend(choice_side_effect(c));
                 }
@@ -5030,6 +6010,47 @@ fn activate(st: &mut Menus, top: usize, w: W, right: bool, hud: &mut ClassicHud,
         (W::Header(k), Body::Host(h)) => {
             crate::sound::play_player("DeusExSounds.UserInterface.Menu_Press", 0.25, 0.0);
             mp_host_widget(h, k, acts);
+        }
+        (W::Header(k), Body::TnmList(tl)) => {
+            crate::sound::play_player("DeusExSounds.UserInterface.Menu_Press", 0.25, 0.0);
+            tl.sort = (k, if tl.sort.0 == k { !tl.sort.1 } else { false });
+            tnm_list_sort(tl);
+        }
+        (W::Header(0), Body::Juke(v)) => {
+            v.cd = !v.cd;
+            juke_rows(v);
+        }
+        (W::MenuBtn(i), Body::Juke(v)) => {
+            if i == 200 {
+                crate::sound::juke(crate::sound::JukeReq::Release);
+                acts.push(Act::Pop);
+            } else if let Some(var) = v.lay.buttons.get(i as usize).map(|b| b.var.clone()) {
+                juke_button(v, &var, juke_now(), acts);
+            }
+        }
+        (W::Header(k), Body::TnmAch(tv)) => {
+            crate::sound::play_player("DeusExSounds.UserInterface.Menu_Press", 0.25, 0.0);
+            match k {
+                // The headers sort by their column, each click flipping its order.
+                0..=2 => {
+                    tv.sort = (k, if tv.sort.0 == k { !tv.sort.1 } else { true });
+                    tv.sel = None;
+                }
+                // The arrows step the category, past those without a name.
+                10 | 11 => {
+                    let (types, ..) = tnm_ach_strings(assets);
+                    let n = types.len().max(1);
+                    for _ in 0..n {
+                        tv.cat = if k == 10 { (tv.cat + n - 1) % n } else { (tv.cat + 1) % n };
+                        if !types[tv.cat].is_empty() {
+                            break;
+                        }
+                    }
+                    tv.sel = None;
+                    tv.scroll = 0;
+                }
+                _ => {}
+            }
         }
         (W::Header(k), Body::Browse(b)) => {
             crate::sound::play_player("DeusExSounds.UserInterface.Menu_Press", 0.25, 0.0);
@@ -5052,6 +6073,24 @@ fn activate(st: &mut Menus, top: usize, w: W, right: bool, hud: &mut ClassicHud,
                     ng.skills.downgrade(&c, true);
                 }
             }
+        }
+        (W::Header(k @ 30..=33), Body::NewGame(_)) if crate::tnmmode::active() => {
+            crate::sound::play_player("DeusExSounds.UserInterface.Menu_Press", 0.25, 0.0);
+            let d = assets.classes.defaults("tnmMenuScreenNewGame");
+            match k {
+                30 => crate::tnmlook::toggle_coat(&d),
+                31 => crate::tnmlook::toggle_eyewear(&d),
+                32 => crate::tnmlook::toggle_vest(&d),
+                _ => crate::tnmlook::toggle_boots(&d),
+            }
+        }
+        (W::PortraitPrev, Body::NewGame(_)) if crate::tnmmode::active() => {
+            crate::sound::play_player("DeusExSounds.UserInterface.Menu_Press", 0.25, 0.0);
+            crate::tnmlook::step_face(-1);
+        }
+        (W::PortraitNext | W::Portrait, Body::NewGame(_)) if crate::tnmmode::active() => {
+            crate::sound::play_player("DeusExSounds.UserInterface.Menu_Press", 0.25, 0.0);
+            crate::tnmlook::step_face(1);
         }
         (W::PortraitPrev, Body::NewGame(ng)) => {
             crate::sound::play_player("DeusExSounds.UserInterface.Menu_Press", 0.25, 0.0);
@@ -5146,7 +6185,15 @@ const ACT_MATCH: u8 = 51;
 const ACT_DMCHAR_SAVE: u8 = 52;
 const ACT_DMCHAR_DEL: u8 = 53;
 const ACT_DMCHAR: u8 = 54;
-const ACT_LAST: u8 = ACT_DMCHAR;
+/// The character screen: Loadout...; the loadout screen: Save Loadout, Unlock.
+const ACT_LOADOUT: u8 = 55;
+const ACT_LOADOUT_SAVE: u8 = 56;
+const ACT_LOADOUT_UNLOCK: u8 = 57;
+/// The mod manager (Settings > Mods).
+const ACT_MOD_INSTALL: u8 = 58;
+const ACT_MOD_PAGE: u8 = 59;
+const ACT_MOD_REMOVE: u8 = 60;
+const ACT_LAST: u8 = ACT_MOD_REMOVE;
 /// Host Room widgets: Copy Code, and a Kick per player row (40 + row).
 const HDR_COPY: u8 = 29;
 const HDR_KICK: u8 = 40;
@@ -5278,7 +6325,7 @@ fn mp_window(assets: &mut RuntimeAssets, class: &str) -> (Frame, Body) {
             const CUT: (i32, i32) = (224, 0);
             // Without Augmentique (Modern deathmatch's characters) the well opens Classic's Player Setup instead.
             let dm = if crate::dmchar::blocked().is_none() {
-                b("Deathmatch Character", 229, 1, "MenuScreenDmCharacter")
+                b("DM Character", 229, 1, "MenuScreenDmCharacter")
             } else {
                 b("Player Setup", 229, 1, "MenuScreenPlayerSetup")
             };
@@ -5360,6 +6407,7 @@ fn mp_window(assets: &mut RuntimeAssets, class: &str) -> (Frame, Body) {
                 (2, 2, "Cancel".into(), String::new()),
                 (2, ACT_DMCHAR_SAVE, "Save Character".into(), String::new()),
                 (0, ACT_DMCHAR_DEL, "Delete".into(), String::new()),
+                (0, ACT_LOADOUT, "Loadouts...".into(), String::new()),
             ];
             let c = crate::dmchar::last().unwrap_or_else(|| {
                 let mut c = crate::dmchar::fresh();
@@ -5369,6 +6417,18 @@ fn mp_window(assets: &mut RuntimeAssets, class: &str) -> (Frame, Body) {
                 c
             });
             (f, Body::DmChar(DmEdit::new(c)))
+        }
+        "MenuScreenLoadout" => {
+            let mut f = frame(assets, "MenuScreenCustomizeKeys");
+            f.class = class.to_string();
+            f.title = "Modern Loadouts".into();
+            f.actions = vec![
+                (2, 2, "Cancel".into(), String::new()),
+                (2, ACT_LOADOUT_SAVE, "Save & Use".into(), String::new()),
+                (0, ACT_LOADOUT_UNLOCK, "Unlock".into(), String::new()),
+            ];
+            let c = crate::dmchar::last().unwrap_or_else(crate::dmchar::fresh);
+            (f, Body::Loadout(LoadEdit::new(c)))
         }
         "MenuScreenChooseCharacter" => {
             let mut f = frame(assets, "MenuScreenLoadGame");
@@ -5432,8 +6492,8 @@ fn mp_host_choices() -> Vec<Choice> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
     let modern = crate::remaster::is_modern();
     vec![
-        if crate::platform::android() {
-            mp_choice("MpLook", "|&Look", "Android plays Classic: the original game for everyone in the room.", s(&["Classic"]), 0)
+        if crate::platform::classic_only() {
+            mp_choice("MpLook", "|&Look", "This phone plays Classic: the original game for everyone in the room.", s(&["Classic"]), 0)
         } else {
             mp_choice("MpLook", "|&Look", &mp_look_help(!modern), s(&["Classic", "Modern"]), if modern { 1 } else { 0 })
         },
@@ -5460,7 +6520,7 @@ fn mp_host_choices() -> Vec<Choice> {
 /// Game Mode's values for the look: Classic offers the original's four game types (menuchoice_gametype), Modern
 /// ours. Android hosts co-op only.
 fn mp_mode_values(classic: bool) -> Vec<String> {
-    let v: &[&str] = if crate::platform::android() {
+    let v: &[&str] = if crate::platform::classic_only() {
         &["Co-op"]
     } else if classic {
         &["Co-op", "Deathmatch", "Basic Team DM", "Advanced Team DM", "Custom Team DM"]
@@ -5598,11 +6658,6 @@ fn mp_host_cycle(h: &mut MpHost, i: u8, dir: i32) -> Option<String> {
     }
     mp_apply_dm(h);
     None
-}
-
-/// The room is a deathmatch (either kind).
-fn mp_host_versus(h: &MpHost) -> bool {
-    h.choices.iter().find(|c| c.key == "MpMode").is_some_and(|c| c.value > 0.5)
 }
 
 /// The host's deathmatch rules for his room (deathmatch.rs) from the mode, Friendly Fire and Match Settings.
@@ -5961,6 +7016,38 @@ fn mp_action(win: &mut Win, action: u8, acts: &mut Vec<Act>) -> bool {
             }
             Err(m) => acts.push(Act::Msg("Deathmatch Character".into(), m, false, MsgPurpose::Info)),
         },
+        (ACT_LOADOUT, Body::DmChar(d)) => {
+            // The loadouts belong to the character: keep what's been edited first.
+            if d.c.id.is_empty() {
+                acts.push(Act::Msg("Loadouts".into(), "Save your character first: loadouts belong to it.".into(), false, MsgPurpose::Info));
+            } else {
+                let _ = dm_char_save(d);
+                acts.push(Act::Push("MenuScreenLoadout".into()));
+            }
+        }
+        (ACT_LOADOUT_SAVE, Body::Loadout(l)) => match l.save() {
+            Ok(m) => {
+                crate::sound::play_player("DeusExSounds.UserInterface.Menu_OK", 0.25, 0.0);
+                if let Some(m) = m {
+                    acts.push(Act::Msg("Loadout".into(), m, false, MsgPurpose::Info));
+                }
+            }
+            Err(m) => acts.push(Act::Msg("Loadout".into(), m, false, MsgPurpose::Info)),
+        },
+        (ACT_MOD_INSTALL | ACT_MOD_PAGE | ACT_MOD_REMOVE, Body::Mods(m)) => {
+            let msg = match action {
+                ACT_MOD_INSTALL => m.main_action(),
+                ACT_MOD_PAGE => m.page().map(|t| (t, false)),
+                _ => m.remove().map(|t| (t, true)),
+            };
+            if let Some((t, ask)) = msg {
+                acts.push(mods_msg(t, ask));
+            }
+        }
+        (ACT_LOADOUT_UNLOCK, Body::Loadout(l)) => {
+            let m = l.unlock();
+            acts.push(Act::Msg("Unlock".into(), m, false, MsgPurpose::Info));
+        }
         (ACT_DMCHAR_DEL, Body::DmChar(d)) => {
             if !d.c.id.is_empty() {
                 crate::dmchar::delete(&d.c.id);
@@ -6514,7 +7601,7 @@ struct DmEdit {
 }
 
 /// The creator's fixed rows before the weapons.
-const DM_ROWS: usize = 5;
+const DM_ROWS: usize = 7;
 
 impl DmEdit {
     fn new(c: crate::dmchar::DmChar) -> DmEdit {
@@ -6532,6 +7619,8 @@ impl DmEdit {
             vec!["Face".into(), format!("{} of 5", c.skin.min(4) + 1)],
             vec!["Augmentique Outfit".into(), crate::dmchar::outfit_name(c)],
             vec!["Record".into(), format!("{} kills, {} deaths, {} wins, {} credits", c.total_kills, c.deaths, c.wins, c.credits)],
+            vec!["Name-Tag Colour".into(), crate::cards::tag_label(c)],
+            vec!["Calling Card".into(), crate::cards::card_label(c)],
         ];
         for w in &self.weapons {
             let skins = crate::dmchar::skins_for(c, w);
@@ -6568,6 +7657,8 @@ impl DmEdit {
             2 => self.c.skin = ((self.c.skin as i32 + dir).rem_euclid(5)) as u8,
             3 => crate::dmchar::cycle_outfit(&mut self.c, dir),
             4 => {}
+            5 => crate::cards::cycle_tag(&mut self.c, dir),
+            6 => crate::cards::cycle_card(&mut self.c, dir),
             i => {
                 if let Some(w) = self.weapons.get(i - DM_ROWS).cloned() {
                     crate::dmchar::cycle_skin(&mut self.c, &w, dir);
@@ -6595,7 +7686,9 @@ impl DmEdit {
             Some(1) => if crate::dmchar::female_possible() { "Male, or Lay D Denton's female JC.".into() } else { "Male. The female body needs the Lay D Denton mod.".into() },
             Some(2) => "Your face: the five new-game faces.".into(),
             Some(3) => "Every Augmentique outfit for this body. The other players see you in it.".into(),
-            Some(4) => format!("{} matches played. Kills with each weapon earn its skins.", c.matches),
+            Some(4) => format!("{} matches played, {} takedowns, {} teammates healed. Kills with each weapon earn its skins.", c.matches, c.takedowns, c.heals),
+            Some(5) => "Your name tag's colour for everyone else (Team Deathmatch shows the team's). More colours come with your record.".into(),
+            Some(6) => "Your calling card: the player you take down sees it, and everyone does when you win a match. More cards come with your record; a locked one shows what it needs (until it's earned you show the Operative card).".into(),
             Some(i) if i >= DM_ROWS => {
                 let Some(w) = self.weapons.get(i - DM_ROWS) else { return String::new() };
                 let kills = crate::dmchar::kills_with(c, w);
@@ -6609,6 +7702,406 @@ impl DmEdit {
             _ => "Name your deathmatch character above.".into(),
         }
     }
+}
+
+/// The Modern loadout editor: one of the character's loadouts on the points budget (imsim_core::loadout).
+struct LoadEdit {
+    c: crate::dmchar::DmChar,
+    /// Which saved loadout (== c.loadouts.len(): a new one).
+    idx: usize,
+    b: imsim_core::loadout::Build,
+    name: Edit,
+    sel: Option<usize>,
+    scroll: i32,
+}
+
+/// What a loadout row is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LRow {
+    Which,
+    Class,
+    Points,
+    Credits,
+    Weapon(usize),
+    Item(usize),
+    Skill(usize),
+    Aug(usize),
+    Mod(usize, usize),
+}
+
+const LO_SKILLS: [&str; 11] = [
+    "SkillWeaponPistol", "SkillWeaponRifle", "SkillWeaponHeavy", "SkillWeaponLowTech", "SkillDemolition", "SkillComputer",
+    "SkillTech", "SkillLockpicking", "SkillMedicine", "SkillEnviro", "SkillSwimming",
+];
+const LO_MODS: [&str; 8] = [
+    "WeaponModAccuracy", "WeaponModClip", "WeaponModRange", "WeaponModRecoil", "WeaponModReload", "WeaponModScope",
+    "WeaponModSilencer", "WeaponModLaser",
+];
+
+fn lo_prices() -> &'static imsim_core::loadout::Prices {
+    &crate::deathmatch::data().loadouts.prices
+}
+
+/// A price table's keys, cheapest first.
+fn lo_sorted(m: &std::collections::HashMap<String, u32>) -> Vec<String> {
+    let mut v: Vec<(&String, &u32)> = m.iter().collect();
+    v.sort_by(|a, b| a.1.cmp(b.1).then(a.0.cmp(b.0)));
+    v.into_iter().map(|x| x.0.clone()).collect()
+}
+
+impl LoadEdit {
+    fn new(c: crate::dmchar::DmChar) -> LoadEdit {
+        let idx = c.loadout.min(c.loadouts.len());
+        let (b, name) = match c.loadouts.get(idx) {
+            Some(l) => (l.build.clone(), l.name.clone()),
+            None => {
+                let t = &crate::deathmatch::data().loadouts.classes;
+                (t.first().map(|t| t.build.clone()).unwrap_or_default(), t.first().map_or_else(|| "Loadout".to_string(), |t| t.name.clone()))
+            }
+        };
+        let mut e = Edit::new(20);
+        e.text = name.chars().collect();
+        e.cur = e.text.len();
+        e.anchor = 0;
+        LoadEdit { c, idx, b, name: e, sel: Some(1), scroll: 0 }
+    }
+    fn layout(&self) -> Vec<LRow> {
+        let p = lo_prices();
+        let mut v = vec![LRow::Which, LRow::Class, LRow::Points, LRow::Credits];
+        v.extend((0..p.max_weapons).map(LRow::Weapon));
+        v.extend((0..lo_sorted(&p.items).len()).map(LRow::Item));
+        v.extend((0..LO_SKILLS.len()).map(LRow::Skill));
+        v.extend((0..p.max_augs).map(LRow::Aug));
+        for w in 0..self.b.weapons.len() {
+            v.extend((0..p.max_mods_per_weapon).map(|k| LRow::Mod(w, k)));
+        }
+        v
+    }
+    fn lock_note(&self, id: &str) -> String {
+        if crate::dmchar::unlocked(&self.c, &self.b.class, id) {
+            String::new()
+        } else {
+            format!(" (locked: {} credits)", crate::dmchar::unlock_cost(id).unwrap_or(0))
+        }
+    }
+    fn mods_of(&self, w: usize) -> Vec<String> {
+        let Some(wc) = self.b.weapons.get(w) else { return Vec::new() };
+        self.b.mods.iter().filter(|m| &m.0 == wc).map(|m| m.1.clone()).collect()
+    }
+    fn rows(&self) -> Vec<Vec<String>> {
+        let p = lo_prices();
+        let items = lo_sorted(&p.items);
+        let cap = crate::deathmatch::rules().is_some_and(|r| r.full_loadouts);
+        self.layout()
+            .into_iter()
+            .map(|r| match r {
+                LRow::Which => vec!["Loadout".into(), if self.idx < self.c.loadouts.len() { format!("{} of {}", self.idx + 1, self.c.loadouts.len()) } else { "New loadout".into() }],
+                LRow::Class => vec!["Class".into(), crate::deathmatch::class_template(&self.b.class).map_or_else(|| "Custom".into(), |t| format!("{} ({})", t.name, t.perk))],
+                LRow::Points => {
+                    let used = p.cost(&self.b);
+                    let probs = crate::dmchar::problems(&self.c, &self.b);
+                    let state = if probs.is_empty() { "OK" } else { "won't be used: see help" };
+                    vec!["Points".into(), if cap { format!("{used} (no cap in this room) - {state}") } else { format!("{used} of {} - {state}", p.budget) }]
+                }
+                LRow::Credits => vec!["Credits".into(), format!("{} to spend ({} earned)", self.c.credits, self.c.credits_total)],
+                LRow::Weapon(i) => {
+                    let w = self.b.weapons.get(i);
+                    vec![format!("Weapon {}", i + 1), w.map_or_else(|| "None".into(), |w| format!("{} [{}]{}", crate::dmchar::label(w), p.weapons.get(w).copied().unwrap_or(0), self.lock_note(w)))]
+                }
+                LRow::Item(i) => {
+                    let it = &items[i];
+                    let n = self.b.items.iter().find(|x| &x.0 == it).map_or(0, |x| x.1);
+                    vec![crate::dmchar::label(it), format!("{n} [{} each]{}", p.items.get(it).copied().unwrap_or(0), self.lock_note(it))]
+                }
+                LRow::Skill(i) => {
+                    let sk = LO_SKILLS[i];
+                    let l = self.b.skills.iter().find(|x| x.0 == sk).map_or(0, |x| x.1);
+                    let name = ["Trained", "Advanced", "Master"][l.min(2) as usize];
+                    let cost: u32 = p.skill_steps.iter().take(l as usize).sum();
+                    vec![crate::dmchar::label(sk), if l == 0 { name.to_string() } else { format!("{name} [{cost}]") }]
+                }
+                LRow::Aug(i) => {
+                    let a = self.b.augs.get(i);
+                    vec![format!("Augmentation {}", i + 1), a.map_or_else(|| "None".into(), |a| format!("{} [{}]{}", crate::dmchar::label(a), p.augs.get(a).copied().unwrap_or(0), self.lock_note(a)))]
+                }
+                LRow::Mod(w, k) => {
+                    let wc = self.b.weapons.get(w).cloned().unwrap_or_default();
+                    let m = self.mods_of(w).get(k).cloned();
+                    vec![
+                        format!("{} mod {}", crate::dmchar::label(&wc), k + 1),
+                        m.map_or_else(|| "None".into(), |m| format!("{} [{}]{}", crate::dmchar::label(&m), p.mods.get(&m).copied().unwrap_or(0), self.lock_note(&format!("mod:{wc}:{m}")))),
+                    ]
+                }
+            })
+            .collect()
+    }
+    /// Change the selected row (Enter / click / Right: next; Left: back).
+    fn step(&mut self, dir: i32) -> Option<String> {
+        let row = *self.layout().get(self.sel?)?;
+        let p = lo_prices();
+        let cyc = |list: &[String], cur: Option<&String>, dir: i32| -> Option<String> {
+            // None, then the list.
+            let n = list.len() as i32 + 1;
+            let i = cur.and_then(|c| list.iter().position(|x| x == c)).map_or(0, |i| i as i32 + 1);
+            let j = (i + dir).rem_euclid(n);
+            (j > 0).then(|| list[(j - 1) as usize].clone())
+        };
+        match row {
+            LRow::Which => {
+                let n = self.c.loadouts.len() + 1;
+                let next = (self.idx as i32 + dir).rem_euclid(n as i32) as usize;
+                let mut c = self.c.clone();
+                c.loadout = next;
+                let sel = self.sel;
+                *self = LoadEdit::new(c);
+                self.idx = next;
+                self.sel = sel;
+            }
+            LRow::Class => {
+                let t = &crate::deathmatch::data().loadouts.classes;
+                if t.is_empty() {
+                    return None;
+                }
+                let i = t.iter().position(|x| x.id == self.b.class).map_or(-1, |i| i as i32);
+                let j = (i + dir).rem_euclid(t.len() as i32) as usize;
+                self.b = t[j].build.clone();
+                let name: Vec<char> = t[j].name.chars().collect();
+                if self.name.get().trim().is_empty() || t.iter().any(|x| x.name == self.name.get().trim()) {
+                    self.name.text = name;
+                    self.name.cur = self.name.text.len();
+                }
+            }
+            LRow::Points | LRow::Credits => {}
+            LRow::Weapon(i) => {
+                let all: Vec<String> = lo_sorted(&p.weapons).into_iter().filter(|w| !self.b.weapons.iter().enumerate().any(|(k, x)| k != i && x == w)).collect();
+                let next = cyc(&all, self.b.weapons.get(i), dir);
+                let old = self.b.weapons.get(i).cloned();
+                match next {
+                    Some(w) if i < self.b.weapons.len() => self.b.weapons[i] = w,
+                    Some(w) => self.b.weapons.push(w),
+                    None if i < self.b.weapons.len() => {
+                        self.b.weapons.remove(i);
+                    }
+                    None => {}
+                }
+                // Mods on a weapon no longer carried go with it.
+                if let Some(o) = old {
+                    if !self.b.weapons.contains(&o) {
+                        self.b.mods.retain(|m| m.0 != o);
+                    }
+                }
+            }
+            LRow::Item(i) => {
+                let it = lo_sorted(&p.items)[i].clone();
+                let max = p.item_max.get(&it).copied().unwrap_or(1) as i32;
+                let n = self.b.items.iter().find(|x| x.0 == it).map_or(0, |x| x.1) as i32;
+                let m = (n + dir).rem_euclid(max + 1) as u32;
+                self.b.items.retain(|x| x.0 != it);
+                if m > 0 {
+                    self.b.items.push((it, m));
+                }
+            }
+            LRow::Skill(i) => {
+                let sk = LO_SKILLS[i].to_string();
+                let max = p.skill_steps.len() as i32;
+                let l = self.b.skills.iter().find(|x| x.0 == sk).map_or(0, |x| x.1) as i32;
+                let m = (l + dir).rem_euclid(max + 1) as u8;
+                self.b.skills.retain(|x| x.0 != sk);
+                if m > 0 {
+                    self.b.skills.push((sk, m));
+                }
+            }
+            LRow::Aug(i) => {
+                let all: Vec<String> = lo_sorted(&p.augs).into_iter().filter(|a| !self.b.augs.iter().enumerate().any(|(k, x)| k != i && x == a)).collect();
+                match cyc(&all, self.b.augs.get(i), dir) {
+                    Some(a) if i < self.b.augs.len() => self.b.augs[i] = a,
+                    Some(a) => self.b.augs.push(a),
+                    None if i < self.b.augs.len() => {
+                        self.b.augs.remove(i);
+                    }
+                    None => {}
+                }
+            }
+            LRow::Mod(w, k) => {
+                let Some(wc) = self.b.weapons.get(w).cloned() else { return None };
+                let fits: Vec<String> = LO_MODS.iter().filter(|m| crate::dmchar::can_have(&wc, m)).map(|m| m.to_string()).collect();
+                if fits.is_empty() {
+                    return Some(format!("The {} takes no mods.", crate::dmchar::label(&wc)));
+                }
+                let mut mine = self.mods_of(w);
+                let next = cyc(&fits, mine.get(k), dir);
+                match next {
+                    Some(m) if k < mine.len() => mine[k] = m,
+                    Some(m) => mine.push(m),
+                    None if k < mine.len() => {
+                        mine.remove(k);
+                    }
+                    None => {}
+                }
+                self.b.mods.retain(|x| x.0 != wc);
+                self.b.mods.extend(mine.into_iter().map(|m| (wc.clone(), m)));
+            }
+        }
+        None
+    }
+    fn move_sel(&mut self, d: i32) {
+        let n = self.layout().len() as i32;
+        let next = (self.sel.map_or(-1, |s| s as i32) + d).clamp(0, n - 1);
+        self.sel = Some(next as usize);
+        let (y, h) = (next * ROW_H, 268 - 22);
+        if y < self.scroll {
+            self.scroll = y;
+        }
+        if y + ROW_H > self.scroll + h {
+            self.scroll = y + ROW_H - h;
+        }
+    }
+    /// The selected row's locked entry (for Unlock).
+    fn locked_here(&self) -> Option<String> {
+        let row = *self.layout().get(self.sel?)?;
+        let p = lo_prices();
+        let id = match row {
+            LRow::Weapon(i) => self.b.weapons.get(i).cloned(),
+            LRow::Item(i) => lo_sorted(&p.items).get(i).cloned(),
+            LRow::Aug(i) => self.b.augs.get(i).cloned(),
+            _ => None,
+        }?;
+        (!crate::dmchar::unlocked(&self.c, &self.b.class, &id)).then_some(id)
+    }
+    fn unlock(&mut self) -> String {
+        let Some(id) = self.locked_here() else { return "Select a locked weapon, item or augmentation to unlock it.".into() };
+        let cost = crate::dmchar::unlock_cost(&id).unwrap_or(0);
+        if self.c.credits < cost {
+            return format!("The {} costs {cost} credits to unlock; you have {}. Credits come from kills, takedowns, hacks, assists, heals and matches.", crate::dmchar::label(&id), self.c.credits);
+        }
+        match crate::dmchar::buy(&mut self.c, &id, cost) {
+            Ok(()) => {
+                crate::dmchar::store(self.c.clone());
+                format!("{} unlocked for {cost} credits.", crate::dmchar::label(&id))
+            }
+            Err(e) => e.to_string(),
+        }
+    }
+    /// Save & Use: kept in the character's loadouts and used from the next spawn. Ok(Some) = saved with a warning.
+    fn save(&mut self) -> Result<Option<String>, String> {
+        let name = self.name.get().trim().to_string();
+        if name.is_empty() {
+            return Err("Name the loadout.".into());
+        }
+        let l = crate::dmchar::Loadout { name, build: self.b.clone(), ..Default::default() };
+        // Same name replaces; a new loadout goes at the end (a renamed one is a new one).
+        let i = crate::dmchar::set_loadout(&mut self.c, l).map_err(|e| e.to_string())?;
+        self.c.loadout = i;
+        self.idx = i;
+        crate::dmchar::store(self.c.clone());
+        let probs = crate::dmchar::problems(&self.c, &self.b);
+        Ok((!probs.is_empty()).then(|| format!("Saved, but it won't be used as it is: {}. You'll get the standard kit until it's fixed.", lo_problems(&probs))))
+    }
+    fn help(&self) -> String {
+        let Some(row) = self.sel.and_then(|s| self.layout().get(s).copied()) else { return "Name the loadout above.".into() };
+        let p = lo_prices();
+        let lock = |id: &str| {
+            if crate::dmchar::unlocked(&self.c, &self.b.class, id) {
+                String::new()
+            } else {
+                format!(" Locked: Unlock costs {} credits (you have {}).", crate::dmchar::unlock_cost(id).unwrap_or(0), self.c.credits)
+            }
+        };
+        match row {
+            LRow::Which => "Your character's saved loadouts, or a new one. Save & Use makes it the one you spawn with in Modern deathmatch.".into(),
+            LRow::Class => crate::deathmatch::class_template(&self.b.class).map_or_else(
+                || "Pick a class to start from; its signature perk comes with it whatever you change.".into(),
+                |t| format!("{}: {} Click to start from another class (your changes are replaced).", t.name, t.text),
+            ),
+            LRow::Points => {
+                let probs = crate::dmchar::problems(&self.c, &self.b);
+                if probs.is_empty() {
+                    format!("Everything here is paid for out of the same budget as every other player ({} points). Unlocks add choices, never points.", p.budget)
+                } else {
+                    format!("Not usable as it is: {}.", lo_problems(&probs))
+                }
+            }
+            LRow::Credits => "Credits buy unlocks (weapons, items and augmentations marked locked). Weapon mods unlock with mastery: kills with that weapon.".into(),
+            LRow::Weapon(i) => self.b.weapons.get(i).map_or_else(|| format!("Up to {} weapons.", p.max_weapons), |w| format!("{}{}", crate::dmchar::description(w), lock(w))),
+            LRow::Item(i) => {
+                let it = lo_sorted(&p.items)[i].clone();
+                format!("{} Up to {}.{}", crate::dmchar::description(&it), p.item_max.get(&it).copied().unwrap_or(1), lock(&it))
+            }
+            LRow::Skill(_) => format!("Skills start Trained; Advanced costs {}, Master {} more.", p.skill_steps.first().copied().unwrap_or(0), p.skill_steps.get(1).copied().unwrap_or(0)),
+            LRow::Aug(i) => self.b.augs.get(i).map_or_else(|| format!("Up to {} augmentations, at their top level (slots permitting).", p.max_augs), |a| format!("{}{}", crate::dmchar::description(a), lock(a))),
+            LRow::Mod(w, k) => {
+                let wc = self.b.weapons.get(w).cloned().unwrap_or_default();
+                let (lvl, next) = crate::dmchar::mastery(&self.c, &wc);
+                let m = self.mods_of(w).get(k).cloned();
+                let need = m.as_ref().and_then(|m| crate::deathmatch::data().loadouts.mod_mastery.get(m).copied()).unwrap_or(0);
+                format!(
+                    "Mods on the {}: mastery level {lvl}{}. {}",
+                    crate::dmchar::label(&wc),
+                    next.map_or(String::new(), |n| format!(" (next at {n} kills)")),
+                    if need > lvl { format!("This mod needs mastery {need}.") } else { "Each mod costs points.".into() }
+                )
+            }
+        }
+    }
+}
+
+fn lo_problems(probs: &[imsim_core::loadout::Problem]) -> String {
+    use imsim_core::loadout::Problem as P;
+    probs
+        .iter()
+        .map(|p| match p {
+            P::OverBudget(c, b) => format!("{c} points is over the budget of {b}"),
+            P::Unknown(x) => format!("{} isn't allowed", crate::dmchar::label(x)),
+            P::Locked(x) => format!("{} is locked", x),
+            P::TooManyWeapons => "too many weapons".into(),
+            P::TooManyAugs => "too many augmentations".into(),
+            P::TooManyOf(x) => format!("too many of {}", crate::dmchar::label(x)),
+            P::BadMod(x) => format!("mod problem: {x}"),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The mod manager: the catalog with each mod's state.
+fn draw_mods(u: &mut Ui<W>, m: &mut crate::modscreen::ModsView, cx: i32, cy: i32) {
+    header_button(u, W::Header(0), cx + 10, cy + 3, 199, "Mod");
+    header_button(u, W::Header(1), cx + 210, cy + 3, 170, "State");
+    let rows = m.rows();
+    list(u, 0, (cx + 11, cy + 23, 369, 268), &[199, 170], &rows, m.sel, &mut m.scroll, false);
+}
+
+/// A message from the mod manager; `ask`: a Yes / No box offering to restart the game (the mods are chosen at
+/// start-up).
+fn mods_msg(t: String, ask: bool) -> Act {
+    if ask {
+        Act::Msg("Mods".into(), t, true, MsgPurpose::ModRestart)
+    } else {
+        Act::Msg("Mods".into(), t, false, MsgPurpose::Info)
+    }
+}
+
+/// The mod manager: the main button's label for the selected mod, and the install running on its thread (its
+/// row's progress, the message when it's done).
+fn mods_tick(st: &mut Menus, hud: &mut ClassicHud, assets: &mut RuntimeAssets) {
+    let Some(Win { f, body: Body::Mods(m), .. }) = st.stack.last_mut() else { return };
+    let label = m.main_label();
+    if let Some(a) = f.actions.iter_mut().find(|a| a.1 == ACT_MOD_INSTALL) {
+        if a.2 != label {
+            a.2 = label.to_string();
+        }
+    }
+    if let Some((t, ask)) = m.poll() {
+        let w = msg_box(hud, assets, "Mods", &t, ask, if ask { MsgPurpose::ModRestart } else { MsgPurpose::Info });
+        st.push(w);
+    }
+}
+
+fn draw_loadout(u: &mut Ui<W>, d: &mut LoadEdit, cx: i32, cy: i32) {
+    header_button(u, W::Header(0), cx + 10, cy + 3, 62, "Name");
+    u.c.fill(cx + 73, cy + 3, 262, 18, Style::Normal, BLACK);
+    edit_field(u, W::Edit(5), cx + 75, cy + 3, 257, &mut d.name, true, true);
+    let rows = d.rows();
+    list(u, 0, (cx + 11, cy + 23, 369, 268), &[150, 219], &rows, d.sel, &mut d.scroll, false);
 }
 
 /// The creator: Name field over the list's headers, the rows.
@@ -6917,6 +8410,10 @@ mod tests {
             "MenuScreenLoadGame",
             "MenuScreenAchievements",
             "MenuScreenWelcome",
+            "MenuScreenLoadout",
+            "MenuScreenMods",
+            "MenuScreenMatchSettings",
+            "MenuScreenMechanics",
             "KEYPAD",
             "MSG",
         ] {
@@ -6958,7 +8455,8 @@ mod tests {
             _ => help_text(win, assets),
         };
         let mut ui = Ui { c: Canvas::new(ww, wh, 1), hud, assets, f: fonts, o: pos, hits: &mut hits, pressed: None, hover: None, focus: win.focus };
-        draw_win(&mut ui, win, fonts, &help, false);
+        let over = !win.hides_below;
+        draw_win(&mut ui, win, fonts, &help, false, over);
         let Ui { c, .. } = ui;
         for y in 0..c.h {
             for x in 0..c.w {
@@ -7348,5 +8846,519 @@ pub fn reset_level() {
     }
     if let Ok(mut v) = KEYPAD_RESULTS.lock() {
         v.clear();
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ The Nameless Mod lists
+
+/// tnmMenuTNMOptions / TNMMenuScreenItemRefusal / TNMMenuCheats: one list of switches each.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ListKind {
+    Options,
+    Refusal,
+    Cheats,
+}
+
+#[derive(Clone, Debug, Default)]
+struct TnmListRow {
+    /// The shown columns (setting, value; or type, item, value).
+    cols: Vec<String>,
+    /// The setting key (Options / Refusal), or the console command (Cheats).
+    var: String,
+    /// Cheats: the row's number, its varSetting, varInvert, varCustomCondition, varRequirePop.
+    idx: usize,
+    state_var: String,
+    invert: bool,
+    custom: bool,
+    pop: bool,
+    desc: String,
+}
+
+#[derive(Clone, Debug)]
+struct TnmList {
+    kind: ListKind,
+    rows: Vec<TnmListRow>,
+    sel: Option<usize>,
+    scroll: i32,
+    /// The sorted column and descending.
+    sort: (u8, bool),
+}
+
+/// UnrealScript's bool to string.
+fn ue_bool(b: bool) -> String {
+    if b { "True" } else { "False" }.into()
+}
+
+/// tnmMenuTNMOptions.BuildItemString / TNMMenuScreenItemRefusal.BuildItemString / TNMMenuCheats.BuildItemString.
+// uc: tnmMenuTNMOptions.populateItemList, TNMMenuScreenItemRefusal.populateItemList, TNMMenuCheats.populateItemList
+fn tnm_list(assets: &mut RuntimeAssets, class: &str) -> TnmList {
+    let kind = match class {
+        "TNMMenuCheats" => ListKind::Cheats,
+        "TNMMenuScreenItemRefusal" => ListKind::Refusal,
+        _ => ListKind::Options,
+    };
+    crate::tnmmode::load_options(&mut assets.classes);
+    crate::tnmmode::load_refusals(&mut assets.classes);
+    let mut rows = Vec::new();
+    match kind {
+        ListKind::Options => {
+            for (var, label, desc, _) in crate::tnmmode::options() {
+                let on = crate::tnmmode::option(&var);
+                rows.push(TnmListRow { cols: vec![label.clone(), ue_bool(on)], desc: format!("{label}\n\n{desc}"), var: crate::tnmmode::option_key(&var), ..default() });
+            }
+        }
+        ListKind::Refusal => {
+            for (var, ty, label) in crate::tnmmode::refusals() {
+                let key = format!("Tnm.{var}");
+                let allowed = crate::settings::get(&key) < 0.5;
+                rows.push(TnmListRow { cols: vec![ty, label, ue_bool(allowed)], var: key, ..default() });
+            }
+        }
+        ListKind::Cheats => {
+            let d = assets.classes.defaults("TNMMenuCheats");
+            let na = pstr(&d, "strNA");
+            let at = |n: &str, i: usize| d.iter().find(|p| p.name.eq_ignore_ascii_case(n) && p.index as usize == i).map(|p| p.value.clone());
+            for i in 0..64 {
+                let Some(Value::Str(name)) = at("strSetting", i) else { continue };
+                if name.is_empty() {
+                    continue;
+                }
+                let state_var = match at("varSetting", i) {
+                    Some(Value::Str(s)) => s,
+                    _ => String::new(),
+                };
+                let byte = |n: &str| matches!(at(n, i), Some(Value::Byte(b)) if b != 0);
+                let (invert, custom, pop) = (byte("varInvert"), byte("varCustomCondition"), byte("varRequirePop"));
+                let desc = match at("strDescription", i) {
+                    Some(Value::Str(s)) => s,
+                    _ => String::new(),
+                };
+                let value = crate::tnmcheats::value(i, &state_var, invert, custom).map_or(na.clone(), ue_bool);
+                rows.push(TnmListRow { cols: vec![name.clone(), value], desc: format!("{name}\n\n{desc}"), var: name, idx: i, state_var, invert, custom, pop });
+            }
+        }
+    }
+    let mut l = TnmList { kind, rows, sel: None, scroll: 0, sort: (0, false) };
+    tnm_list_sort(&mut l);
+    // SelectRow(IndexToRowId(0)): the first row shown.
+    l.sel = (!l.rows.is_empty()).then_some(0);
+    l
+}
+
+fn tnm_list_sort(l: &mut TnmList) {
+    let (c, desc) = (l.sort.0 as usize, l.sort.1);
+    let selected = l.sel.and_then(|i| l.rows.get(i)).map(|r| r.var.clone());
+    l.rows.sort_by(|a, b| {
+        let o = a.cols.get(c).map(|s| s.to_lowercase()).cmp(&b.cols.get(c).map(|s| s.to_lowercase()));
+        if desc { o.reverse() } else { o }
+    });
+    l.sel = selected.and_then(|v| l.rows.iter().position(|r| r.var == v));
+}
+
+/// SwitchVariable for the selected row.
+// uc: tnmMenuTNMOptions.SwitchVariable, TNMMenuScreenItemRefusal.SwitchVariable, TNMMenuCheats.SwitchVariable
+fn tnm_list_switch(l: &mut TnmList, assets: &mut RuntimeAssets, acts: &mut Vec<Act>) {
+    let Some(i) = l.sel else { return };
+    let kind = l.kind;
+    let Some(r) = l.rows.get_mut(i) else { return };
+    match kind {
+        ListKind::Options => {
+            let on = r.cols[1] == "True";
+            crate::settings::set(&r.var, if on { 0.0 } else { 1.0 });
+            crate::settings::save();
+            r.cols[1] = ue_bool(!on);
+        }
+        ListKind::Refusal => {
+            let allowed = r.cols[2] == "True";
+            crate::settings::set(&r.var, if allowed { 1.0 } else { 0.0 });
+            crate::settings::save();
+            r.cols[2] = ue_bool(!allowed);
+        }
+        ListKind::Cheats => {
+            let before = crate::tnmcheats::value(r.idx, &r.state_var, r.invert, r.custom);
+            if r.pop {
+                acts.push(Act::Pop);
+            }
+            crate::tnmcheats::run(assets, &r.var, before);
+            if !r.state_var.is_empty() || r.custom {
+                // Walk shows True afterwards; the others flip.
+                r.cols[1] = ue_bool(if r.idx == 45 { true } else { r.cols[1] != "True" });
+            }
+        }
+    }
+}
+
+/// ProcessAction: SWITCH, REFUSAL, IRCSettings, CHEATS (the options list), ALLTRUE / ALLFALSE (the refusal list).
+fn tnm_list_action(l: &mut TnmList, key: &str, assets: &mut RuntimeAssets, acts: &mut Vec<Act>) {
+    match key {
+        "SWITCH" => tnm_list_switch(l, assets, acts),
+        "REFUSAL" => acts.push(Act::Push("TNMMenuScreenItemRefusal".into())),
+        "IRCSettings" => acts.push(Act::Push("TNMMenuScreenIRCSettings".into())),
+        "CHEATS" => acts.push(Act::Push("TNMMenuCheats".into())),
+        // SetAllTrue sets every bRefuse... False (all allowed), SetAllFalse True.
+        "ALLTRUE" | "ALLFALSE" => {
+            let refuse = key == "ALLFALSE";
+            for r in l.rows.iter_mut() {
+                crate::settings::set(&r.var, if refuse { 1.0 } else { 0.0 });
+                if let Some(v) = r.cols.get_mut(2) {
+                    *v = ue_bool(!refuse);
+                }
+            }
+            crate::settings::save();
+        }
+        _ => {}
+    }
+}
+
+fn draw_tnm_list(u: &mut Ui<W>, l: &mut TnmList, class: &str, fonts: &Fonts, cx: i32, cy: i32) {
+    let d = u.assets.classes.defaults(class);
+    let fh = fonts.headers.clone();
+    let (heads, widths, list_rect): (Vec<(i32, i32, String)>, Vec<i32>, (i32, i32, i32, i32)) = match l.kind {
+        ListKind::Refusal => (
+            vec![(7, 99, pstr(&d, "HeaderTypeLabel")), (108, 320, pstr(&d, "HeaderTitleLabel")), (428, 58, pstr(&d, "HeaderValueLabel"))],
+            vec![106, 320, 58],
+            (7, 40, 477, 316),
+        ),
+        _ => (vec![(7, 419, pstr(&d, "HeaderSettingLabel")), (428, 58, pstr(&d, "HeaderValueLabel"))], vec![426, 58], (7, 38, 477, 192)),
+    };
+    for (k, (x, w, t)) in heads.iter().enumerate() {
+        header_button(u, W::Header(k as u8), cx + x, cy + 17, *w, t);
+    }
+    let (lx, ly, lw, lh) = (cx + list_rect.0, cy + list_rect.1, list_rect.2, list_rect.3);
+    let rh = fh.height.max(ROW_H);
+    let inner = scrollbar(u, 0, lx, ly, lw, lh, l.rows.len() as i32 * rh, &mut l.scroll);
+    u.c.set_clip(Some((lx, ly, inner, lh)));
+    for (i, r) in l.rows.iter().enumerate() {
+        let ry = ly + i as i32 * rh - l.scroll;
+        if ry + rh <= ly || ry >= ly + lh {
+            continue;
+        }
+        let selected = l.sel == Some(i);
+        if selected {
+            u.c.fill(lx, ry, inner, rh, Style::Normal, m_col(10));
+        }
+        let col = if selected { m_col(9) } else { m_col(8) };
+        let mut x = lx;
+        for (k, w) in widths.iter().enumerate() {
+            let t = r.cols.get(k).cloned().unwrap_or_default();
+            u.c.set_clip(Some((x.max(lx), ly.max(ry), (*w).min(lx + inner - x), lh)));
+            u.c.text(&fh, x + 2, ry, *w, rh, HAlign::Left, VAlign::Center, col, &t);
+            u.c.set_clip(Some((lx, ly, inner, lh)));
+            x += w;
+        }
+        let vy = ry.max(ly);
+        let vh = (ry + rh).min(ly + lh) - vy;
+        if vh > 0 {
+            u.hit(W::Row(0, i), (lx, vy, inner, vh), true);
+        }
+    }
+    u.c.set_clip(None);
+    if l.kind != ListKind::Refusal {
+        // The description (LargeTextWindow, colDesc, margins 5).
+        let desc = l.sel.and_then(|i| l.rows.get(i)).map(|r| r.desc.clone()).unwrap_or_default();
+        let col = match find(&d, "colDesc") {
+            Some(Value::Struct(_, b)) if b.len() >= 3 => [b[0], b[1], b[2]],
+            _ => [200, 200, 200],
+        };
+        u.wrapped(&fh, cx + 12, cy + 244, 467, 111, HAlign::Left, VAlign::Top, col, &desc);
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ music player
+
+/// tnmPlayMusicWindow / tnmJukeboxWindow (jukebox.rs): a ToolWindow on the stack.
+#[derive(Clone, Debug)]
+struct JukeView {
+    unlocked_only: bool,
+    songs: Vec<crate::jukebox::Song>,
+    lay: crate::jukebox::Layout,
+    /// Rows shown (indices into songs), sorted by the shown name.
+    rows: Vec<usize>,
+    cd: bool,
+    sel: Option<usize>,
+    scroll: i32,
+    /// Now playing: (name, musician), and the song's clock (seconds in, real time it was at that).
+    now: Option<(String, String)>,
+    clock: Option<(f32, f64)>,
+}
+
+const JUKE_W: i32 = 370;
+const JUKE_H: i32 = 430;
+
+fn juke_view(assets: &mut RuntimeAssets, unlocked_only: bool) -> JukeView {
+    let mut v = JukeView {
+        unlocked_only,
+        songs: crate::jukebox::songs(assets),
+        lay: crate::jukebox::layout(assets),
+        rows: Vec::new(),
+        cd: false,
+        sel: None,
+        scroll: 0,
+        now: None,
+        clock: None,
+    };
+    juke_rows(&mut v);
+    v
+}
+
+/// PopulateSongsList: (the unlocked) rows by name or CD name, sorted.
+// uc: tnmPlayMusicWindow.PopulateSongsList, tnmJukeboxWindow.PopulateSongsList
+fn juke_rows(v: &mut JukeView) {
+    let mut rows: Vec<usize> = (0..v.songs.len()).filter(|&i| !v.unlocked_only || crate::jukebox::unlocked(v.songs[i].index)).collect();
+    let cd = v.cd;
+    let songs = &v.songs;
+    rows.sort_by_key(|&i| if cd { songs[i].cd_name.to_lowercase() } else { songs[i].name.to_lowercase() });
+    v.rows = rows;
+    v.sel = None;
+}
+
+fn juke_name(v: &JukeView, i: usize) -> String {
+    if v.cd {
+        v.songs[i].cd_name.clone()
+    } else {
+        v.songs[i].name.clone()
+    }
+}
+
+/// The playing song's position (GetCurrentSongPosition).
+fn juke_pos(v: &JukeView, now: f64) -> f32 {
+    v.clock.map_or(0.0, |(at, t0)| at + (now - t0) as f32)
+}
+
+/// PlaySong(row, StartPos): with StartPos -10 the song starts over with a fade, else at StartPos (no less than 0).
+fn juke_play(v: &mut JukeView, row: usize, start: Option<f32>, now: f64) {
+    let Some(&i) = v.rows.get(row) else { return };
+    let s = v.songs[i].clone();
+    v.now = Some((juke_name(v, i), s.musician.clone()));
+    let at = start.unwrap_or(0.0).max(0.0);
+    let intro = if s.intro.eq_ignore_ascii_case("Blank.ogg") { String::new() } else { s.intro.clone() };
+    crate::sound::juke(crate::sound::JukeReq::Play(intro, s.file.clone(), at));
+    v.clock = Some((at, now));
+}
+
+/// ButtonActivated for a tool button (by its variable name).
+// uc: tnmPlayMusicWindow.ButtonActivated
+fn juke_button(v: &mut JukeView, var: &str, now: f64, acts: &mut Vec<Act>) {
+    let sel = v.sel;
+    let pos = juke_pos(v, now);
+    let set = |kind: &str, v: &JukeView| {
+        let Some(&i) = sel.and_then(|r| v.rows.get(r)) else { return };
+        let s = &v.songs[i];
+        let intro = if s.intro.eq_ignore_ascii_case("Blank.ogg") { String::new() } else { s.intro.clone() };
+        let mut f = vec![(format!("{kind}OggFile"), s.file.clone())];
+        if kind != "Death" {
+            f.push((format!("{kind}IntroOggFile"), intro));
+        }
+        crate::tnmmode::retrack(f);
+    };
+    match var {
+        "btnPlay" => {
+            if let Some(r) = sel {
+                juke_play(v, r, None, now);
+            }
+        }
+        "btnClose" => {
+            crate::sound::juke(crate::sound::JukeReq::Release);
+            acts.push(Act::Pop);
+        }
+        "btnBack5" => {
+            if let Some(r) = sel {
+                juke_play(v, r, Some(pos - 5.0), now);
+            }
+        }
+        "btnForward5" => {
+            if let Some(r) = sel {
+                juke_play(v, r, Some(pos + 5.0), now);
+            }
+        }
+        "btnBackAll" => {
+            if let Some(r) = sel {
+                juke_play(v, r, Some(0.0), now);
+            }
+        }
+        "btnPause" => {
+            crate::sound::juke(crate::sound::JukeReq::Stop);
+            v.clock = None;
+        }
+        "btnSetAmb" => set("Ambient", v),
+        "btnSetCombat" => set("Combat", v),
+        "btnSetConvo" => set("Conversation", v),
+        "btnSetDeath" => set("Death", v),
+        _ => {}
+    }
+}
+
+/// The ToolWindow: grey with its border, the blue title bar (icon, title, close button), the song list in its
+/// border, the CD Names box, what's playing, the buttons.
+fn draw_jukebox(u: &mut Ui<W>, v: &mut JukeView, now: f64) {
+    let grey = [192, 192, 192];
+    let black = [0, 0, 0];
+    u.c.fill(0, 0, JUKE_W, JUKE_H, Style::Normal, grey);
+    let tex = |u: &mut Ui<W>, n: &str| u.tex(n);
+    // ToolWindowBorder_*: corners, then the edges stretched between them.
+    let parts: Vec<Option<std::sync::Arc<crate::uicanvas::UiTex>>> = ["TL", "TR", "BL", "BR", "L", "R", "T", "B"].iter().map(|p| tex(u, &format!("ToolWindowBorder_{p}"))).collect();
+    let (lw, th) = (parts[0].as_ref().map_or(2, |t| t.w as i32), parts[0].as_ref().map_or(2, |t| t.h as i32));
+    let (rw, bh) = (parts[3].as_ref().map_or(2, |t| t.w as i32), parts[3].as_ref().map_or(2, |t| t.h as i32));
+    if let Some(t) = &parts[0] {
+        u.c.texture(0, 0, lw, th, 0, 0, t, Style::Normal, WHITE);
+    }
+    if let Some(t) = &parts[1] {
+        u.c.texture(JUKE_W - rw, 0, rw, th, 0, 0, t, Style::Normal, WHITE);
+    }
+    if let Some(t) = &parts[2] {
+        u.c.texture(0, JUKE_H - bh, lw, bh, 0, 0, t, Style::Normal, WHITE);
+    }
+    if let Some(t) = &parts[3] {
+        u.c.texture(JUKE_W - rw, JUKE_H - bh, rw, bh, 0, 0, t, Style::Normal, WHITE);
+    }
+    if let Some(t) = &parts[4] {
+        u.c.texture(0, th, lw, JUKE_H - th - bh, 0, 0, t, Style::Normal, WHITE);
+    }
+    if let Some(t) = &parts[5] {
+        u.c.texture(JUKE_W - rw, th, rw, JUKE_H - th - bh, 0, 0, t, Style::Normal, WHITE);
+    }
+    if let Some(t) = &parts[6] {
+        u.c.texture(lw, 0, JUKE_W - lw - rw, th, 0, 0, t, Style::Normal, WHITE);
+    }
+    if let Some(t) = &parts[7] {
+        u.c.texture(lw, JUKE_H - bh, JUKE_W - lw - rw, bh, 0, 0, t, Style::Normal, WHITE);
+    }
+    // The container starts inside the border; the title bar sits 2 in, 18 high.
+    let (ox, oy) = (lw, th);
+    let cw = JUKE_W - lw - rw;
+    u.c.fill(ox + 2, oy + 2, cw - 4, 18, Style::Normal, [0, 0, 128]);
+    let bold = u.hud.font(u.assets, "FontSansSerif_8_Bold").unwrap_or_else(|| u.f.small.clone());
+    let sans = u.hud.font(u.assets, "FontSansSerif_8").unwrap_or_else(|| u.f.small.clone());
+    let title_font = u.hud.font(u.assets, "FontMenuTitle").unwrap_or_else(|| u.f.title.clone());
+    let small = u.f.small.clone();
+    u.icon("DeusExSmallIcon", ox + 4, oy + 3, Style::Masked, WHITE);
+    let title = v.lay.title.clone();
+    u.c.text(&bold, ox + 2 + 21, oy + 2, cw - 25, 18, HAlign::Left, VAlign::Center, WHITE, &title);
+    u.hit(W::Title, (ox + 2, oy + 2, cw - 24, 18), true);
+    let close = W::MenuBtn(200);
+    let cx_ = ox + cw - 2 - 16 - 2;
+    let st = if u.pressed == Some(close) { "Pressed" } else { "Normal" };
+    u.draw(&format!("ToolWindowButtonClose_{st}"), cx_, oy + 4, 16, 14, Style::Normal, WHITE);
+    u.hit(close, (cx_, oy + 4, 16, 14), true);
+    // The song list (CreateToolList(15, 38, 255, 372)) in its ToolWindowListBorder.
+    let (lx, ly, lw2, lh) = (ox + 15, oy + 38, 255, 372);
+    let lb: Vec<Option<std::sync::Arc<crate::uicanvas::UiTex>>> = ["TL", "TR", "BL", "BR", "L", "R", "T", "B"].iter().map(|p| tex(u, &format!("ToolWindowListBorder_{p}"))).collect();
+    let bw = lb[0].as_ref().map_or(2, |t| t.w as i32);
+    u.c.fill(lx, ly, lw2, lh, Style::Normal, WHITE);
+    for (k, t) in lb.iter().enumerate() {
+        let Some(t) = t else { continue };
+        let (x, y, w, h) = match k {
+            0 => (lx, ly, bw, bw),
+            1 => (lx + lw2 - bw, ly, bw, bw),
+            2 => (lx, ly + lh - bw, bw, bw),
+            3 => (lx + lw2 - bw, ly + lh - bw, bw, bw),
+            4 => (lx, ly + bw, bw, lh - 2 * bw),
+            5 => (lx + lw2 - bw, ly + bw, bw, lh - 2 * bw),
+            6 => (lx + bw, ly, lw2 - 2 * bw, bw),
+            _ => (lx + bw, ly + lh - bw, lw2 - 2 * bw, bw),
+        };
+        u.c.texture(x, y, w, h, 0, 0, t, Style::Normal, WHITE);
+    }
+    let (ix, iy, iw, ih) = (lx + bw, ly + bw, lw2 - 2 * bw, lh - 2 * bw);
+    let rh = sans.height + 2;
+    let inner = scrollbar(u, 0, ix, iy, iw, ih, v.rows.len() as i32 * rh, &mut v.scroll);
+    u.c.set_clip(Some((ix, iy, inner, ih)));
+    for (r, &i) in v.rows.iter().enumerate() {
+        let ry = iy + r as i32 * rh - v.scroll;
+        if ry + rh <= iy || ry >= iy + ih {
+            continue;
+        }
+        let selected = v.sel == Some(r);
+        if selected {
+            u.c.fill(ix, ry, inner, rh, Style::Normal, [0, 0, 128]);
+        }
+        let name = juke_name(v, i);
+        u.c.text(&sans, ix + 2, ry, inner - 4, rh, HAlign::Left, VAlign::Center, if selected { WHITE } else { black }, &name);
+        let vy = ry.max(iy);
+        let vh = (ry + rh).min(iy + ih) - vy;
+        if vh > 0 {
+            u.hit(W::Row(0, r), (ix, vy, inner, vh), true);
+        }
+    }
+    u.c.set_clip(None);
+    // CD Names (ToolCheckboxWindow at 280, 52).
+    let cb = W::Header(0);
+    // ToolCheckboxWindow's toggleOn / toggleOff (Extension.CheckboxOn / Off).
+    let tdef = u.assets.classes.defaults("ToolCheckboxWindow");
+    let tpath = match find(&tdef, if v.cd { "toggleOn" } else { "toggleOff" }) {
+        Some(Value::Path(p)) => p.clone(),
+        _ => String::new(),
+    };
+    if let Some(t) = u.hud.tex(u.assets, &tpath) {
+        u.c.texture(ox + 280, oy + 52, t.w as i32, t.h as i32, 0, 0, &t, Style::Masked, WHITE);
+    }
+    let cd = crate::inventory_screen::label(&v.lay.cd_caption);
+    u.c.text(&sans, ox + 296, oy + 52, 70, 13, HAlign::Left, VAlign::Center, black, &cd);
+    u.hit(cb, (ox + 280, oy + 52, 86, 13), true);
+    // What's playing.
+    if let Some((name, musician)) = v.now.clone() {
+        let np = v.lay.now_playing.clone();
+        u.c.text(&title_font, ox + 280, oy + 75, 85, 16, HAlign::Left, VAlign::Top, black, &np);
+        u.wrapped(&small, ox + 280, oy + 95, 85, 40, HAlign::Left, VAlign::Top, black, &name);
+        u.wrapped(&small, ox + 280, oy + 135, 85, 30, HAlign::Center, VAlign::Center, black, &musician);
+        let p = crate::jukebox::elapsed(juke_pos(v, now));
+        u.c.text(&title_font, ox + 280, oy + 170, 85, 16, HAlign::Center, VAlign::Top, black, &p);
+    }
+    // The buttons (EnableButtons: all but Close want a row).
+    let any = v.sel.is_some();
+    for (k, b) in v.lay.buttons.clone().iter().enumerate() {
+        let w = W::MenuBtn(k as u8);
+        let enabled = any || b.var == "btnClose";
+        let small_b = b.w < 75;
+        let set = if !enabled {
+            "Normal"
+        } else if u.pressed == Some(w) && u.hover == Some(w) {
+            "Pressed"
+        } else {
+            "Normal"
+        };
+        let name = if small_b { format!("SmallToolButtonWindow_{set}") } else { format!("ToolButtonWindow_{set}") };
+        // The small buttons' art is the mod's (an import of tnmPlayMusicWindow's package).
+        match u.assets.classes.resolve_ref("tnmPlayMusicWindow", &name, "Texture").and_then(|p| u.hud.tex(u.assets, &p)) {
+            Some(t) => u.c.texture(ox + b.x, oy + b.y, b.w, b.h, 0, 0, &t, Style::Normal, WHITE),
+            None => u.draw(&name, ox + b.x, oy + b.y, b.w, b.h, Style::Normal, WHITE),
+        }
+        let cap = crate::inventory_screen::label(&b.caption);
+        let shift = if set == "Pressed" { 1 } else { 0 };
+        if enabled {
+            u.c.text(&sans, ox + b.x + shift, oy + b.y + shift, b.w, b.h, HAlign::Center, VAlign::Center, black, &cap);
+        } else {
+            u.c.text(&sans, ox + b.x + 1, oy + b.y + 1, b.w, b.h, HAlign::Center, VAlign::Center, WHITE, &cap);
+            u.c.text(&sans, ox + b.x, oy + b.y, b.w, b.h, HAlign::Center, VAlign::Center, [128, 128, 128], &cap);
+        }
+        u.hit(w, (ox + b.x, oy + b.y, b.w, b.h), enabled);
+    }
+    // tnmJukeboxWindow: how many are unlocked.
+    if v.unlocked_only && !v.lay.unlocked.is_empty() {
+        let t = v.lay.unlocked.replacen("%s", &format!("{}/{}", v.rows.len(), crate::jukebox::slots()), 1);
+        u.wrapped(&small, ox + 17, oy + 413, 255, 14, HAlign::Center, VAlign::Top, black, &t);
+    }
+}
+
+/// The music player's clock (real seconds since the first call).
+fn juke_now() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+}
+
+/// The music player: open one asked for (the Jukebox accessory, the PlayMusicWindow cheat); once its window is
+/// gone however it closed (Escape too), the map's music comes back (DestroyWindow).
+fn juke_tick(st: &mut Menus, assets: &mut RuntimeAssets) {
+    static UP: AtomicBool = AtomicBool::new(false);
+    if let Some(unlocked_only) = crate::jukebox::take_open() {
+        let f = Frame { class: "tnmJukeboxWindow".into(), cw: JUKE_W, ch: JUKE_H, ..default() };
+        // tnmPlayMusicWindow.InitWindow: the music manager goes quiet ("Blank.ogg") while it's up.
+        crate::sound::juke(crate::sound::JukeReq::Stop);
+        st.stack.push(Win { f, body: Body::Juke(Box::new(juke_view(assets, unlocked_only))), pos: None, focus: None, hides_below: true, drop: None });
+        UP.store(true, Ordering::Relaxed);
+    }
+    let up = st.stack.iter().any(|w| matches!(w.body, Body::Juke(_)));
+    if !up && UP.swap(false, Ordering::Relaxed) {
+        crate::sound::juke(crate::sound::JukeReq::Release);
     }
 }

@@ -7,6 +7,8 @@ and deathmatch multiplayer.**
 
 <p align="center"><a href="https://discord.gg/cY9kJ7fETm"><img src="https://img.shields.io/badge/Discord-Join%20the%20DX%20RUST%20community-5865F2?logo=discord&logoColor=white" alt="Join the DX RUST Discord"></a></p>
 
+<p align="center"><a href="https://recomplauncher.com/game/dx-rust"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a></p>
+
 **[Join the DX RUST Discord](https://discord.gg/cY9kJ7fETm)** to report bugs, suggest enhancements and find
 multiplayer matches.
 
@@ -24,16 +26,22 @@ underneath.
 ## Features
 - **The whole game**, faithful by default: the original rules, numbers and quirks, checked against the original
   scripts. Every modern change is an optional switch in *Settings > Enhancements* (one searchable list).
+
+  ![Settings > Enhancements: the Classic / Modern switch and every enhancement in searchable groups](docs/enhancements-menu.png)
+
 - **Multiplayer**:
   - **co-op** for up to 16 players through the story, in one shared world;
   - **Classic deathmatch**: the original multiplayer patch rebuilt (its four game types, rules and screens);
   - **Modern Deathmatch and Team Deathmatch** with characters and unlockable weapon skins;
   - room codes, a public lobby browser, and direct codes that work without any server.
 - **Classic / Modern in one key.** Press **Tab** and the screen wipes between the game as it shipped and a modern
-  look with every enhancement on (your own mix is remembered).
+  look with every enhancement on, each individually toggleable (your own mix is remembered).
+
+  ![Pressing Tab on the Liberty Island dock: the screen wipes from Classic to Modern](docs/modern-switch.gif)
+
 - **A modern look**: remastered per-pixel lighting with relief maps, real-time shadows, ambient occlusion, bloom;
   rain and lightning storms, volumetric clouds, fog and light shafts; waves with reflections, an open sea, frosted
-  glass, mirrors; grass and grown trees; a photo skyline.
+  glass, mirrors; grass and grown trees; a dynamic 3D skyline.
 - **Modern bodies**: skeletal characters (the Machine God team's rebuilt people) with lip sync and blinks,
   ragdolls, fluid blood, wounds and hurt poses, and JC's own body in mirrors, third person and first person.
 - **Modern play**: swaying aim with aim-down-sights, a live-lens rifle scope, third person with cover, mantling,
@@ -43,24 +51,36 @@ underneath.
   triggers and HD haptics.
 - **Mods**: Lay D Denton Project (play as the female JC), HDTP, New Vision, Visible Attachments, Augmentique, GMDX
   perks, Helios, Precipitation and Parallax Occlusion Mapping, as many at once as you like.
-- **Extras**: 50 achievements, saves per character, FSR 1 upscaling, a Field of View slider, a frame-rate cap,
-  Discord Rich Presence, and a debug menu with the original cheats.
+- **Extras**: 50 achievements, saves per character, FSR 1 upscaling, Discord Rich Presence, and an extensive debug cheat menu.
 
 ## Getting started
 Download your platform's file from [Releases](../../releases).
 
+### RecompLauncher
+[RecompLauncher](https://recomplauncher.com/game/dx-rust) installs DX RUST, keeps it up to date and starts it:
+pick your Deus Ex folder on its setup screen, set the display options on the game's page, press Play. Command line
+and shortcuts: `dxview --game "path to Deus Ex"`. Achievements unlock in RecompLauncher too, and
+`dxview --prepare --game "path"` checks a Deus Ex folder (exit code 0 = fine, 2 = not Deus Ex, 3 = damaged files).
+
+### Where your files go
+Settings (`settings.txt`, `launcher.txt`), saves and the `logs` folder sit beside the game when that folder can be
+written to. Otherwise they go to `%LOCALAPPDATA%\DX RUST` on Windows, `~/Library/Application Support/DX RUST` on
+macOS (an app bundle always uses this one) and `$XDG_DATA_HOME/dx-rust` (normally `~/.local/share/dx-rust`) on
+Linux and the Steam Deck. Put an empty file named `portable.txt` beside the game (on a Mac, beside `DX RUST.app`) to
+keep everything next to it, for a USB stick or a second copy. Android uses the app's own storage folder.
+
 ### Windows
-1. Unzip `dxrust-windows.zip` anywhere and run **dxlauncher.exe**.
+1. Unzip `dxrust-windows-x64.zip` anywhere and run **dxlauncher.exe**.
 2. It finds your Deus Ex folder (or click *Game Folder...*). Choose a display mode and resolution, then **Play**.
 
 ### Steam Deck / Linux
 1. Install *Deus Ex: Game of the Year Edition* through Steam (you don't have to run it).
-2. In Desktop Mode, extract `dxrust-steamdeck.tar.xz` (for example to `~/Games/dxrust`) and run `dxlauncher` once
+2. In Desktop Mode, extract `dxrust-linux-x64.tar.gz` (for example to `~/Games/dxrust`) and run `dxlauncher` once
    to check that it found the game. Steam libraries and SD cards are searched.
 3. Add `dxrust.sh` to Steam as a *Non-Steam Game* to play from Game Mode, with Steam Input's *Gamepad* template.
 
 ### macOS (Apple Silicon)
-1. Unzip `dxrust-macos.zip` and move *DX RUST* to Applications. The first time, right-click it and choose *Open*
+1. Unzip `dxrust-macos-arm64.zip` and move *DX RUST* to Applications. The first time, right-click it and choose *Open*
    (or run `xattr -dr com.apple.quarantine "/Applications/DX RUST.app"`).
 2. Get the Windows game files (they're the same on every platform) into `~/Games/Deus Ex`:
    - **Steam:** run `open steam://open/console`, type `download_depot 6910 6911`, and leave or move the
@@ -73,17 +93,20 @@ Settings and saves are in `~/Library/Application Support/DX RUST`. Resolutions a
 the pixels each way), so pick a smaller one for Modern if the frame rate is low. Turn on *Use F1, F2, etc. keys as
 standard function keys* for the aug keys.
 
-### Android (Classic)
-For 64-bit phones and tablets on Android 10 or newer with Vulkan, in Classic (no mods or Modern features).
+### Android
+For 64-bit phones and tablets on Android 10 or newer with Vulkan. Snapdragon (Adreno) phones get the whole game:
+Classic and Modern, and mods (*Settings > Mods*; downloads are found in the phone's `Download` folder). Phones with
+other GPUs (Arm Mali and the rest) play Classic without mods; Mali GPUs take a simpler drawing path that keeps them
+stable.
 1. Copy your whole *Deus Ex* folder (with `System`, `Maps`, `Textures`, `Sounds`) to the phone or SD card.
-2. Install `dxrust-android.apk`, start it and allow *All files access*: it searches the phone and starts the game.
+2. Install `dxrust-android-arm64.apk`, start it and allow *All files access*: it searches the phone and starts the game.
 
 **Touch:** the left half is a floating move stick; drag on the right half to look, tap to fire, hold still to keep
 firing. Use, Jump, Duck, Reload and Zoom sit above the belt, Lean on the left edge. Tap the HUD: belt slots, aug
 icons, the health figure (Health), the compass (Goals), the ammo display (change ammo). In menus a finger is the
 mouse (long press = right click, two fingers scroll). *Settings > Enhancements > Touch* has look speed, button size,
-opacity and optional gyro aim. Bluetooth and USB controllers work as on the PC, and Android joins and hosts Classic
-co-op. Saves are in `Android/data/com.dxrust.game/files`.
+opacity and optional gyro aim. Bluetooth and USB controllers work as on the PC. Snapdragon phones join any room;
+the others join and host Classic co-op. Saves are in `Android/data/com.dxrust.game/files`.
 
 ### Multiplayer
 Choose **Multiplayer** on the main menu.
@@ -118,20 +141,36 @@ server with no graphics stack, build it without the window (`cargo build --relea
 `--name` and `--key-file` set it up. Players point the game at it with `LobbyServer=host:port` in `launcher.txt`.
 
 ### Mods (optional)
-1. Unzip each mod into its own folder:
-   [Lay D Denton Project](https://www.moddb.com/mods/the-lay-d-denton-project),
-   [HDTP](https://www.moddb.com/mods/project-hdtp),
-   [New Vision](https://www.moddb.com/mods/deus-ex-new-vision),
-   [Augmentique](https://www.moddb.com/mods/augmentique),
-   [GMDX](https://www.moddb.com/mods/gmdx) (Augmented Edition), Visible Attachments, Helios, Precipitation, and the
-   [Parallax Occlusion Mapping](https://www.moddb.com/games/deus-ex/addons) addon (*Half Size-Full Depth*).
-2. On the launcher's **Mods** page, click *Mod Assets Folder...* and choose the folder that holds them all (or set
-   each mod on its own button; right-click turns one off).
-3. Lay D Denton: on a new game, every other portrait is the female JC. HDTP, New Vision and Helios have switches in
-   *Settings > Enhancements > Mods*.
+**In the game:** *Settings > Mods* lists the mods DX RUST supports with their authors. *Get It* opens a mod's own
+page (ModDB) in your browser; save the download in your Downloads folder and press *Install*. DX RUST unpacks it
+itself - `.zip`, `.7z`, and the 7-Zip or zip self-extracting `.exe` installers many mods use - into its own Mods
+folder and switches it on, so a Steam Deck needs no Windows PC to run an installer. *Turn Off* / *Turn On* and
+*Remove* work the same way; the change takes effect when the game restarts. RAR archives and Inno Setup / NSIS / MSI
+installers can't be unpacked this way: run or unpack those once yourself, then point the launcher at the folder.
 
-Nothing in your Deus Ex install is changed and no mod files are included. GMDX's perks are rewritten in Rust and
-read their data from your copy of the mod.
+**In the launcher:** the **Mods** page's *Install Download...* does the same for a file you pick; *Mod Assets
+Folder...* takes one folder holding mods you unpacked yourself (or set each mod on its own button; right-click turns
+one off).
+
+Supported: [Lay D Denton Project](https://www.moddb.com/mods/the-lay-d-denton-project),
+[HDTP](https://www.moddb.com/mods/project-hdtp), [New Vision](https://www.moddb.com/mods/new-vision),
+[Augmentique](https://www.moddb.com/mods/augmentique),
+[GMDX: Augmented Edition](https://www.moddb.com/mods/give-me-deus-ex-augmented-edition) (with Visible Attachments and
+Precipitation), [Helios](https://www.moddb.com/mods/helios-texture-overhaul) and its
+[Parallax Occlusion addon](https://www.moddb.com/mods/helios-texture-overhaul/downloads/parallax-occlusion-addon)
+(*Half Size-Full Depth*). Lay D Denton: on a new game, every other portrait is the female JC. HDTP, New Vision and
+Helios have switches in *Settings > Enhancements > Mods*.
+
+Nothing in your Deus Ex install is changed and no mod files are included: every mod is downloaded by you from its
+authors' page. GMDX's perks are rewritten in Rust and read their data from your copy of the mod.
+
+### The Nameless Mod
+[The Nameless Mod](https://www.moddb.com/mods/the-nameless-mod) (Off Topic Productions) is a whole game made on Deus
+Ex. Download it from its page and install it with the mod manager (its installer `.exe` unpacks directly), or point
+the launcher at a folder you installed it to (right-click the **Game** row). Then set the launcher's **Game** row to
+*Nameless Mod* and press Play. DX RUST reads its maps, characters, conversations and Ogg music from your copy; saves
+go to their own `TNMSave` folder. In game, *Settings > Mods* switches between Deus Ex and The Nameless Mod (the game
+restarts). 
 
 ## Building from source
 You need Rust (stable, 1.95 or later) and a C compiler: the Visual Studio C++ build tools on Windows, the Xcode
@@ -150,13 +189,15 @@ Then:
     cargo build --release --manifest-path crates/dxlauncher/Cargo.toml    # the launcher
     target/release/dxview "C:\path\to\Deus Ex"                            # or run the launcher
 
-- **macOS app:** `./BUILD_MAC.sh` makes `dist/DX RUST.app` and `dist/dxrust-macos.zip` (the first build takes
+- **macOS app:** `./BUILD_MAC.sh` makes `dist/DX RUST.app` and `dist/dxrust-macos-arm64.zip` (the first build takes
   10-30 minutes).
-- **Linux / Steam Deck archive:** `tools/release/build_linux.sh` (cargo-zigbuild, glibc 2.35).
+- **Linux / Steam Deck archive:** `tools/release/build_linux.sh` (cargo-zigbuild, glibc 2.35). On an Arm64 machine,
+  `DXR_ARCH=aarch64 tools/release/build_linux.sh` makes `dxrust-linux-arm64.tar.gz` for Arm Linux boards and
+  handhelds (Mali GPUs there take the same simpler drawing path as Mali phones).
 - **Android APK:** `tools/release/build_android.sh` (Android SDK + NDK and `cargo-apk`).
 - **All releases from Windows:** `BUILD_BUILDER.bat` builds and opens `DXBuilder.exe`, the Release Builder. It
   makes the Windows zip on your PC, the Linux archive in WSL (its Setup tab installs WSL and the tools) or on
-  GitHub, and the macOS and Android builds on GitHub (`.github/workflows/release.yml`, from the code on GitHub, so
+  GitHub, and the macOS, Android and Arm Linux builds on GitHub (`.github/workflows/release.yml`, from the code on GitHub, so
   push first). It can then upload them to a draft GitHub release with the changelog's notes. Without the repository
   secrets `ANDROID_KEYSTORE_B64` / `ANDROID_KEYSTORE_PASSWORD`, every APK gets a new key, so installing a newer one
   means uninstalling the old one first.
@@ -202,7 +243,7 @@ and what you did.
 - *Deus Ex* is a trademark of its owners. All game content belongs to them and is read from your own copy at run
   time.
 - The Lay D Denton Project is used with its authors' permission. HDTP, New Vision, Visible Attachments, Augmentique,
-  Helios, Precipitation and GMDX belong to their authors. No mod's files are redistributed here.
+  Helios, Precipitation, GMDX and The Nameless Mod belong to their authors. No mod's files are redistributed here.
 - The rebuilt human bodies, rig and animations in `assets/rig` are the Machine God team's, included with their
   permission (credit them if you reuse them). They contain no Deus Ex data.
 - DX RUST's own source code is licensed under the **GNU GPL v3.0 or later** (see [LICENSE](LICENSE)).
@@ -211,7 +252,8 @@ and what you did.
 - Ion Storm Austin, for Deus Ex.
 - The Lay D Denton Project team, for the mod and permission to support it.
 - The HDTP team, the New Vision team, and the authors of Visible Attachments, Augmentique, Helios, Precipitation and
-  GMDX (CyberP, and Sarge and the Augmented Edition team), for their mods.
+  GMDX (CyberP, and Sarge and the Augmented Edition team), for their mods; Off Topic Productions, for The Nameless
+  Mod.
 - The Machine God team, for the rebuilt human bodies, rig and animations behind Skeletal Characters.
 - Joe Wintergreen, whose lipsync mod's timings Smooth Lip Sync follows.
 - Contributors: JohnUzoka (the Performance settings, Lean Rendering / Lean Updates, the FPS counter, Open Sea and many

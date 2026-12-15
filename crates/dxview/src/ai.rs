@@ -81,6 +81,8 @@ pub struct PlayerHealth {
     pub drug_timer: f32,
     /// Hazmat suit / ballistic armor running (charged.rs), and the charge readout for the HUD.
     pub hazmat: bool,
+    /// A rebreather is running (ChargedPickupUpdate: the breath timer stays full).
+    pub rebreather: bool,
     pub armor: bool,
     /// Thermoptic camo running: CalculatePlayerVisibility returns 0 for every pawn.
     pub camo: bool,
@@ -115,6 +117,7 @@ impl Default for PlayerHealth {
             poison_damage: 0.0,
             drug_timer: 0.0,
             hazmat: false,
+            rebreather: false,
             armor: false,
             camo: false,
             energy: 100.0,
@@ -137,6 +140,11 @@ const PLAYER_HEIGHT: f64 = 47.5;
 impl PlayerHealth {
     /// GenerateTotalHealth after the parts were changed directly (the health screen).
     pub fn recompute(&mut self) {
+        self.total();
+    }
+
+    /// GenerateTotalHealth after the parts were set directly.
+    pub fn set_parts_total(&mut self) {
         self.total();
     }
 
@@ -164,6 +172,16 @@ impl PlayerHealth {
         // DXVIEW_GOD=1: god mode from the start (test runs).
         static ENV_GOD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if self.dead || GOD_MODE.load(std::sync::atomic::Ordering::Relaxed) || *ENV_GOD.get_or_init(|| env_on!("DXVIEW_GOD")) {
+            return;
+        }
+        // Radish Adventure: a hit costs a health radish (radish.rs), the last one kills.
+        if let Some(kill) = crate::radish::intercept(damage_type) {
+            if kill {
+                for p in self.parts.iter_mut() {
+                    *p = 0.0;
+                }
+                self.total();
+            }
             return;
         }
         crate::netplay::note_hurt(damage_type);
@@ -214,6 +232,10 @@ impl PlayerHealth {
             }
             if self.hazmat {
                 d *= 0.75 * enviro;
+            }
+            // The Nameless Mod's gas mask: tear gas, poison gas and halon do nothing at all.
+            if crate::tnmitems::gas_mask() && matches!(damage_type, "TearGas" | "PoisonGas" | "HalonGas") {
+                d = 0.0;
             }
         }
         if self.armor && matches!(damage_type, "Shot" | "Sabot" | "Exploded" | "AutoShot") {
@@ -338,6 +360,8 @@ impl PlayerHealth {
                 self.parts[P_HEAD] = self.parts[P_HEAD].max(10.0);
             }
         }
+        // Modern multiplayer: a non-lethal blow that would kill downs instead; a hit while down finishes.
+        crate::downed::intercept(&mut self.parts, damage_type);
         self.total();
         // Human.PlayDyingSound / PlayTakeHitSound (at most one cry every 0.5..1.5 s).
         if self.dead && !was_dead {
@@ -940,6 +964,10 @@ pub struct Npc {
     pub can_open_doors: bool,
     /// State OpeningDoor: the door (mover index) being opened, where to back up to, and the time spent.
     pub door: Option<DoorWait>,
+    /// Standing still on the ground: seconds since the last full walking step, and where that step left it
+    /// (tick_body skips the floor probe until something could have changed under it).
+    pub rest_t: f32,
+    pub rest_at: DVec3,
     pub stalls: u32,
     pub startle_timer: f32,
     /// Rat: every second, a 5% chance to squeak.
@@ -1003,6 +1031,13 @@ pub struct Npc {
     pub swap_carcass: Option<String>,
     /// Robot.CrazedTimer: seconds of reversed alliances left (scramble grenade).
     pub crazed: f32,
+    /// TNM AugBot took this robot over (state 'dominated': it does nothing for itself; the player drives it).
+    pub dominated: bool,
+    /// The Nameless Mod's Nightmare mode on one of its own people (TNMPawn): runs at MaxDesiredSpeed 1.5, fires at
+    /// half the weapon's ShotTime, aims 0.125 better.
+    pub nightmare: bool,
+    /// A scripted state looping one animation and ignoring everything (WorldReq::LoopAnim).
+    pub script_loop: Option<&'static str>,
     /// Died in water: the floating carcass (CarcassType's Mesh3) takes the body's place once it has fallen.
     pub water_carcass: Option<(String, f32)>,
     /// That floating body's entity (taken away with the body when it's picked up).
@@ -1182,6 +1217,8 @@ impl Npc {
         };
         let yaw = yaw_units as f64 / 65536.0 * std::f64::consts::TAU;
         Npc {
+            rest_t: 0.0,
+            rest_at: DVec3::splat(f64::NAN),
             net: None,
             net_player: None,
             net_shots: 0,
@@ -1252,7 +1289,13 @@ impl Npc {
             sitting: false,
             seat: None,
             orders_failed: false,
-            hp_body: crate::damage::Body::new(p).animal(find(p, "FoodHealth").is_some()),
+            hp_body: {
+                let mut b = crate::damage::Body::new(p).animal(find(p, "FoodHealth").is_some());
+                if crate::tnmmode::active() {
+                    b.tnm = Some(crate::tnmpawn::TnmBody::new(p));
+                }
+                b
+            },
             take_hit_timer: 0.0,
             knocked_out: false,
             searched: false,
@@ -1365,6 +1408,9 @@ impl Npc {
             fire_timer: 0.0,
             swap_carcass: None,
             crazed: 0.0,
+            dominated: false,
+            nightmare: false,
+            script_loop: None,
             water_carcass: None,
             float_body: None,
             aura: None,
@@ -1547,6 +1593,9 @@ impl Npc {
         self.last_seen = seen_at;
         self.readiness = 1.0;
         if matches!(self.state, NpcState::Idle | NpcState::Seeking) {
+            if matches!(t, Target::Player) {
+                crate::missions::player_detected(self.actor);
+            }
             self.combat_anchor = None;
             self.stand_up();
             self.seek = None;
@@ -1972,6 +2021,8 @@ pub enum WorldReq {
     KnockOut(Sel),
     /// bInvincible on / off.
     Invincible(Sel, bool),
+    /// The Nameless Mod's invaders (Orders 'Shadowing'): an idle pawn goes looking where the player is.
+    Hunt(Sel, DVec3),
     /// MinHealth (when it flees).
     MinHealth(Sel, f32),
     /// SetHomeBase(Location, Rotation): home where it stands now.
@@ -1986,9 +2037,33 @@ pub enum WorldReq {
     Face(Sel, DVec3),
     /// Mission06 TeleportPawn: SetLocation + SetRotation + SetOrders(orders).
     TeleportOrders(Sel, DVec3, i32, String),
+    /// ScriptedPawn.CatchFire (The Nameless Mod's scripts).
+    Ignite(Sel),
+    /// Robots shut down (EMPHitPoints 0, state Disabled): The Nameless Mod's BotDisablerTrigger.
+    Disable(Sel),
+    /// A new BindName (and the conversations that go with it): The Nameless Mod's TNMBindNameTrigger, only for
+    /// pawns whose BindName is the second value when it's set.
+    Rebind(Sel, String, Option<String>),
+    /// Each body part at least this much, as the scripts list them (head, torso, left leg, right leg, left arm,
+    /// right arm); GenerateTotalHealth after.
+    MinParts(Sel, [f32; 6]),
+    /// A scripted state that only loops one animation and ignores everything (The Nameless Mod's
+    /// ScaraKing.ScaraBan: LoopAnim('Shocked')).
+    LoopAnim(Sel, &'static str),
 }
 
 static WORLD: std::sync::Mutex<Vec<WorldReq>> = std::sync::Mutex::new(Vec::new());
+
+/// The placed actor (index + 1, 0 = none) whose shot last hit the player: Level.Game's PlayerKiller for the mission
+/// scripts (The Nameless Mod's capture in the ABI ruins).
+static LAST_PLAYER_HITTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn last_player_hitter() -> Option<usize> {
+    LAST_PLAYER_HITTER.load(std::sync::atomic::Ordering::Relaxed).checked_sub(1)
+}
+pub fn clear_player_hitter() {
+    LAST_PLAYER_HITTER.store(0, std::sync::atomic::Ordering::Relaxed);
+}
 /// Seats already taken by sitting pawns (Sitting.SitPosition).
 static TAKEN: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
@@ -2110,6 +2185,37 @@ pub fn world_system(
                         attacker_pos: deco.body.location,
                     });
                 }
+                WorldReq::Disable(sel) if sel_matches_tag(sel, class, &npc.bind_name, &tag) && !dead && npc.hp_body.robot => {
+                    npc.emp_hp = 0.0;
+                    npc.state = NpcState::Stunned(1.0e9);
+                    npc.target = None;
+                    npc.anim = "";
+                    println!("PAWN {class} {tag} disabled by a trigger");
+                }
+                WorldReq::LoopAnim(sel, a) if sel_matches_tag(sel, class, &npc.bind_name, &tag) && !dead => {
+                    npc.script_loop = Some(a);
+                    npc.target = None;
+                    npc.state = NpcState::Idle;
+                }
+                WorldReq::Rebind(sel, new, check)
+                    if sel_matches_tag(sel, class, &npc.bind_name, &tag)
+                        && check.as_ref().is_none_or(|c| c == &npc.bind_name) =>
+                {
+                    npc.bind_name = new.clone();
+                    crate::consys::rebind(npc.blocker, new);
+                    println!("REBIND {class} {tag} -> {new}");
+                }
+                WorldReq::Ignite(sel) if sel_matches_tag(sel, class, &npc.bind_name, &tag) && !dead && out.is_none() => {
+                    // Set alight the way fire damage does it.
+                    hits.0.push(crate::damage::PawnHit { world: false,
+                        blocker: npc.blocker,
+                        damage: 1.0,
+                        damage_type: "Flamed",
+                        hit_loc: deco.body.location,
+                        attacker: None,
+                        attacker_pos: deco.body.location,
+                    });
+                }
                 WorldReq::Teleport(sel, pos, yaw) | WorldReq::TeleportOrders(sel, pos, yaw, _)
                     if sel_matches_tag(sel, class, &npc.bind_name, &tag) && !dead =>
                 {
@@ -2147,8 +2253,22 @@ pub fn world_system(
                         }
                     }
                 }
+                WorldReq::Hunt(sel, at) if sel_matches_tag(sel, class, &npc.bind_name, &tag) && !dead && out.is_none() => {
+                    if npc.state == NpcState::Idle {
+                        npc.set_seek_location(*at, SeekKind::Guess, false);
+                        npc.enter_seeking();
+                    }
+                }
                 WorldReq::Invincible(sel, on) if sel_matches_tag(sel, class, &npc.bind_name, &tag) => {
                     npc.hp_body.invincible = *on;
+                }
+                WorldReq::MinParts(sel, m) if sel_matches_tag(sel, class, &npc.bind_name, &tag) && !dead => {
+                    // Ours keeps arms before legs.
+                    let want = [m[0], m[1], m[4], m[5], m[2], m[3]];
+                    for (p, w) in npc.hp_body.parts.iter_mut().zip(want) {
+                        *p = p.max(w);
+                    }
+                    npc.hp_body.total();
                 }
                 WorldReq::MinHealth(sel, v) if sel_matches_tag(sel, class, &npc.bind_name, &tag) => {
                     npc.min_health = *v;
@@ -3501,6 +3621,10 @@ pub fn npc_system(
         Local<NpcScratch>,
     ),
 ) {
+    // The Nameless Mod's PlayersOnly cheat (Level.bPlayersOnly): every pawn stands still.
+    if crate::tnmcheats::players_only() {
+        return;
+    }
     let _prof = crate::prof::scope("ai::npc_system");
     let NpcScratch { snaps, solid: solid_buf, heard: heard_buf } = &mut *scratch;
     let danger: Vec<(DVec3, f64, Option<usize>)> = crate::grenades::DANGER
@@ -3521,6 +3645,39 @@ pub fn npc_system(
 
     fill_snaps(snaps, q.iter().map(|(n, d, ..)| (n, d)));
     let pawns: &[Snap] = snaps;
+    // A Modern deathmatch's living level (living.rs): heat from what the level's staff hear, suffer and see.
+    if crate::living::host_active() {
+        let staff: Vec<crate::living::StaffEye> = q
+            .iter()
+            .filter(|(n, ..)| n.net.is_none() && n.net_player.is_none() && !n.animal && n.state != NpcState::Dead)
+            .filter_map(|(n, ..)| {
+                let c = blockers.list.get(n.blocker)?;
+                (c.radius > 0.0).then(|| crate::living::StaffEye { blocker: n.blocker, eye: eye_of(c), yaw: n.yaw, sight: n.sight_radius })
+            })
+            .collect();
+        let mut players: Vec<(u8, DVec3, DVec3)> = pawns.iter().filter(|p| !p.dead).filter_map(|p| p.net_player.map(|id| (id, p.pos, p.vel))).collect();
+        if !ph.dead {
+            players.push((crate::deathmatch::my_id(), player_center, player.body.velocity));
+        }
+        // The staff's bodies lying about (framing.rs looks for them; uniforms.rs strips them).
+        let me_id = crate::deathmatch::my_id();
+        let bodies: Vec<crate::living::StaffBody> = q
+            .iter()
+            .filter(|(n, ..)| n.net.is_none() && n.net_player.is_none() && !n.animal && n.state == NpcState::Dead && !n.hp_body.robot)
+            .map(|(n, d, ..)| crate::living::StaffBody {
+                blocker: n.blocker,
+                pos: d.body.location,
+                knocked_out: n.knocked_out,
+                killer: if n.killer_bind.eq_ignore_ascii_case("JCDenton") {
+                    Some(me_id)
+                } else {
+                    n.killer_bind.strip_prefix("NetPlayer").and_then(|x| x.parse::<u8>().ok())
+                },
+                hidden: n.carried || crate::scriptworld::is_hidden(n.actor),
+            })
+            .collect();
+        crate::living::observe(lvl, dt, &heard, &hits_by, &staff, &players, &bodies);
+    }
 
     let ai_log = walk_test.is_some() || env_on!("DXVIEW_AILOG");
     // Orders wait while their pawn is in a conversation (ConvOrders, applied when it ends).
@@ -3534,6 +3691,7 @@ pub fn npc_system(
     // The player's own burn timer, once a frame (it used to tick once per live pawn: burning ended sooner and hurt
     // faster the more pawns there were).
     player_burn_tick(&mut ph, dt);
+    let movers_moving = mv.rt.iter().any(|r| r.interpolating);
     for (mut npc, mut deco, mut an, mut tf, mut aff) in &mut q {
         let npc = &mut *npc;
         let aff = &mut *aff;
@@ -3614,6 +3772,9 @@ pub fn npc_system(
             player_dead: ph.dead,
         };
         npc.alliances.tick(dt);
+        if !npc.animal && crate::living::host_active() {
+            crate::living::staff_table(&mut npc.alliances);
+        }
         npc.cycle += dt;
         npc.think -= dt;
         sight_check(
@@ -3662,6 +3823,35 @@ pub fn npc_system(
             };
             act_state(npc, &mut an, &mut act_cx, con_look)
         };
+        // The Nameless Mod: a robot AugBot took over (TNMRobot state dominated, ignores all) moves only as the
+        // player drives it and faces his view.
+        if npc.script_loop.is_some() && npc.state != NpcState::Dead {
+            npc.target = None;
+            npc.state = NpcState::Idle;
+            firing = false;
+            running = false;
+            wish = DVec3::ZERO;
+        }
+        if npc.dominated {
+            npc.target = None;
+            npc.state = NpcState::Idle;
+            npc.weapon_drawn = false;
+            firing = false;
+            running = false;
+            wish = DVec3::ZERO;
+            if let Some((v, yaw)) = crate::tnmaugs::bot_drive(npc.blocker) {
+                npc.yaw = yaw;
+                if crate::tnmaugs::bot_hovers() {
+                    // bIsHoverBot: MoveDominatedBot drives it in all three directions (no gravity while driven).
+                    wish = v;
+                    if let Some(b) = npc.body.as_mut() {
+                        b.physics = imsim_core::movement::Physics::Climbing;
+                    }
+                } else {
+                    wish = DVec3::new(v.x, v.y, 0.0);
+                }
+            }
+        }
         // A medical/repair bot serving the player stands still with its arm raised.
         if service_pause_step(npc, &mut an, lvl, &me, dt) {
             wish = DVec3::ZERO;
@@ -3684,10 +3874,21 @@ pub fn npc_system(
             wish = w;
             running = running || r;
         }
-        let solid = SolidCx { lvl, mv: &mv, player_cyl, player_dead: ph.dead, carrying: &carrying };
-        let (before, moved, vel) = tick_body(npc, &mut deco, &mut blockers, &solid, solid_buf, &params, wish, dt);
+        let solid = SolidCx { lvl, mv: &mv, player_cyl, player_dead: ph.dead, carrying: &carrying, movers_moving };
+        let (before, mut moved, vel) = tick_body(npc, &mut deco, &mut blockers, &solid, solid_buf, &params, wish, dt);
+        // The Nameless Mod's Radish Adventure: TNMPawn / TNMRobot.Tick holds them on the course's line.
+        if crate::radish::active() {
+            crate::radish::pawn_lock(&lvl.actors[npc.actor], &mut moved);
+        }
         let speed = after_move(npc, lvl, &mv, before, moved, vel, wish, dt);
-        place_pawn(npc, &mut deco, &mut tf, &mut blockers, moved);
+        // Placed into a copy and written only when it differs: a write marks the pawn and every part under it
+        // changed (propagated and sent to the render world again), and most pawns stand still.
+        let mut placed = *tf;
+        place_pawn(npc, &mut deco, &mut placed, &mut blockers, moved);
+        if env_on!("DXVIEW_PLACELOG") {
+            place_log(&tf, &placed, wish);
+        }
+        tf.set_if_neq(placed);
         if walk_test.is_some() {
             nav_log(npc, lvl, *test_clock, dt, moved);
         }
@@ -3808,8 +4009,12 @@ fn puppet_step(
             let two = npc.two_handed();
             npc.shot_timer = (npc.shot_timer - dt).max(0.0);
             let shooting = npc.shot_timer > 0.0 && npc.weapon.is_some();
+            // Down (downed.rs): lying as in a fall, alive.
+            let lying = dead || p.down;
             let (name, fallback, mult): (&'static str, &'static str, f32) = if dead {
                 ("DeathBack", "Still", 1.0)
+            } else if p.down {
+                ("DeathFront", "Still", 1.0)
             } else if shooting && !p.swim {
                 let melee = npc.weapon.as_ref().is_some_and(|w| w.hand_to_hand);
                 match (melee, p.crouch, p.speed > 20.0, two) {
@@ -3833,7 +4038,7 @@ fn puppet_step(
             } else {
                 ("BreatheLight", "Still", 1.0)
             };
-            if dead {
+            if lying {
                 if npc.anim != name {
                     if let Some(m) = level.0.mesh_actors[an.mesh_actor].anim.as_ref() {
                         if let Some(c) = Clip::named(&m.mesh, name, false) {
@@ -3935,6 +4140,20 @@ fn gather_heard(heard_buf: &mut Vec<Noise>, noises: &mut Vec<Noise>) -> Vec<Nois
     heard.clear();
     heard.append(noises);
     heard.extend(crate::smartai::take_noises());
+    // The Nameless Mod's AIEventTriggers listen for the same events.
+    if crate::tnmmode::active() {
+        for n in &heard {
+            let kind = match n.kind {
+                NoiseKind::Distress => "distress",
+                NoiseKind::WeaponFire => "weaponfire",
+                _ => "loudnoise",
+            };
+            crate::tnmtriggers::ai_event(kind, n.pos, n.radius as f64);
+            if kind == "weaponfire" {
+                crate::tnmtriggers::ai_event("loudnoise", n.pos, n.radius as f64);
+            }
+        }
+    }
     heard
 }
 
@@ -4532,6 +4751,24 @@ fn check_carcass(
     // or any friend for bHateCarcass) and can see: search there; bHateCarcass also makes the killers' alliance
     // an enemy on sight for 15 s. Unconscious bodies don't count (bEmitCarcass).
     npc.carcass_check -= dt;
+    // The Nameless Mod: a pawn that hates break-ins (TNMPawn.bHateBreakAndEnter, set by its AllianceToggleTrigger)
+    // takes the player standing where he shouldn't as if he were carrying a body killed by the player.
+    if looking
+        && cx.lf.carcass
+        && npc.carcass_check <= 0.0
+        && crate::tnmmode::active()
+        && crate::tnmtriggers::break_enter_hated(actor_tag(&lvl.actors[npc.actor]))
+        && sees(cx.player_center, 40.0, true, None).is_some()
+    {
+        npc.carcass_check = 0.5;
+        if npc.hate_carcass {
+            npc.potential_enemy = Some(("Player".to_string(), 15.0));
+        }
+        if npc.state == NpcState::Idle {
+            npc.set_seek_location(cx.player_center, SeekKind::Carcass, false);
+            npc.enter_seeking();
+        }
+    }
     if looking
         && cx.lf.carcass
         && (npc.hate_carcass || npc.react_carcass || npc.fear_carcass)
@@ -4664,7 +4901,7 @@ fn animal_tick(npc: &mut Npc, cx: &ReactCx, player_vel: DVec3, dt: f32) {
         let player_move = (!cx.player_dead).then_some((cx.player_center, player_vel));
         startle_check(npc, lvl, &me, cx.pawns, player_move, dt);
     }
-    if lvl.actors[npc.actor].class == "Rat" && npc.state != NpcState::Dead {
+    if crate::tnmpawn::kind(&lvl.actors[npc.actor].class) == "Rat" && npc.state != NpcState::Dead {
         npc.squeak_timer += dt;
         if npc.squeak_timer > 1.0 {
             npc.squeak_timer = 0.0;
@@ -5076,6 +5313,12 @@ fn move_params(npc: &Npc, running: bool) -> MoveParams {
     let mut params = npc.params.clone();
     if !running {
         params.ground_speed *= npc.walk_frac;
+    } else if npc.nightmare {
+        params.ground_speed *= 1.5;
+    }
+    // The Nameless Mod: a pawn's speed augmentation.
+    if let Some(t) = npc.hp_body.tnm.as_ref() {
+        params.ground_speed *= t.speed_mult();
     }
     // Optional (setting NpcLimp): people (not animals or robots) limp on a crippled leg.
     if crate::optfixes::npc_limp() && !npc.animal && !npc.hp_body.robot {
@@ -5086,12 +5329,17 @@ fn move_params(npc: &Npc, running: bool) -> MoveParams {
 }
 
 /// What a walking pawn can't pass besides the world and the other pawns.
+/// How long a pawn standing still goes between floor probes (tick_body).
+const REST_RECHECK: f32 = 0.25;
+
 struct SolidCx<'a> {
     lvl: &'a dx_level::Level,
     mv: &'a Movers,
     player_cyl: Cylinder,
     player_dead: bool,
     carrying: &'a crate::carry::Carrying,
+    /// Some mover is on its way this frame (a floor under a resting pawn may have gone).
+    movers_moving: bool,
 }
 
 /// The walking body's move this frame (or riding the seat while sitting). Returns (before, moved, velocity).
@@ -5109,6 +5357,20 @@ fn tick_body(
     let lvl = cx.lvl;
     let body = npc.body.as_mut().unwrap();
     let before = body.location;
+    // At rest (no wish, no speed, walking, where the last full step left it, no mover on its way): the walking
+    // step would only probe the floor again and stay put, so it runs every REST_RECHECK seconds instead.
+    let resting = !npc.sitting
+        && wish.length_squared() < 1e-10
+        && body.velocity.length_squared() < 1e-8
+        && body.physics == imsim_core::movement::Physics::Walking
+        && body.location == npc.rest_at
+        && !cx.movers_moving;
+    if resting && npc.rest_t + dt < REST_RECHECK {
+        npc.rest_t += dt;
+        body.landed_speed = None;
+        return (before, body.location, body.velocity);
+    }
+    npc.rest_t = 0.0;
     if !npc.sitting {
         let steps = ((dt as f64) / (1.0 / 60.0)).ceil().max(1.0) as usize;
         // Pawns can't walk through the player either, nor through what the player carries, and BlockMonsters
@@ -5143,6 +5405,7 @@ fn tick_body(
         for _ in 0..steps {
             body.tick(&world, params, wish, false, dt as f64 / steps as f64);
         }
+        npc.rest_at = body.location;
     } else {
         if let Some((seat_actor, bl, off)) = npc.seat.as_mut() {
             if bl.is_none() {
@@ -5233,6 +5496,36 @@ fn after_move(
     speed
 }
 
+/// DXVIEW_PLACELOG: every 300 calls, how many pawn placements changed the transform - moved, only turned, or
+/// with no wish at all (a pawn that should be standing still).
+fn place_log(old: &Transform, new: &Transform, wish: DVec3) {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static N: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
+    let moved = old.translation != new.translation;
+    let turned = old.rotation != new.rotation;
+    N[0].fetch_add(1, Relaxed);
+    if moved {
+        N[1].fetch_add(1, Relaxed);
+    } else if turned {
+        N[2].fetch_add(1, Relaxed);
+    }
+    if (moved || turned) && wish.length_squared() < 1e-10 {
+        N[3].fetch_add(1, Relaxed);
+        if moved && N[4].fetch_add(1, Relaxed) < 5 {
+            println!("PLACELOG still pawn moved by {:?}", new.translation - old.translation);
+        }
+    }
+    if N[0].load(Relaxed) >= 3000 {
+        println!(
+            "PLACELOG {} placements: {} moved, {} only turned, {} of them with no wish",
+            N[0].swap(0, Relaxed),
+            N[1].swap(0, Relaxed),
+            N[2].swap(0, Relaxed),
+            N[3].swap(0, Relaxed)
+        );
+    }
+}
+
 /// The pawn's decoration body, blocker and drawn transform follow the walking body.
 fn place_pawn(npc: &Npc, deco: &mut Deco, tf: &mut Transform, blockers: &mut Blockers, moved: DVec3) {
     deco.body.location = moved;
@@ -5293,6 +5586,10 @@ fn animate_pawn(
         return;
     }
     if matches!(npc.state, NpcState::TakingHit(_)) {
+        return;
+    }
+    if let Some(a) = npc.script_loop.filter(|_| npc.state != NpcState::Dead) {
+        set_anim(an, level, npc, a, "BreatheLight", 1.0);
         return;
     }
     // Smarter AI: a grenade throw's Attack swing plays out.
@@ -5464,6 +5761,7 @@ fn lazy_init(npc: &mut Npc, deco: &mut Deco, lvl: &dx_level::Level, assets: &mut
     if !npc.inited {
         npc.inited = true;
         let a = &lvl.actors[npc.actor];
+        npc.nightmare = crate::tnmmode::difficulty().is_some_and(|d| d.nightmare) && crate::classtree::is_a(&a.class, "TNMPawn");
         // InitializeInventory: Count copies of each entry; ammo adds Count x AmmoAmount; a weapon whose AmmoName
         // isn't carried gets a default box of it.
         for x in a.props.iter().filter(|x| x.name == "InitialInventory") {
@@ -5490,6 +5788,22 @@ fn lazy_init(npc: &mut Npc, deco: &mut Deco, lvl: &dx_level::Level, assets: &mut
                     let d = assets.classes.defaults(class);
                     if let Some(mut w) = weapon_stats(class, &d) {
                         w.fill_projectile(&mut assets.classes);
+                        // The Nameless Mod's Legendary mode: a pawn's weapon rolls too, and each attribute makes
+                        // its owner a little more of a legend (RollForLegendary's TNMPawn(Owner) part: steadier
+                        // aim, less damage taken - TnmBody.legendary_count).
+                        if crate::legendary::on() && crate::classtree::is_a(class, "TNMWeapon") && npc.hp_body.tnm.is_some() {
+                            let mask = crate::legendary::roll(&d, lvl.mission_number());
+                            if mask != 0 {
+                                crate::legendary::apply_stats(&mut w, mask, true);
+                                let n = mask.count_ones();
+                                npc.base_accuracy -= 0.1 * n as f32;
+                                if let Some(t) = npc.hp_body.tnm.as_mut() {
+                                    t.legendary_count += n;
+                                }
+                                crate::legendary::note_pawn_weapon(&lvl.actors[npc.actor].class, class, mask);
+                                println!("LEGENDARY {} carries a legendary {class}", lvl.actors[npc.actor].name);
+                            }
+                        }
                         npc.arsenal.push(std::sync::Arc::new(w));
                     }
                 }
@@ -5526,7 +5840,7 @@ fn lazy_init(npc: &mut Npc, deco: &mut Deco, lvl: &dx_level::Level, assets: &mut
                 blockers.list[npc.blocker].height = npc.params.height;
             }
         }
-        if a.class == "Gray" {
+        if crate::tnmpawn::kind(&a.class) == "Gray" {
             npc.aura = Some((
                 fv(&a.props, "DamageRadius", 256.0) as f64,
                 fv(&a.props, "damageInterval", 1.0),
@@ -6865,7 +7179,7 @@ fn karkian_bump(npc: &mut Npc, cx: &mut ActCx) {
     let ph = &mut *cx.ph;
     // Karkian.Bump: charging into its enemy faster than 100 with the ram (WeaponKarkianBump) out and
     // FireTimer clear hits twice for speed/5 'Shot', then FireTimer = AIFireDelay (8 s of biting).
-    if lvl.actors[npc.actor].class == "Karkian"
+    if crate::tnmpawn::kind(&lvl.actors[npc.actor].class) == "Karkian"
         && npc.target == Some(Target::Player)
         && !ph.dead
         && npc.fire_timer <= 0.0
@@ -6938,7 +7252,7 @@ fn startle_check(npc: &mut Npc, lvl: &dx_level::Level, me: &Cylinder, pawns: &[S
         return;
     }
     npc.startle_timer = 0.0;
-    let rat = lvl.actors[npc.actor].class == "Rat";
+    let rat = crate::tnmpawn::kind(&lvl.actors[npc.actor].class) == "Rat";
     let (t_max, k) = if rat {
         (3.0, 1.5)
     } else if npc.cleaner {
@@ -7218,10 +7532,11 @@ fn fire_weapon(npc: &mut Npc, an: &mut Animated, w: &crate::weapons::WeaponStats
     };
     let fwd = (aim_at - cx.my_eye).normalize_or_zero();
     let player_mod = match npc.target {
-        Some(Target::Player) => crate::smartai::accuracy_mod(cx.player.body.velocity, cx.player.body.physics == Physics::Falling, &w.class),
+        Some(Target::Player) => crate::smartai::accuracy_mod(cx.player.body.velocity, cx.player.body.physics == Physics::Falling, &w.kind),
         _ => 0.0,
     };
-    let acc = ((w.base_accuracy + npc.base_accuracy) as f64 + player_mod).max(0.0);
+    let nightmare = if npc.nightmare { 0.125 } else { 0.0 };
+    let acc = ((w.base_accuracy + npc.base_accuracy) as f64 + player_mod - nightmare).max(0.0);
     if let Some(class) = w.projectile_for(npc.ammo.as_deref()) {
         for _ in 0..w.shots_per_fire() {
             let dir = crate::projectiles::projectile_dir(fwd, acc, &mut npc.seed);
@@ -7237,8 +7552,7 @@ fn fire_weapon(npc: &mut Npc, an: &mut Animated, w: &crate::weapons::WeaponStats
                 track: None,
                 track_at: None,
                 speed: None,
-                ownerless: false,
-            });
+                ownerless: false, legendary: 0 });
         }
         return;
     }
@@ -7256,7 +7570,13 @@ fn fire_weapon(npc: &mut Npc, an: &mut Animated, w: &crate::weapons::WeaponStats
 /// uc: ScriptedPawn.Attacking.FireIfClearShot, ScriptedPawn.HandToHandAttack
 fn begin_shot(npc: &mut Npc, an: &Animated, w: &crate::weapons::WeaponStats, cx: &ActCx, moving: bool) -> bool {
     let lvl = cx.lvl;
-    npc.shot_timer = w.shot_time.max(0.1);
+    npc.shot_timer = if npc.nightmare { (w.shot_time / 2.0).max(0.05) } else { w.shot_time.max(0.1) };
+    // The Nameless Mod: a pawn's combat augmentation swings hand-to-hand weapons faster.
+    if w.hand_to_hand {
+        if let Some(t) = npc.hp_body.tnm.as_ref() {
+            npc.shot_timer /= t.combat_value().max(0.1);
+        }
+    }
     npc.just_fired = true;
     npc.net_shots = npc.net_shots.wrapping_add(1);
     if env_val!("DXVIEW_PAWNLOG").is_some_and(|n| lvl.actors[npc.actor].name.eq_ignore_ascii_case(n)) {
@@ -7534,6 +7854,8 @@ fn trace_shot(npc: &Npc, w: &crate::weapons::WeaponStats, cx: &mut ActCx, dir: D
             crate::sound::play(snd, me.center, 1.0, 1024.0, 1.0);
         }
         let off = player_offset(cx.player_center, cx.player_yaw, at);
+        crate::living::hurt_by_staff();
+        LAST_PLAYER_HITTER.store(npc.actor + 1, std::sync::atomic::Ordering::Relaxed);
         cx.ph.damage(dmg, dtype, off);
         return;
     }
@@ -7725,6 +8047,11 @@ struct HitCx<'a> {
     attackers: &'a mut LastAttacker,
 }
 
+thread_local! {
+    /// A stun glove's blow: how long the pawn it lands on stays stunned (None = the prod's 15 s).
+    static FIST_STUN: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+}
+
 /// Damage taken since last frame (ScriptedPawn.TakeDamage / HandleDamage and the reaction to it): the hits on this
 /// pawn, applied in order. Returns true when the pawn died (or was knocked out) from them.
 /// uc: ScriptedPawn.TakeDamage, ScriptedPawn.TakeDamageBase, ScriptedPawn.FilterDamageType, ScriptedPawn.GotoDisabledState, Robot.TakeDamageBase, Robot.IgnoreDamageType, Animal.ModifyDamage, Animal.GotoDisabledState, Karkian.FilterDamageType, Greasel.FilterDamageType, Gray.FilterDamageType
@@ -7742,19 +8069,76 @@ fn apply_hits(list: Vec<crate::damage::PawnHit>, npc: &mut Npc, deco: &mut Deco,
         let center = cx.blockers.list[npc.blocker].center;
         // Multiplayer, tougher enemies (room rule): every hit counts for less the more players there are.
         let toughness = crate::netplay::health_scale();
+        // The Nameless Mod's PawnHealth (TNMGameInfo.ReduceDamage): the player's damage times the difficulty's value.
+        let pawn_health = crate::tnmmode::player_damage_mult();
         for mut h in list {
             if toughness != 1.0 {
                 h.damage /= toughness;
             }
+            if h.attacker.is_none() && !h.world && pawn_health != 1.0 {
+                h.damage *= pawn_health;
+            }
+            // The Nameless Mod's gloves (TNMPawn / TNMRobot TakeDamage): stun gloves hit for one point and stun
+            // (animals take the prod's way out); shock gloves are an EMP blow at 2.5x - robots take only that,
+            // people a knock-out blow too; ban gloves remove the pawn (deviation: BanInfo's effect isn't ported, the
+            // body is blown apart instead).
+            FIST_STUN.with(|c| c.set(None));
+            if let Some(t) = npc.hp_body.tnm.as_mut() {
+                let original = h.damage_type;
+                let mut banned = false;
+                let (robot, health) = (npc.hp_body.robot, npc.hp_body.max_health);
+                if matches!(crate::tnmpawn::pre_hit(&mut h, t, robot, health, now as f64, &mut banned), crate::tnmpawn::Pre::Skip) {
+                    continue;
+                }
+                if banned && !robot {
+                    crate::tnmban::start(npc.blocker);
+                }
+                if original == "Fat" && h.damage_type == "Exploded" && h.attacker.is_none() && !h.world {
+                    crate::tnmach::unlock("achPHAT");
+                }
+                if let Some(s) = crate::tnmpawn::stun_secs(original) {
+                    FIST_STUN.with(|c| c.set(Some(s)));
+                }
+            }
+            match h.damage_type {
+                "FistStunned" => {
+                    if !npc.animal {
+                        h.damage = 1.0;
+                        FIST_STUN.with(|c| c.set(Some(4.0)));
+                    }
+                    h.damage_type = "Stunned";
+                }
+                "FistEMP" => {
+                    if npc.hp_body.robot {
+                        h.damage *= 2.5;
+                        h.damage_type = "EMP";
+                    } else {
+                        h.damage_type = "KnockedOut";
+                    }
+                }
+                // The ban gloves: robots blow apart as before; anyone else gets the mod's own ban (tnmban.rs).
+                "Banned" => {
+                    h.damage = 100_000.0;
+                    if npc.hp_body.robot {
+                        h.damage_type = "Exploded";
+                    } else {
+                        crate::tnmban::start(npc.blocker);
+                        h.damage_type = "Shot";
+                    }
+                }
+                _ => {}
+            }
             // FilterDamageType overrides: Karkians, Greasels and Grays shrug off gas; Grays also radiation and
             // fire. Animal.ModifyDamage zeroes 'Stunned' (prods don't work on animals).
-            let cls = lvl.actors[npc.actor].class.as_str();
-            if matches!(cls, "Karkian" | "KarkianBaby" | "Greasel" | "Gray")
+            let cls = crate::tnmpawn::kind(lvl.actors[npc.actor].class.as_str());
+            if matches!(cls, "Karkian" | "KarkianBaby" | "Greasel" | "Gray" | "Alien")
                 && matches!(h.damage_type, "TearGas" | "HalonGas" | "PoisonGas")
             {
                 continue;
             }
-            if cls == "Gray" && matches!(h.damage_type, "Radiation" | "Flamed" | "Burned") {
+            if (cls == "Gray" && matches!(h.damage_type, "Radiation" | "Flamed" | "Burned"))
+                || (cls == "Alien" && matches!(h.damage_type, "Radiation" | "Flamed"))
+            {
                 continue;
             }
             if npc.animal && h.damage_type == "Stunned" {
@@ -7932,7 +8316,9 @@ fn pawn_died(npc: &mut Npc, deco: &mut Deco, an: &mut Animated, h: &crate::damag
     }
     // Robots blow up (Robot.Explode: HurtRadius(0.5 r, 8 r) with r = (radius + height) / 2);
     // anyone else killed by an explosion is gibbed (Health < -100).
-    if npc.hp_body.robot || h.damage_type == "Exploded" || self_destruct {
+    // The Nameless Mod's Legendary Messy: the kill leaves Health at -200 (gibbed).
+    let messy = crate::legendary::on() && crate::legendary::messy_kill(npc.blocker, center);
+    if npc.hp_body.robot || h.damage_type == "Exploded" || self_destruct || messy {
         let r = (npc.params.radius + npc.params.height) / 2.0;
         if npc.hp_body.robot {
             // Robot.Explode: explosionSound (volume 2) and a large explosion, out to r x 32.
@@ -7992,7 +8378,13 @@ fn pawn_died(npc: &mut Npc, deco: &mut Deco, an: &mut Animated, h: &crate::damag
             by_player: h.attacker.is_none(),
             damage_type: h.damage_type,
         });
+        crate::missions::tnm_kill(h.attacker.is_none(), &lvl.actors[npc.actor].class, actor_tag(&lvl.actors[npc.actor]), false);
+        let firewall = matches!(find(&lvl.actors[npc.actor].props, "bFirewall"), Some(Value::Bool(true)));
+        crate::tnmach::pawn_died(&lvl.actors[npc.actor].class, h.attacker.is_none(), false, h.damage_type, lvl.mission_number(), firewall, true, &flags.0);
         crate::achievements::takedown(h.attacker.is_none(), &lvl.actors[npc.actor].class, &npc.bind_name, npc.blocker, h.damage_type == "Exploded");
+        if h.attacker.is_none() && !knocked_out && crate::legendary::on() {
+            crate::legendary::note_kill(&crate::legendary::held_class());
+        }
         crate::netplay::credit_pawn_kill(h.attacker);
         if npc.important && !npc.bind_name.is_empty() {
             flags.0.set_bool(&format!("{}_Dead", npc.bind_name), true);
@@ -8073,6 +8465,9 @@ fn pawn_died(npc: &mut Npc, deco: &mut Deco, an: &mut Animated, h: &crate::damag
         by_player: h.attacker.is_none(),
         damage_type: h.damage_type,
     });
+    crate::missions::tnm_kill(h.attacker.is_none(), &lvl.actors[npc.actor].class, actor_tag(&lvl.actors[npc.actor]), knocked_out);
+    let firewall = matches!(find(&lvl.actors[npc.actor].props, "bFirewall"), Some(Value::Bool(true)));
+    crate::tnmach::pawn_died(&lvl.actors[npc.actor].class, h.attacker.is_none(), knocked_out, h.damage_type, lvl.mission_number(), firewall, false, &flags.0);
     crate::achievements::takedown(h.attacker.is_none(), &lvl.actors[npc.actor].class, &npc.bind_name, npc.blocker, h.damage_type == "Exploded");
     crate::netplay::credit_pawn_kill(h.attacker);
     blockers.list[npc.blocker].radius = 0.0;
@@ -8224,7 +8619,10 @@ fn pawn_hurt(npc: &mut Npc, an: &mut Animated, aff: &mut Afflictions, h: &crate:
         } else {
             "HitSound2"
         };
-        if let Some(snd) = crate::sound::prop(props, which) {
+        // The Nameless Mod's LookAtThisDood cheat: TNMPawn.PlayTakeHitSound plays its bruhSound instead (volume 3).
+        // uc: TNMPawn.PlayTakeHitSound
+        let snd = if crate::tnmcheats::bruh() { Some("TNM.BruhSound".to_string()) } else { crate::sound::prop(props, which) };
+        if let Some(snd) = snd {
             let vol = crate::sound::fprop(props, "TransientSoundVolume", 1.0)
                 .max(2.0);
             crate::sound::play_req(crate::sound::Req {
@@ -8316,7 +8714,7 @@ fn pawn_hurt(npc: &mut Npc, an: &mut Animated, aff: &mut Afflictions, h: &crate:
             }
         }
         if stunned && !npc.hp_body.robot && !crate::pawnclass::no_disabled_states(&lvl.actors[npc.actor].class) {
-            npc.state = NpcState::Stunned(15.0);
+            npc.state = NpcState::Stunned(FIST_STUN.with(|c| c.get()).unwrap_or(15.0));
             npc.weapon_drawn = false;
             npc.anim = "";
         } else if pain {
@@ -8335,7 +8733,7 @@ fn pawn_hurt(npc: &mut Npc, an: &mut Animated, aff: &mut Afflictions, h: &crate:
                     // GMDX Piercing: 1.3 s with a hand-to-hand weapon in the player's hand
                     // (Grays and Karkians are slower to flinch there, so they keep 2).
                     let tough = matches!(
-                        lvl.actors[npc.actor].class.as_str(),
+                        crate::tnmpawn::kind(lvl.actors[npc.actor].class.as_str()),
                         "Gray" | "Karkian" | "KarkianBaby"
                     );
                     npc.take_hit_timer = crate::perks::flinch_time()
@@ -8513,6 +8911,8 @@ pub struct HeldModel {
     pub lit_sig: Option<u64>,
     /// Weapon class this model shows; a different weapon in hand rebuilds it.
     pub class: String,
+    /// A player's body: the mods showing on it (attach.rs bits); a change rebuilds it.
+    pub wmods: u8,
 }
 
 /// Fleeing.PickDestination: up to three HidePoints the enemy can't see, scored by how directly they lead away
@@ -8601,8 +9001,8 @@ pub fn npc_weapon_models(
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    new: Query<(Entity, &Npc), Without<HeldModel>>,
-    mut held: Query<(Entity, &Npc, &Animated, &Transform, &mut HeldModel), Without<HeldRoot>>,
+    mut new: Query<(Entity, &Npc, Option<&mut HeldSpare>), Without<HeldModel>>,
+    mut held: Query<(Entity, &Npc, &Animated, &Transform, &mut HeldModel, Option<&mut HeldSpare>), Without<HeldRoot>>,
     mut roots: Query<(&mut Transform, &mut Visibility), With<HeldRoot>>,
     (mut flashes, mut shells, mut seed, blockers): (
         Query<&mut crate::weapons::MuzzleFlashPart>,
@@ -8613,14 +9013,33 @@ pub fn npc_weapon_models(
     skels: Query<&crate::skeletal::SkelBody>,
 ) {
     let _prof = crate::prof::scope("ai::npc_weapon_models");
-    for (e, npc) in &new {
+    let mut built_now = 0usize;
+    for (e, npc, spare) in &mut new {
         let Some(w) = npc.weapon.as_ref() else {
             continue;
         };
+        // Put away earlier: show that model again.
+        let wmods_now = npc.net_player.map_or(0, crate::netplay::remote_wmods);
+        if let Some(mut spare) = spare {
+            if let Some(i) = spare.0.iter().position(|m| m.class == w.class && m.wmods == wmods_now) {
+                let mut m = spare.0.swap_remove(i);
+                m.relight = 0.0;
+                m.lit_at = None;
+                m.lit_sig = None;
+                commands.entity(e).insert(m);
+                continue;
+            }
+        }
         let Some(mesh) = w.third_mesh.clone() else {
             continue;
         };
-        let mut d = assets.classes.defaults(&w.class);
+        // A few new models a frame (each is mesh geometry + mod fitting, ~2 ms): a map's guards all drawing at
+        // once made one long frame; the rest come in over the next frames.
+        if built_now >= HELD_BUILDS_PER_FRAME {
+            continue;
+        }
+        built_now += 1;
+        let mut d = assets.classes.defaults(&w.class).to_vec();
         // Augmentique: a skin for this owner's weapon (WeaponSkinManager.SetDefaultSkin).
         let npc_class = level.0.actors.get(npc.actor).map(|a| a.class.clone()).unwrap_or_default();
         // A player's body: the skin he chose for that weapon (deathmatch characters).
@@ -8662,6 +9081,9 @@ pub fn npc_weapon_models(
             } else {
                 None
             };
+            // A player's body: the mods on his gun show on it.
+            let wmods = npc.net_player.map_or(0, crate::netplay::remote_wmods);
+            crate::attach::third_person(&mut commands, &mut meshes, &mut materials, root, &parts, wmods);
             commands.entity(e).insert(HeldModel {
                 root,
                 flash,
@@ -8672,6 +9094,7 @@ pub fn npc_weapon_models(
                 lit_at: None,
                 lit_sig: None,
                 class: w.class.clone(),
+                wmods,
             });
         } else {
             commands.entity(root).despawn();
@@ -8686,17 +9109,52 @@ pub fn npc_weapon_models(
                 lit_at: None,
                 lit_sig: None,
                 class: w.class.clone(),
+                wmods: 0,
             });
         }
     }
     let dt = time.delta_secs();
-    for (e, npc, an, tf, mut hm) in &mut held {
-        // Switched weapons (SwitchToBestWeapon): drop this model; a new one is made next frame.
-        if npc.weapon.as_ref().map(|w| w.class.as_str()) != Some(hm.class.as_str()) {
-            if hm.root != Entity::PLACEHOLDER {
-                commands.entity(hm.root).despawn();
-            }
+    for (e, npc, an, tf, mut hm, spare) in &mut held {
+        let mods_changed =
+            npc.net_player.is_some_and(|p| crate::netplay::remote_wmods(p) != hm.wmods && hm.root != Entity::PLACEHOLDER);
+        // Switched weapons (SwitchToBestWeapon): put this model away (hidden, kept for switching back); the one
+        // for the new weapon comes next frame.
+        if npc.weapon.as_ref().map(|w| w.class.as_str()) != Some(hm.class.as_str()) || mods_changed {
             commands.entity(e).remove::<HeldModel>();
+            if hm.root == Entity::PLACEHOLDER {
+                continue;
+            }
+            if mods_changed {
+                commands.entity(hm.root).despawn();
+                continue;
+            }
+            if let Ok((_, mut vis)) = roots.get_mut(hm.root) {
+                vis.set_if_neq(Visibility::Hidden);
+            }
+            let kept = HeldModel {
+                root: hm.root,
+                flash: hm.flash,
+                parts: std::mem::take(&mut hm.parts),
+                handles: std::mem::take(&mut hm.handles),
+                scale: hm.scale,
+                relight: 0.0,
+                lit_at: None,
+                lit_sig: None,
+                class: std::mem::take(&mut hm.class),
+                wmods: hm.wmods,
+            };
+            match spare {
+                Some(mut sp) => {
+                    if sp.0.len() >= HELD_SPARES {
+                        let old = sp.0.remove(0);
+                        commands.entity(old.root).despawn();
+                    }
+                    sp.0.push(kept);
+                }
+                None => {
+                    commands.entity(e).insert(HeldSpare(vec![kept]));
+                }
+            }
             continue;
         }
         if npc.just_fired {
@@ -8810,6 +9268,17 @@ pub fn npc_weapon_models(
 
 #[derive(Component)]
 pub struct HeldRoot;
+
+/// Weapon models a pawn put away (SwitchToBestWeapon), kept hidden under the pawn: switching back shows the same
+/// model again instead of rebuilding its geometry and fitting its mods (a 5-7 ms main-thread hitch each time).
+#[derive(Component, Default)]
+pub struct HeldSpare(pub Vec<HeldModel>);
+
+/// New weapon models built a frame at most (see npc_weapon_models).
+const HELD_BUILDS_PER_FRAME: usize = 3;
+
+/// Models a pawn keeps put away at most (a gun, a fallback blade, a grenade).
+const HELD_SPARES: usize = 3;
 
 #[cfg(test)]
 mod player_health_tests {

@@ -15,6 +15,9 @@ use bevy::prelude::*;
 use std::sync::Mutex;
 use unreal_pkg::props::{find, Property, Value};
 
+pub(crate) mod tnm;
+pub use tnm::load_text as tnm_load_text;
+
 /// A pawn that exists (alive, maybe out of the world).
 #[derive(Debug, Clone)]
 pub struct PawnInfo {
@@ -26,6 +29,8 @@ pub struct PawnInfo {
     pub standing: bool,
     pub pos: DVec3,
     pub emp_hp: f32,
+    /// Hostile to the player (GetPawnAllianceType = ALLIANCE_Hostile).
+    pub hostile: bool,
 }
 
 /// A body on the floor (DeusExCarcass).
@@ -66,6 +71,61 @@ pub struct Ctx<'a> {
     pub now: f64,
     pub vars: &'a mut Vars,
     pub seed: &'a mut u64,
+    /// The player's credits (The Nameless Mod's scripts check them).
+    pub credits: i64,
+    /// The player carries a multitool.
+    pub has_multitool: bool,
+    /// Classes of everything the player carries.
+    pub inv_classes: Vec<String>,
+}
+
+/// Mission-script functions asked for by the map (The Nameless Mod's MSCallbackTrigger), run on the next tick.
+static GAME_EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The player took a pawn out: (class, tag, knocked out) - The Nameless Mod's PawnKilled.
+static KILLS: Mutex<Vec<(String, String, bool)>> = Mutex::new(Vec::new());
+
+pub fn tnm_kill(by_player: bool, class: &str, tag: &str, knocked_out: bool) {
+    crate::tnminvasion::note_kill(class, by_player);
+    if by_player && crate::tnmmode::active() {
+        if let Ok(mut q) = KILLS.lock() {
+            q.push((class.to_string(), tag.to_string(), knocked_out));
+        }
+    }
+}
+
+/// Pawns that just turned on the player (placed actor index): The Nameless Mod's PlayerDetected.
+pub(crate) static DETECTED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+pub fn player_detected(actor: usize) {
+    crate::tnmbonus::detected();
+    if crate::tnmmode::active() {
+        if let Ok(mut q) = DETECTED.lock() {
+            if q.len() < 64 {
+                q.push(actor);
+            }
+        }
+    }
+}
+
+/// TNMMissionScript.DisplayNews: whether a public terminal lists this bulletin (by its text name) now. Only The
+/// Nameless Mod's Mission 20 / 22 script filters; everything else shows everything.
+pub fn display_news(mission: u8, file: &str, fl: &imsim_core::flags::FlagBase) -> bool {
+    if unreal_pkg::tnm::active().is_none() || !(mission == 20 || mission == 22) {
+        return true;
+    }
+    tnm::display_news(file, fl)
+}
+
+pub fn game_event(f: &str) {
+    if crate::tnmbonus::game_event(f) {
+        return;
+    }
+    if !f.is_empty() {
+        if let Ok(mut q) = GAME_EVENTS.lock() {
+            q.push(f.to_string());
+        }
+    }
 }
 
 /// Things scripts do to the player and the screen.
@@ -84,6 +144,14 @@ pub enum PlayerReq {
     RemoveAll,
     /// Mission04: caught while dying - alive again (the lab's FirstFrame heals).
     Captured,
+    /// Each body part (head, torso, left leg, right leg, left arm, right arm) set to max(part x scale, floor).
+    Wounds([f32; 6], [f32; 6]),
+    /// Back from the dead (The Nameless Mod's capture: the player wakes in a cell).
+    Revive,
+    /// The player dies of this damage type (The Nameless Mod's KillTrestkon).
+    Kill(&'static str),
+    /// Player.SetLocation.
+    Teleport(DVec3),
     /// MissionEndgame: the quote, shown centred for `secs`.
     Quote(Vec<String>, f32),
     /// MissionEndgame.FinishCinematic: ShowCredits.
@@ -92,6 +160,12 @@ pub enum PlayerReq {
     SoundVolume(Option<f32>),
     /// The debug menu's DeusExPlayer cheats: AllHealth, AllEnergy, AllAmmo, AllWeapons, AllCredits, AllSkills.
     Cheat(&'static str),
+    /// DeusExPlayer.Give for each class (weapons with their rounds, ammo, pickups): The Nameless Mod's EquipMe.
+    Give(Vec<String>),
+    /// Skill CurrentLevel by skill class (EquipMe).
+    Skills(Vec<(String, u8)>),
+    /// DeusExPlayer.CatchFire (The Nameless Mod's ChemMan cheat).
+    CatchFire,
 }
 
 /// Every player weapon (DeusExPlayer.AllWeapons).
@@ -123,13 +197,29 @@ pub enum Fx {
     Sphere(DVec3, f32),
     /// Mission15 UC spawn flash: ExplosionLight, EllipseEffect, SphereEffect size 4 and four 1 s electricity arcs.
     SpawnFlash(DVec3),
+    /// A fragment of another class (Rockchip falling from a cave ceiling): DrawScale.
+    Debris(DVec3, &'static str, f32),
 }
 
 static FX: Mutex<Vec<Fx>> = Mutex::new(Vec::new());
 
+/// An effect from outside the mission scripts.
+pub fn fx(f: Fx) {
+    if let Ok(mut q) = FX.lock() {
+        q.push(f);
+    }
+}
+
 
 /// Rockets the helicopter fires (Mission06 FireMissilesAt): (from, direction, tracking target).
-static ROCKETS: Mutex<Vec<(DVec3, DVec3, Option<DVec3>)>> = Mutex::new(Vec::new());
+static ROCKETS: Mutex<Vec<(DVec3, DVec3, Option<DVec3>, &'static str)>> = Mutex::new(Vec::new());
+
+/// A projectile a mission script launches from `from` along `dir` (ownerless).
+pub(crate) fn launch(class: &'static str, from: DVec3, dir: DVec3) {
+    if let Ok(mut q) = ROCKETS.lock() {
+        q.push((from, dir, None, class));
+    }
+}
 
 /// Pawns a script spawns (Mission15 UC): (class, tag, where, yaw, orders tag).
 static SPAWNS: Mutex<Vec<(String, String, DVec3, i32, String)>> = Mutex::new(Vec::new());
@@ -139,6 +229,8 @@ static ZONE_AMBIENT: Mutex<Option<String>> = Mutex::new(None);
 
 /// A new map: drop what the old one's scripts queued.
 pub fn reset_level() {
+    tnm::m23::reset_level();
+    tnm::m24::reset_level();
     if let Ok(mut z) = ZONE_AMBIENT.lock() {
         *z = None;
     }
@@ -154,6 +246,21 @@ pub fn reset_level() {
         q.clear();
     }
     if let Ok(mut q) = SPAWNS.lock() {
+        q.clear();
+    }
+    if let Ok(mut q) = tnm::ITEMS.lock() {
+        q.clear();
+    }
+    if let Ok(mut q) = GAME_EVENTS.lock() {
+        q.clear();
+    }
+    if let Ok(mut q) = KILLS.lock() {
+        q.clear();
+    }
+    if let Ok(mut q) = DETECTED.lock() {
+        q.clear();
+    }
+    if let Ok(mut q) = tnm::PAWNS.lock() {
         q.clear();
     }
 }
@@ -376,6 +483,10 @@ impl Ctx<'_> {
 
 pub fn first_frame(c: &mut Ctx) {
     let map = c.map.clone();
+    if crate::tnmmode::active() {
+        tnm::first_frame(c);
+        return;
+    }
     match c.mission {
         2 => m02_first(c, &map),
         3 => m03_first(c, &map),
@@ -395,6 +506,16 @@ pub fn first_frame(c: &mut Ctx) {
 
 pub fn timer(c: &mut Ctx) {
     let map = c.map.clone();
+    if crate::tnmmode::active() {
+        for f in take(&GAME_EVENTS) {
+            tnm::game_event(c, &f);
+        }
+        for (class, tag, ko) in take(&KILLS) {
+            tnm::pawn_killed(c, &class, &tag, ko);
+        }
+        tnm::timer(c);
+        return;
+    }
     match c.mission {
         2 => m02_timer(c, &map),
         3 => m03_timer(c, &map),
@@ -422,8 +543,12 @@ pub fn set_current(mission: i32, map: &str) {
     }
 }
 
-pub fn pre_travel_current(fl: &mut FlagBase, lvl: &dx_level::Level) {
+pub fn pre_travel_current(fl: &mut FlagBase, lvl: &dx_level::Level, movers: &crate::movers::Movers, present: &dyn Fn(usize) -> bool) {
     let (m, map) = CURRENT.lock().map(|c| c.clone()).unwrap_or_default();
+    if crate::tnmmode::active() {
+        tnm::pre_travel(fl, m, &map, movers, lvl, present);
+        return;
+    }
     pre_travel(fl, m, &map);
     if m == 8 && map == "08_NYC_STREET" {
         // Mission08.PreTravel: make sure that damn helicopter is gone (kept gone if the player comes back).
@@ -1205,7 +1330,7 @@ fn fire_missiles_at(c: &mut Ctx, target: &str) {
         // (i * CollisionRadius * vect(0, 0.15, 0)) >> Rotation.
         let from = at + side * (i * r * 0.15);
         if let Ok(mut q) = ROCKETS.lock() {
-            q.push((from, fwd, tgt));
+            q.push((from, fwd, tgt, "RocketLAW"));
         }
         crate::sound::play("DeusExSounds.Weapons.RocketIgnite", from, 2.0, 2048.0, 1.0);
     }
@@ -1965,6 +2090,28 @@ pub fn mission_fx_system(
         match r {
             PlayerReq::Shake(t, roll, vert) => crate::shake::shake_view(t, roll, vert),
             PlayerReq::Push(v) => player.body.velocity += v,
+            PlayerReq::Wounds(scale, floor) => {
+                for (i, p) in ph.parts.iter_mut().enumerate() {
+                    *p = (*p * scale[i]).max(floor[i]);
+                }
+                ph.recompute();
+            }
+            PlayerReq::Kill(kind) => {
+                if !ph.dead {
+                    ph.damage(100_000.0, kind, DVec3::ZERO);
+                }
+            }
+            PlayerReq::Revive => {
+                ph.dead = false;
+                for p in ph.parts.iter_mut() {
+                    *p = p.max(1.0);
+                }
+                ph.recompute();
+            }
+            PlayerReq::Teleport(pos) => {
+                player.body.location = pos;
+                player.body.velocity = DVec3::ZERO;
+            }
             PlayerReq::HealMin(m) => {
                 for p in ph.parts.iter_mut() {
                     *p = p.max(m);
@@ -1978,6 +2125,8 @@ pub fn mission_fx_system(
                     if inv.0.items.is_empty() {
                         break;
                     }
+                    // TNMWeapon.lastBeltPos: where it sat on the belt, for when it's picked up again.
+                    let last_belt = inv.0.belt_pos(0);
                     let item = inv.0.remove(0);
                     let class = item.def.class.clone();
                     if weapons.held.as_ref().is_some_and(|h| h.stats.class == class) {
@@ -1994,13 +2143,16 @@ pub fn mission_fx_system(
                     for (k, a) in item.data.iter().enumerate() {
                         props.push(Property { name: "AddAugs".into(), index: k as u32, value: Value::Name(a.clone()) });
                     }
+                    if let (true, Some(b)) = (crate::tnmmode::active() && item.def.kind == imsim_core::inventory::ItemKind::Weapon, last_belt) {
+                        props.push(Property { name: "lastBeltPos".into(), index: 0, value: Value::Int(b as i32) });
+                    }
                     println!("MISSION inventory: {class} left at {at:.0}");
                     throws.0.push((class, at, DVec3::ZERO, None, props));
                 }
             }
             PlayerReq::RemoveAll => {
                 inv.0.items.clear();
-                inv.0.belt = [None; 10];
+                inv.0.belt = [None; 12];
                 inv.0.ammo.clear();
                 weapons.held = None;
                 weapons.pending = None;
@@ -2017,6 +2169,43 @@ pub fn mission_fx_system(
             PlayerReq::Quote(lines, secs) => crate::classic_hud::quote_text(&lines, secs),
             PlayerReq::Credits => crate::credits::show(),
             PlayerReq::SoundVolume(v) => crate::sound::set_instant_sound_volume(v),
+            PlayerReq::Give(list) => {
+                for class in list {
+                    let d = assets.classes.defaults(&class).to_vec();
+                    if d.is_empty() {
+                        continue;
+                    }
+                    if crate::classtree::is_a(&class, "Weapon") || unreal_pkg::props::find(&d, "AmmoName").is_some() {
+                        let _ = crate::pickups::give_weapon(&mut inv.0, &class, &d, 0, &mut assets);
+                    } else if crate::classtree::is_a(&class, "Ammo") || unreal_pkg::props::find(&d, "AmmoAmount").is_some() {
+                        let n = match unreal_pkg::props::find(&d, "AmmoAmount") {
+                            Some(Value::Int(n)) => (*n).max(1) as u32,
+                            _ => 1,
+                        };
+                        match inv.0.ammo.iter_mut().find(|x| x.0.eq_ignore_ascii_case(&class)) {
+                            Some(x) => x.1 += n,
+                            None => inv.0.ammo.push((class.clone(), n)),
+                        }
+                    } else {
+                        let _ = inv.0.pick_up(&crate::pickups::item_def(&class, &d), 1);
+                    }
+                }
+            }
+            PlayerReq::CatchFire => {
+                if ph.on_fire.is_none() {
+                    ph.on_fire = Some(0.0);
+                }
+            }
+            PlayerReq::Skills(list) => {
+                if let Some(a) = crate::abilities::lock().as_mut() {
+                    for (class, level) in list {
+                        let canon = crate::abilities::canon(&class);
+                        if let Some(sk) = a.skills.list.iter_mut().find(|s| s.def.class.eq_ignore_ascii_case(canon.as_ref()) || s.def.class.eq_ignore_ascii_case(&class)) {
+                            sk.level = (level as usize).min(3);
+                        }
+                    }
+                }
+            }
             PlayerReq::Cheat(c) => match c {
                 "AllHealth" => {
                     ph.heal(10000.0);
@@ -2070,9 +2259,9 @@ pub fn mission_fx_system(
     if let Some(snd) = ZONE_AMBIENT.lock().ok().and_then(|z| z.clone()) {
         crate::sound::hold(0x5A4F_4E45_0000, &snd, None, 1.0, 0.0, 1.0);
     }
-    for (from, dir, at) in take(&ROCKETS) {
+    for (from, dir, at, class) in take(&ROCKETS) {
         launches.0.push(crate::projectiles::Launch {
-            class: "RocketLAW".into(),
+            class: class.into(),
             pos: from,
             dir,
             from: None,
@@ -2083,8 +2272,7 @@ pub fn mission_fx_system(
             track: None,
             track_at: at,
             speed: None,
-            ownerless: true,
-        });
+            ownerless: true, legendary: 0 });
     }
     for f in take(&FX) {
         match f {
@@ -2102,6 +2290,9 @@ pub fn mission_fx_system(
                     skin,
                 });
             }
+            Fx::Debris(pos, class, scale) => {
+                crate::destruct::burst(crate::destruct::Burst { class: class.into(), pos, count: 1, spread: 256.0, scale, skin: None });
+            }
             Fx::Sphere(at, size) => {
                 crate::explosion::spawn_mesh_fx(&mut commands, &mut assets, &mut images, &mut meshes, &mut materials, "SphereEffect", at, [0, 0, 0], size);
                 crate::dynlight::explosion(at, 8.0, 16, 192);
@@ -2112,6 +2303,15 @@ pub fn mission_fx_system(
                 crate::explosion::spawn_mesh_fx(&mut commands, &mut assets, &mut images, &mut meshes, &mut materials, "SphereEffect", at, [0, 0, 0], 4.0);
             }
         }
+    }
+    // Items a script puts down (The Nameless Mod's SpawnItemAt, its keys).
+    for (class, pos, props) in take(&tnm::ITEMS) {
+        println!("MISSION item {class} at {pos:?}");
+        throws.0.push((class, pos, DVec3::ZERO, None, props));
+    }
+    for (class, pos, yaw, props) in take(&tnm::PAWNS) {
+        println!("MISSION pawn {class} at {pos:?}");
+        crate::spawn::pawn_with(&class, pos, yaw, props);
     }
     for (class, tag, pos, yaw, order) in take(&SPAWNS) {
         // Spawn + InitializePawn, SetOrders('Patrolling', orderTag), ChangeAlly('Player', -1, True),
@@ -2128,5 +2328,12 @@ pub fn mission_fx_system(
                 Property { name: "InitialAlliances".into(), index: 7, value: Value::Alliance("MJ12".into(), 0.0, true) },
             ],
         );
+    }
+}
+
+/// Spawn a pawn of this class (with property overrides) by the next mission frame (a TNM console's summons).
+pub fn queue_pawn(class: &str, at: bevy::math::DVec3, yaw: i32, props: Vec<unreal_pkg::props::Property>) {
+    if let Ok(mut q) = tnm::PAWNS.lock() {
+        q.push((class.to_string(), at, yaw, props));
     }
 }

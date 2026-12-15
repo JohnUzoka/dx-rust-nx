@@ -163,6 +163,14 @@ pub struct Bracket {
 /// Bracket corner length in pixels (AugmentationDisplayWindow.corner).
 const CORNER: f32 = 9.0;
 
+/// Standing time shots took back (ms), applied by aim_system.
+static BLOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The Nameless Mod: a shot takes `secs` off the standing timer.
+pub fn shot_bloom(secs: f32) {
+    BLOOM.fetch_add((secs * 1000.0) as u32, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Update the standing timer and accuracy every frame, like DeusExWeapon.Tick.
 pub fn aim_system(
     time: Res<Time>,
@@ -195,14 +203,29 @@ pub fn aim_system(
             Some(v) if skill_of("SkillWeaponRifle") => 1.0 + v,
             _ => 1.0,
         };
-        aim.standing += dt * mult;
+        if crate::tnmmode::active() {
+            // TNMWeapon.Tick: 1.2 x real time up to 8 s, and not while reloading.
+            if aim.standing < crate::tnmweapon::STAND_CAP && h.state != WState::Reloading {
+                aim.standing += crate::tnmweapon::STAND_GROW * dt;
+            }
+        } else {
+            aim.standing += dt * mult;
+        }
+    } else if crate::tnmmode::active() {
+        aim.standing = (aim.standing - crate::tnmweapon::STAND_MOVE * dt * speed).max(0.0);
     } else {
         aim.standing = (aim.standing - 0.03 * dt * speed).max(0.0);
+    }
+    // TNMWeapon.Fire: shots since last frame took standing time back.
+    let bloom = BLOOM.swap(0, std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0;
+    if bloom > 0.0 {
+        aim.standing = (aim.standing - bloom).max(0.0);
     }
     let skill = h.stats.skill;
     // Wounded arms and head make aiming worse.
     let ambidextrous = skill_of("SkillWeaponPistol") && crate::perks::has("PerkAmbidextrous");
     let mut acc = h.stats.base_accuracy + skill + ph.accuracy_penalty_with(ambidextrous);
+    acc += crate::tnmweapon::accuracy_add(&h.stats.class, zoom.0.is_some() || h.lasing);
     let before = acc;
     if aim.standing > 0.0 {
         let div = (15.0 + 29.0 * skill).max(0.0);
@@ -222,8 +245,11 @@ pub fn aim_system(
         return;
     }
     // TraceFire: an unused scope costs 0.2.
+    // (The Nameless Mod's TraceFire has no such cost.)
     if h.stats.has_scope && zoom.0.is_none() {
-        acc += 0.2;
+        if !crate::tnmmode::active() {
+            acc += 0.2;
+        }
     } else if h.stats.has_scope {
         // Zoomed in: the shot goes where the (swaying) scope points.
         acc = 0.0;
@@ -340,6 +366,7 @@ pub fn crosshair_system(
     let mut color = Color::WHITE;
     let mut target_dist = None;
     ON_ENEMY.store(false, std::sync::atomic::Ordering::Relaxed);
+    AIMED.store(0, std::sync::atomic::Ordering::Relaxed);
     // TraceLOS also takes breakable DeusExMovers (the training range's glass targets): the nearest such mover
     // in front of whatever else the line hits.
     let mover_target = crate::movers::mover_on_line(&level.0, &mv.rt, eye, eye + dir * 8000.0).filter(|&(i, f)| {
@@ -364,13 +391,16 @@ pub fn crosshair_system(
     } else if let Some(b) = hit.actor {
         target_dist = Some(8000.0 * hit.fraction);
         let a = &level.0.actors[blockers.list[b].actor];
-        if find(&a.props, "GroundSpeed").is_some() {
+        // Light and sound as cover: a rival player in the dark doesn't turn the crosshair.
+        let unseen = npcs.iter().find(|n| n.blocker == b).and_then(|n| n.net_player).is_some_and(crate::cover::hidden);
+        if find(&a.props, "GroundSpeed").is_some() && !unseen {
             let hostile = npcs
                 .iter()
                 .find(|n| n.blocker == b)
                 .map(|n| n.hates("Player"))
                 .unwrap_or(false);
             ON_ENEMY.store(hostile, std::sync::atomic::Ordering::Relaxed);
+            AIMED.store(b + 1, std::sync::atomic::Ordering::Relaxed);
             color = if hostile {
                 Color::srgb(1.0, 0.0, 0.0)
             } else {
@@ -383,7 +413,7 @@ pub fn crosshair_system(
     let menu = crate::inventory_screen::screen_open() || crate::consys::third_person() || crate::cinematic::active();
     for (mut img, mut node, size, mut vis) in &mut cross {
         // (Reading a datacube hides the crosshair: InformationDevices.Frob, SetCrosshair(False).)
-        let reading = crate::info::reading();
+        let reading = crate::info::reading() || crate::radish::active();
         vis.set_if_neq(if zoomed || menu || reading || !crate::settings::crosshairs() { Visibility::Hidden } else { Visibility::Inherited });
         let col = color.with_alpha(color.alpha() * crate::hudfade::alpha());
         if img.color != col {
@@ -433,23 +463,20 @@ pub fn crosshair_system(
         (x - mult, y - half, 1.0, c),
         (x + mult, y - half, 1.0, c),
     ];
+    // (Written only when they differ: a changed Node runs Bevy's UI layout again.)
     for (br, mut node, mut bg, mut vis) in &mut brackets {
-        *vis = if show {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
+        vis.set_if_neq(if show { Visibility::Inherited } else { Visibility::Hidden });
         if !show {
             continue;
         }
         let (l, t, bw, bh) = boxes[br.index];
         let o = if br.shadow { 1.0 } else { 0.0 };
-        node.left = Val::Px((l + o) * px);
-        node.top = Val::Px((t + o) * px);
-        node.width = Val::Px(bw * px);
-        node.height = Val::Px(bh * px);
+        crate::uinode::set_rect(&mut node, (l + o) * px, (t + o) * px, bw * px, bh * px);
         let fade = crate::hudfade::alpha();
-        bg.0 = if br.shadow { Color::BLACK.with_alpha(fade) } else { color.with_alpha(color.alpha() * fade) };
+        let want = if br.shadow { Color::BLACK.with_alpha(fade) } else { color.with_alpha(color.alpha() * fade) };
+        if bg.0 != want {
+            bg.0 = want;
+        }
     }
 }
 
@@ -627,6 +654,13 @@ pub fn scope_overlay_system(
 
 /// The crosshair is on a hostile pawn (the red accuracy brackets): gamepad aim slowdown reads it.
 static ON_ENEMY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The pawn under the crosshair (its blocker + 1; 0 = none).
+static AIMED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The pawn (blocker) under the crosshair, if any.
+pub fn aimed_pawn() -> Option<usize> {
+    AIMED.load(std::sync::atomic::Ordering::Relaxed).checked_sub(1)
+}
 
 pub fn on_enemy() -> bool {
     ON_ENEMY.load(std::sync::atomic::Ordering::Relaxed)

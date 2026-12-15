@@ -42,6 +42,15 @@ pub fn persona_open() -> bool {
     SCREEN_OPEN.load(Ordering::Relaxed)
 }
 
+/// A screen asked to open from elsewhere (the light notes screen over a terminal).
+static OPEN_REQ: std::sync::Mutex<Option<usize>> = std::sync::Mutex::new(None);
+
+pub fn request_open(screen: usize) {
+    if let Ok(mut g) = OPEN_REQ.lock() {
+        *g = Some(screen);
+    }
+}
+
 pub fn screen_open() -> bool {
     SCREEN_OPEN.load(Ordering::Relaxed) || crate::computers::open() || crate::menus::open() || crate::menus::intro_map() || crate::credits::open()
 }
@@ -84,8 +93,21 @@ const INFO: (i32, i32, i32, i32) = (CX + 337, CY + 17, 238, 218);
 const INFO_TEXT_Y: i32 = 20;
 const BUTTONS: (i32, i32, i32) = (CX + 9, CY + 339, 267);
 const STATUS: (i32, i32, i32) = (CX + 337, CY + 243, 238);
-const KEYRING: (i32, i32, i32) = (CX + 335, CY + 285, 121);
-const AMMO: (i32, i32, i32) = (CX + 456, CY + 285, 120);
+const KEYRING_DX: (i32, i32, i32) = (CX + 335, CY + 285, 121);
+const AMMO_DX: (i32, i32, i32) = (CX + 456, CY + 285, 120);
+// uc: tnmPersonaScreenInventory.CreateNanoKeyRingWindow, CreateAmmoWindow, CreateFistWindow, CreateAccessoryWindow
+/// The Nameless Mod's row of four icon-only detail windows: key ring, fists, ammo, accessories.
+const KEYRING_TNM: (i32, i32, i32) = (CX + 335, CY + 285, 68);
+const FISTS_TNM: (i32, i32, i32) = (CX + 402, CY + 285, 55);
+const AMMO_TNM: (i32, i32, i32) = (CX + 456, CY + 285, 55);
+const ACCESSORIES_TNM: (i32, i32, i32) = (CX + 511, CY + 285, 66);
+
+fn keyring_r() -> (i32, i32, i32) {
+    if crate::tnmmode::active() { KEYRING_TNM } else { KEYRING_DX }
+}
+fn ammo_r() -> (i32, i32, i32) {
+    if crate::tnmmode::active() { AMMO_TNM } else { AMMO_DX }
+}
 const DETAIL_H: i32 = 55;
 /// The object belt copy (PersonaInventoryObjectBelt 631 x 69 at the bottom right, its belt at +90).
 const BELT: (i32, i32) = (SCREEN_W - 631 + 90, SCREEN_H - 69);
@@ -161,6 +183,9 @@ enum Sel {
     Item(String),
     KeyRing,
     Ammo,
+    /// The Nameless Mod: Trestkon's gloves, and the things he carries that aren't items.
+    Fists,
+    Accessories,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -244,6 +269,9 @@ enum Row {
     Checkbox(String, bool),
     /// Augmentique: "Current Skin: X" with Prev / Next (PersonaInfoWindow.AddSkinsButtons, GMDX).
     Skin(String),
+    /// The Nameless Mod's icon rows (tnmPersonaInventoryInfoWindow.AddNormalFist / AddAccessory): picture, text,
+    /// the glove kind it picks (fists only), and whether it's the one worn.
+    Icon(String, String, Option<u8>, bool),
 }
 
 #[derive(Resource)]
@@ -461,7 +489,7 @@ fn item_info(key: &str, view: &View, assets: &mut RuntimeAssets) -> (String, Vec
             let mut rows = Vec::new();
             let count_label = str_p(&d, "CountLabel");
             let copies = int_p(&d, "maxCopies", 1) > 1 || bool_p(&d, "bCanHaveMultipleCopies");
-            if class == "MedKit" {
+            if crate::tnmitems::is_medkit(class) {
                 rows.push(Row::Text(format!(
                     "{desc}\n\n\n{}\n\n{count_label} {count}",
                     str_p(&d, "MustBeUsedOn")
@@ -560,8 +588,26 @@ fn weapon_info(
     let base = weapon_stats(class, d);
     let modst = view.weapons.mods.get(class).cloned().unwrap_or_default();
     let mut w = base.clone();
+    // The Nameless Mod's Legendary mode: the weapon's title and what its attributes do.
+    let leg = crate::legendary::mask_of(class);
+    if leg != 0 {
+        let base_name = match unreal_pkg::props::find(d, "ItemName") {
+            Some(unreal_pkg::props::Value::Str(s)) => s.clone(),
+            _ => class.to_string(),
+        };
+        rows.push(Row::Text(crate::legendary::item_name(&mut assets.classes, leg, &base_name)));
+        for t in crate::legendary::descriptions(&mut assets.classes, leg, class) {
+            rows.push(Row::Text(t));
+        }
+        rows.push(Row::Line);
+    }
     if let Some(w) = w.as_mut() {
         apply_mods(w, &modst);
+        crate::legendary::apply_stats(w, leg, false);
+        // WeaponLaser.UpdateInfo (The Nameless Mod): a scope on it earns achEMP.
+        if w.has_scope && crate::tnmmode::active() && crate::classtree::is_a(class, "WeaponLaser") {
+            crate::tnmach::unlock("achEMP");
+        }
     }
     let hit = int_p(d, "HitDamage", 0);
     let aoe = int_p(d, "AreaOfEffect", 0);
@@ -761,6 +807,139 @@ fn ammo_list(view: &View, show_desc: bool, assets: &mut RuntimeAssets) -> (Strin
     ("Ammunition".into(), rows)
 }
 
+/// The Nameless Mod's string arrays (strFistName[i]...).
+fn str_at(p: &[Property], n: &str, i: u32) -> String {
+    p.iter()
+        .find(|x| x.name.eq_ignore_ascii_case(n) && x.index == i)
+        .and_then(|x| match &x.value {
+            Value::Str(s) => Some(s.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// A picture a mod's window script names in one of its functions (`SetBackground(texture'Name')`), skipping the
+/// frame textures: its full path, resolved through that class's package.
+fn script_icon(assets: &mut RuntimeAssets, class: &str, func: &str, skip: &str) -> Option<String> {
+    let src = assets.classes.script_text(class)?;
+    let lo = src.to_ascii_lowercase();
+    let at = lo.find(&format!("function {}", func.to_ascii_lowercase()))?;
+    let body = &src[at..];
+    let end = body[1..].find("\nfunction ").map(|e| e + 1).unwrap_or(body.len());
+    for piece in body[..end].split("SetBackground(texture'").skip(1) {
+        let name = piece.split('\'').next().unwrap_or("");
+        if name.is_empty() || name.to_ascii_lowercase().starts_with(&skip.to_ascii_lowercase()) {
+            continue;
+        }
+        return Some(assets.classes.resolve_ref(class, name, "Texture").unwrap_or_else(|| name.to_string()));
+    }
+    None
+}
+
+// uc: tnmPersonaScreenInventory.UpdatefistDisplay, tnmPersonaInventoryInfoWindow.AddFistInfoWindows
+/// The gloves: bare hands always, then each kind he has, each its name and description; the one worn marked.
+fn fists_info(assets: &mut RuntimeAssets) -> (String, Vec<Row>) {
+    let cls = "tnmPersonaInventoryInfoWindow";
+    let d = assets.classes.defaults(cls);
+    let title = str_p(&assets.classes.defaults("tnmPersonaScreenInventory"), "fiststitle");
+    let mut rows = vec![Row::Line];
+    let worn = crate::trestkon::fist_type();
+    for (ft, func) in [(0u8, "AddNormalFist"), (1, "AddSpikeFist"), (2, "AddShockFist"), (3, "AddStunFist"), (4, "AddBanFist")] {
+        if ft > 0 && !crate::trestkon::has_fist(ft) {
+            continue;
+        }
+        let icon = script_icon(assets, cls, func, "FistIconBackground").unwrap_or_default();
+        let text = str_at(&d, "strFistName", ft as u32) + &str_at(&d, "strFistDescription", ft as u32);
+        rows.push(Row::Icon(icon, text, Some(ft), worn == ft));
+        rows.push(Row::Line);
+    }
+    (title, rows)
+}
+
+// uc: tnmPersonaScreenInventory.UpdateAccessoryDisplay, tnmPersonaInventoryInfoWindow.AddAccessoryInfoWindows
+/// What he carries that isn't an item: the subway pass, the program disk, the ID card, the USB stick, the ABI
+/// vouchers (with how many are left), and the binoculars and poster tube when he has them.
+/// The accessory row that is the Jukebox's button (a fist row's number otherwise).
+const JUKEBOX_BUTTON: u8 = 255;
+
+fn accessories_info(view: &View, flags: &imsim_core::flags::FlagBase, assets: &mut RuntimeAssets) -> (String, Vec<Row>) {
+    let cls = "tnmPersonaInventoryInfoWindow";
+    let d = assets.classes.defaults(cls);
+    let title = str_p(&assets.classes.defaults("tnmPersonaScreenInventory"), "accessoriesTitle");
+    let src = assets.classes.script_text(cls).unwrap_or_default();
+    // Each AddAccessory(Texture'Pkg.Group.Name', strXTitle, strXDescription) of the function, in order, with the
+    // flag that guards it.
+    let mut rows = vec![Row::Line];
+    let mut found = false;
+    let vouchers = match flags.get("ABI_VoucherUses") {
+        Some(imsim_core::flags::FlagValue::Int(n)) => *n,
+        _ => 0,
+    };
+    let lo = src.to_ascii_lowercase();
+    if let Some(at) = lo.find("function addaccessoryinfowindows") {
+        let body = &src[at..];
+        let end = body[1..].find("\nfunction ").map(|e| e + 1).unwrap_or(body.len());
+        let mut guard: Option<(String, bool)> = None;
+        for line in body[..end].lines() {
+            let l = line.trim();
+            let ll = l.to_ascii_lowercase();
+            if ll.starts_with("if") {
+                guard = None;
+                if let Some(q) = l.find("GetBool('") {
+                    let f = l[q + 9..].split('\'').next().unwrap_or("").to_string();
+                    guard = Some((f, true));
+                } else if let Some(q) = l.find("GetInt('") {
+                    let f = l[q + 8..].split('\'').next().unwrap_or("").to_string();
+                    guard = Some((f, false));
+                }
+                continue;
+            }
+            let Some(q) = l.find("AddAccessory(Texture'") else { continue };
+            let Some((g, is_bool)) = guard.take() else { continue };
+            let on = if is_bool {
+                flags.get_bool(&g)
+            } else {
+                matches!(flags.get(&g), Some(imsim_core::flags::FlagValue::Int(n)) if *n > 0)
+            };
+            if !on {
+                continue;
+            }
+            let rest = &l[q + 21..];
+            let tex = rest.split('\'').next().unwrap_or("").to_string();
+            let args: Vec<&str> = rest.split(',').skip(1).map(|a| a.trim().trim_end_matches(')').trim_end_matches(';').trim()).collect();
+            let (t, de) = (args.first().copied().unwrap_or(""), args.get(1).copied().unwrap_or(""));
+            let mut text = str_p(&d, t) + &str_p(&d, de);
+            if !is_bool {
+                text += &format!(" {vouchers}");
+            }
+            rows.push(Row::Icon(tex, text, None, false));
+            rows.push(Row::Line);
+            found = true;
+        }
+    }
+    for class in ["TNMBinoculars", "PosterTube"] {
+        if view.inv.items.iter().any(|i| crate::classtree::is_a(&i.def.class, class)) {
+            let cd = assets.classes.defaults(class);
+            let icon = class_p_full(&cd, if class == "PosterTube" { "Icon" } else { "largeIcon" }).unwrap_or_default();
+            rows.push(Row::Icon(icon, format!("{}\n{}", str_p(&cd, "ItemName"), str_p(&cd, "Description")), None, false));
+            rows.push(Row::Line);
+            found = true;
+        }
+    }
+    // The music player, once the sword is unlocked (a game won): a button that opens the Jukebox.
+    // uc: tnmPersonaInventoryInfoWindow.AddAccessoryInfoWindows, tnmPersonaInventoryInfoWindow.AddAccessory
+    if crate::tnminvasion::unlocked() {
+        let text = str_p(&d, "strMusicPlayerTitle") + &str_p(&d, "strMusicPlayerDescription");
+        rows.push(Row::Icon("TNMGUI.UI.IconMusicPlayer".into(), text, Some(JUKEBOX_BUTTON), false));
+        rows.push(Row::Line);
+        found = true;
+    }
+    if !found {
+        return (str_p(&d, "strAccessories"), vec![Row::Text(str_p(&d, "strNoAccessories"))]);
+    }
+    (title, rows)
+}
+
 /// NanoKeyRing.UpdateInfo: "Nano Keys Available:", a line, each key's description (newest first: GiveKey adds
 /// to the front of KeyList), a line and the ring's Description; "No Nano Keys Available!" when it's empty.
 fn keyring_info(assets: &mut RuntimeAssets) -> (String, Vec<Row>) {
@@ -800,10 +979,19 @@ pub(crate) fn inside(p: (i32, i32), r: (i32, i32, i32, i32)) -> bool {
     p.0 >= r.0 && p.1 >= r.1 && p.0 < r.0 + r.2 && p.1 < r.1 + r.3
 }
 
-/// Belt slot rectangles (HUDObjectBelt: 1..9 then 0).
+/// How many belt slots: 12 with The Nameless Mod's Enlarged Belt (tnmPersonaInventoryObjectBelt), else 10.
+fn belt_n() -> usize {
+    if crate::tnmmode::option("bEnlargedBelt") {
+        12
+    } else {
+        10
+    }
+}
+
+/// Belt slot rectangles (HUDObjectBelt: 1..9 (..11) then 0).
 fn belt_slot_rect(slot: usize) -> (i32, i32, i32, i32) {
     let (x, w) = if slot == 0 {
-        (10 + 9 * 51, 44)
+        (10 + (belt_n() as i32 - 1) * 51, 44)
     } else {
         (10 + (slot as i32 - 1) * 51, 51)
     };
@@ -846,6 +1034,10 @@ enum Hit {
     Button(Btn),
     KeyRing,
     Ammo,
+    Fists,
+    Accessories,
+    /// A glove kind in the fists list.
+    Fist(u8),
     AmmoButton(String),
     SkinPrev,
     SkinNext,
@@ -973,9 +1165,14 @@ fn snap_rects(view: &View, lay: &Layout) -> Vec<(i32, i32, i32, i32)> {
     v.push((lay.exit.0, 8, lay.exit.1, 16));
     v.extend(lay.actions.iter().map(|(_, x, w)| (*x, BUTTONS.1, *w, 16)));
     v.extend(view.inv.items.iter().filter_map(item_rect));
-    v.extend((0..10).map(belt_slot_rect));
-    v.push((KEYRING.0, KEYRING.1, 55, 55));
-    v.push((AMMO.0, AMMO.1, 55, 55));
+    v.extend((0..belt_n()).map(belt_slot_rect));
+    let (k, a) = (keyring_r(), ammo_r());
+    v.push((k.0, k.1, 55, 55));
+    v.push((a.0, a.1, 55, 55));
+    if crate::tnmmode::active() {
+        v.push((FISTS_TNM.0, FISTS_TNM.1, FISTS_TNM.2, 55));
+        v.push((ACCESSORIES_TNM.0, ACCESSORIES_TNM.1, ACCESSORIES_TNM.2, 55));
+    }
     v
 }
 
@@ -1024,16 +1221,25 @@ fn hit_test(
     ) {
         return Hit::Grid((p.0 - ITEMS.0) / INV_BUTTON, (p.1 - ITEMS.1) / INV_BUTTON);
     }
-    for slot in 0..10 {
+    for slot in 0..belt_n() {
         if inside(p, belt_slot_rect(slot)) {
             return Hit::Belt(slot);
         }
     }
-    if inside(p, (KEYRING.0, KEYRING.1, 55, 55)) {
+    let (k, a) = (keyring_r(), ammo_r());
+    if inside(p, (k.0, k.1, if crate::tnmmode::active() { k.2 } else { 55 }, 55)) {
         return Hit::KeyRing;
     }
-    if inside(p, (AMMO.0, AMMO.1, 55, 55)) {
+    if inside(p, (a.0, a.1, 55, 55)) {
         return Hit::Ammo;
+    }
+    if crate::tnmmode::active() {
+        if inside(p, (FISTS_TNM.0, FISTS_TNM.1, FISTS_TNM.2, 55)) {
+            return Hit::Fists;
+        }
+        if inside(p, (ACCESSORIES_TNM.0, ACCESSORIES_TNM.1, ACCESSORIES_TNM.2, 55)) {
+            return Hit::Accessories;
+        }
     }
     if inside(
         p,
@@ -1054,6 +1260,11 @@ fn hit_test(
                     }
                 }
                 Row::Checkbox(..) => return Hit::Checkbox,
+                Row::Icon(_, _, Some(ft), _) => {
+                    if inside(p, (INFO.0 + 4, y, 41, 41)) {
+                        return Hit::Fist(*ft);
+                    }
+                }
                 Row::Skin(_) => {
                     let right = INFO.0 + info_w() - 6;
                     if inside(p, (right - 84, y, 40, 16)) {
@@ -1096,6 +1307,7 @@ fn layout_rows(rows: &[Row], f: &Fonts) -> Vec<(i32, i32, Row)> {
             }
             Row::Checkbox(..) => 14,
             Row::Skin(_) => 18,
+            Row::Icon(_, t, ..) => (wrap(&f.small, t, width - 54).len() as i32 * f.small.height).max(50),
         };
         out.push((y, h, r.clone()));
         y += h;
@@ -1125,6 +1337,7 @@ struct InvCx<'a> {
     drops: Mut<'a, crate::destruct::ItemThrows>,
     msg: Mut<'a, crate::movers::HudMessage>,
     ph: Mut<'a, crate::ai::PlayerHealth>,
+    flags: &'a imsim_core::flags::FlagBase,
 }
 
 /// This frame's placement of the 640 x 480 screen, the mouse on it, fonts, layout and the two canvas nodes.
@@ -1183,12 +1396,13 @@ pub fn inventory_screen_system(
         ResMut<Clips>,
         Res<crate::charged::ActiveCharged>,
     ),
-    (player, cam, mut drops, mut msg, mut ph): (
+    (player, cam, mut drops, mut msg, mut ph, game_flags): (
         Res<Player>,
         Single<&Transform, With<FlyCam>>,
         ResMut<crate::destruct::ItemThrows>,
         ResMut<crate::movers::HudMessage>,
         ResMut<crate::ai::PlayerHealth>,
+        Res<crate::ai::GameFlags>,
     ),
     mut nodes: Query<(&mut Node, &mut Visibility, &MaterialNode<HudLayer>)>,
     mut npcs: Query<&mut crate::ai::Npc>,
@@ -1215,11 +1429,16 @@ pub fn inventory_screen_system(
         drops: drops.reborrow(),
         msg: msg.reborrow(),
         ph: ph.reborrow(),
+        flags: &game_flags.0,
     };
     let cx = &mut cx;
     let rot = rotate_on();
     if cx.inv.0.allow_rotate != rot {
         cx.inv.0.allow_rotate = rot;
+    }
+    let big = belt_n() > 10;
+    if cx.inv.0.big_belt != big {
+        cx.inv.0.big_belt = big;
     }
     if !cx.st.built {
         build_nodes(cx, &mut commands);
@@ -1230,7 +1449,7 @@ pub fn inventory_screen_system(
         return;
     }
     let st = &mut *cx.st;
-    cx.binds.capture = st.open || crate::computers::open() || crate::menus::open() || crate::credits::open();
+    cx.binds.capture = st.open || crate::computers::open() || crate::menus::open() || crate::credits::open() || crate::overwatch::open();
     SCREEN_OPEN.store(st.open, Ordering::Relaxed);
     let (canvas_img, canvas_e, _) = st.canvas.clone().unwrap();
     let (cursor_img, cursor_e, _) = st.cursor.clone().unwrap();
@@ -1391,12 +1610,21 @@ fn toggle_screen(cx: &mut InvCx, npcs: &mut Query<&mut crate::ai::Npc>) -> bool 
         Some(crate::persona::SCREEN_GOALS)
     } else {
         // Touch: the health figure, compass or log tapped (touch.rs).
-        crate::touch::take_open_screen().filter(|_| st.bot.is_none() && !editing)
+        crate::touch::take_open_screen()
+            .or_else(|| OPEN_REQ.lock().ok().and_then(|mut g| g.take()))
+            .filter(|_| st.bot.is_none() && !editing)
     };
     // Optional Fixes: a bot's screen closes when the bot dies or is disabled (HUDMedBot*Screen.Tick PopWindow).
-    let bot_gone = crate::optfixes::fixes()
-        && st.open
-        && st.bot.is_some_and(|(e, _)| npcs.get(e).map_or(true, |n| n.state == crate::ai::NpcState::Dead || (n.hp_body.robot && n.emp_hp <= 0.0)));
+    // The Nameless Mod always closes them when the bot is dead (TNMHUDMedBotHealthScreen / AddAugsScreen /
+    // TNMHUDRechargeWindow.Tick).
+    // uc: TNMHUDMedBotHealthScreen.Tick, TNMHUDMedBotAddAugsScreen.Tick, TNMHUDRechargeWindow.Tick
+    let bot_gone = st.open
+        && st.bot.is_some_and(|(e, _)| {
+            npcs.get(e).map_or(true, |n| {
+                let dead = n.state == crate::ai::NpcState::Dead;
+                (crate::optfixes::fixes() && (dead || (n.hp_body.robot && n.emp_hp <= 0.0))) || (crate::tnmmode::active() && dead)
+            })
+        });
     let mut toggle = (st.open && binds.keys.just_pressed(KeyCode::Escape) && !st.persona.modal())
         || bot_gone
         || want.is_some_and(|w| !st.open || w == st.screen);
@@ -1409,10 +1637,15 @@ fn toggle_screen(cx: &mut InvCx, npcs: &mut Query<&mut crate::ai::Npc>) -> bool 
         st.screen = w;
     }
     if toggle && !binds.open {
-        if !st.open && (ph.dead || crate::computers::open()) {
+        // (The light notes screen opens over a terminal.)
+        if !st.open && (ph.dead || (crate::computers::open() && !crate::persona::notes_light())) {
             return false;
         }
         st.open = !st.open;
+        if !st.open {
+            // The light notes screen is gone: the terminal has the keys again.
+            crate::persona::set_notes_light(false);
+        }
         crate::sound::play_player(
             if st.open {
                 "DeusExSounds.UserInterface.Menu_Activate"
@@ -1724,24 +1957,17 @@ fn show_cursor(
         }
     }
     if let Ok((mut n, mut v, _)) = nodes.get_mut(cursor_e) {
-        *v = if window.cursor_position().is_some() {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
+        v.set_if_neq(if window.cursor_position().is_some() { Visibility::Inherited } else { Visibility::Hidden });
         let mx = ox as f32 + (mouse.0 - hot.0) as f32 * d;
         let my = oy as f32 + (mouse.1 - hot.1) as f32 * d;
-        n.left = Val::Px(mx / sf);
-        n.top = Val::Px(my / sf);
-        n.width = Val::Px(cc.w as f32 * d / sf);
-        n.height = Val::Px(cc.h as f32 * d / sf);
+        crate::uinode::set_rect(&mut n, mx / sf, my / sf, cc.w as f32 * d / sf, cc.h as f32 * d / sf);
     }
 }
 
 /// The info pane for the selection (item info / ammo list / key ring), laid out (narrowed when its scroll bar is
 /// up), and the wheel scrolling it.
 fn info_pane(cx: &mut InvCx, fr: &InvFrame, wheel: &mut MessageReader<MouseWheel>) -> InfoPane {
-    let InvCx { st, inv, weapons, clips, charged, assets, .. } = cx;
+    let InvCx { st, inv, weapons, clips, charged, assets, flags, .. } = cx;
     let fonts = &fr.fonts;
     let (info_title, info_rows) = {
         let view = View {
@@ -1754,6 +1980,8 @@ fn info_pane(cx: &mut InvCx, fr: &InvFrame, wheel: &mut MessageReader<MouseWheel
             Some(Sel::Item(c)) => item_info(c, &view, assets),
             Some(Sel::Ammo) => ammo_list(&view, st.show_ammo_desc, assets),
             Some(Sel::KeyRing) => keyring_info(assets),
+            Some(Sel::Fists) => fists_info(assets),
+            Some(Sel::Accessories) => accessories_info(&view, flags, assets),
             None => (String::new(), Vec::new()),
         }
     };
@@ -1942,7 +2170,7 @@ fn release_input(cx: &mut InvCx, fr: &InvFrame, hit: &Hit, action: &mut Option<B
                         if let Some(b) = inv.0.belt_pos(idx).filter(|b| *b != 0) {
                             inv.0.belt[b] = None;
                             st.set_status("Taken off the belt".into());
-                        } else if let Some(slot) = (1..10).find(|&s| inv.0.belt[s].is_none()) {
+                        } else if let Some(slot) = (1..belt_n()).find(|&s| inv.0.belt[s].is_none()) {
                             inv.0.belt_assign(idx, slot);
                             st.belt_sel = Some(slot);
                             crate::sound::play_player("DeusExSounds.UserInterface.Menu_Press", 0.25, 0.0);
@@ -1965,6 +2193,22 @@ fn release_input(cx: &mut InvCx, fr: &InvFrame, hit: &Hit, action: &mut Option<B
             None => match hit {
                 Hit::KeyRing => select(st, Sel::KeyRing, inv),
                 Hit::Ammo => select(st, Sel::Ammo, inv),
+                Hit::Fists => select(st, Sel::Fists, inv),
+                Hit::Accessories => select(st, Sel::Accessories, inv),
+                // uc: tnmPersonaInventoryInfoWindow.SelectFistType, DisplayFistSelectionMessage
+                // btnJukebox: the screen closes and the Jukebox opens (Trestkon.Jukebox).
+                Hit::Fist(ft) if *ft == JUKEBOX_BUTTON => {
+                    st.open = false;
+                    crate::jukebox::open(true);
+                }
+                Hit::Fist(ft) => {
+                    let d = assets.classes.defaults("tnmPersonaInventoryInfoWindow");
+                    if crate::trestkon::set_fist(*ft) {
+                        crate::classic_hud::client_message(&str_at(&d, "strFistEquipped", *ft as u32));
+                    } else {
+                        crate::classic_hud::client_message(&str_p(&d, "strNoSkill"));
+                    }
+                }
                 Hit::Checkbox => st.show_ammo_desc = !st.show_ammo_desc,
                 Hit::SkinPrev | Hit::SkinNext => {
                     if let Some(Sel::Item(c)) = st.sel.clone() {
@@ -2538,6 +2782,17 @@ fn finish_drag(
                         // A drawn weapon picks up its new stats next time it's raised.
                     }
                 }
+                // The Nameless Mod: chemicals dropped on a wine bottle (or the bottle on the chemicals) make a Molotov
+                // (tnmPersonaScreenInventory's drag craft).
+                Hit::Item(t) if t != c && crate::trestkon::molotov_pair(&inv.0, class_of(c), class_of(t)).is_some() => {
+                    let chem = crate::trestkon::molotov_pair(&inv.0, class_of(c), class_of(t)).unwrap_or_default();
+                    let msg = crate::trestkon::craft_molotov(&mut inv.0, &mut assets.classes, &chem);
+                    if !msg.is_empty() {
+                        st.set_status(msg);
+                    }
+                    st.sel = None;
+                    return;
+                }
                 Hit::Item(_) | Hit::Grid(..) => {
                     let view = View {
                         inv: &inv.0,
@@ -2660,6 +2915,8 @@ fn drop_item(
     );
     let mut pickup_ammo = Some(0);
     if inv.0.items[idx].def.kind == ItemKind::Weapon {
+        // Framing (framing.rs): the weapon stays registered to whoever it belongs to.
+        extra.extend(crate::framing::drop_props(class));
         if grenade {
             // Grenades take all their ammo with them (the TestBox hack in Weapon.DropFrom).
             if let Some(a) = class_p(&d, "AmmoName") {
@@ -3102,7 +3359,8 @@ fn draw_items(
         }
         if let (Some(dc), Hit::Item(h)) = (&drag_class, hit) {
             if *h == key && *dc != key {
-                let good = dc.starts_with("WeaponMod") && weapon_for_mod(dc, &key, view, assets);
+                let good = (dc.starts_with("WeaponMod") && weapon_for_mod(dc, &key, view, assets))
+                    || crate::trestkon::molotov_pair(view.inv, class_of(dc), class).is_some();
                 fill = Some(if good { COL_MOD_TRUE } else { COL_MOD_FALSE });
             }
         }
@@ -3390,6 +3648,23 @@ fn draw_info(
                     );
                 }
             }
+            Row::Icon(tex, text, fist, worn) => {
+                if fist.is_some() {
+                    // FistIconBackground (Selected for the one worn) behind the glove.
+                    let bg = script_icon(assets, "tnmPersonaInventoryInfoWindow", if *worn { "DisplaySelection" } else { "DeselectAll" }, "~");
+                    if let Some(t) = bg.and_then(|p| hud.tex(assets, &p)) {
+                        c.texture(x, y, 41, 41, 0, 0, &t, Style::Masked, WHITE);
+                    }
+                }
+                if let Some(t) = hud.tex(assets, tex) {
+                    let (w, h) = if fist.is_some() { (41, 41) } else if t.w >= 50 && t.h >= 50 { (50, 50) } else { (t.w as i32, t.h as i32) };
+                    c.texture(x, y, w, h, 0, 0, &t, Style::Masked, WHITE);
+                }
+                let tx = x + 54;
+                for (i, l) in wrap(&f.small, text, width - 54).iter().enumerate() {
+                    c.text(&f.small, tx, y + i as i32 * f.small.height, width - 54, f.small.height, HAlign::Left, VAlign::Top, crate::menuui::h_col(8), l);
+                }
+            }
             Row::Skin(text) => {
                 let right = INFO.0 + info_w() - 6;
                 c.text(&f.headers, x, y + 1, width - 90, 16, HAlign::Left, VAlign::Center, crate::menuui::h_col(7), text);
@@ -3451,59 +3726,50 @@ fn draw_details(
     st: &InvScreen,
 ) {
     let borders = item_borders(hud, assets);
-    for (x, y, w, class, text, count, selected) in [
-        (
-            KEYRING.0,
-            KEYRING.1,
-            KEYRING.2,
-            "NanoKeyRing",
-            "Click icon to see a list of Nano Keys.",
-            Some(format!("Keys: {}", crate::keys::list().len())),
-            st.sel == Some(Sel::KeyRing),
-        ),
-        (
-            AMMO.0,
-            AMMO.1,
-            AMMO.2,
-            "AmmoShell",
-            "Click icon to see a list of Ammo.",
-            None,
-            st.sel == Some(Sel::Ammo),
-        ),
+    // (x, y, width, icon, icon size, text, count, selected)
+    let mut wins: Vec<(i32, i32, i32, Option<String>, (i32, i32), &str, Option<String>, bool)> = Vec::new();
+    let tnm = crate::tnmmode::active();
+    for (r, class, text, count, sel) in [
+        (keyring_r(), "NanoKeyRing", "Click icon to see a list of Nano Keys.", Some(format!("Keys: {}", crate::keys::list().len())), Sel::KeyRing),
+        (ammo_r(), "AmmoShell", "Click icon to see a list of Ammo.", None, Sel::Ammo),
     ] {
         let d = assets.classes.defaults(class);
-        let (iw, ih) = (
-            int_p(&d, "largeIconWidth", 42),
-            int_p(&d, "largeIconHeight", 37),
-        );
-        if let Some(t) = class_p_full(&d, "largeIcon").and_then(|p| hud.tex(assets, &p)) {
-            c.texture(
-                55 / 2 - iw / 2 + x,
-                55 / 2 - ih / 2 + y,
-                iw,
-                ih,
-                0,
-                0,
-                &t,
-                Style::Masked,
-                WHITE,
-            );
+        let size = (int_p(&d, "largeIconWidth", 42), int_p(&d, "largeIconHeight", 37));
+        // The Nameless Mod's windows are icons only (it drops their SetText).
+        wins.push((r.0, r.1, r.2, class_p_full(&d, "largeIcon"), size, if tnm { "" } else { text }, count, st.sel == Some(sel)));
+    }
+    if tnm {
+        let shell = assets.classes.defaults("AmmoShell");
+        let (aw, ah) = (int_p(&shell, "largeIconWidth", 42), int_p(&shell, "largeIconHeight", 37));
+        // The glove and accessories icons the screen's own script names.
+        let fist = script_icon(assets, "tnmPersonaScreenInventory", "CreateFistWindow", "~");
+        let acc = script_icon(assets, "tnmPersonaScreenInventory", "CreateAccessoryWindow", "~");
+        wins.push((FISTS_TNM.0, FISTS_TNM.1, FISTS_TNM.2, fist, (aw + 3, ah), "", None, st.sel == Some(Sel::Fists)));
+        wins.push((ACCESSORIES_TNM.0, ACCESSORIES_TNM.1, ACCESSORIES_TNM.2, acc, (66, ah), "", None, st.sel == Some(Sel::Accessories)));
+    }
+    for (x, y, w, icon, (iw, ih), text, count, selected) in wins {
+        let box_w = if tnm { w } else { 55 };
+        if let Some(t) = icon.and_then(|p| hud.tex(assets, &p)) {
+            c.texture(box_w / 2 - iw / 2 + x, 55 / 2 - ih / 2 + y, iw, ih, 0, 0, &t, Style::Masked, WHITE);
         }
         if selected {
-            c.borders(x, y, 55, 55, &borders, Style::Masked, WHITE);
+            c.borders(x, y, box_w, 55, &borders, Style::Masked, WHITE);
         }
         if let Some(cs) = count {
             c.text(
                 &f.small_ds,
                 x,
                 y + 55 - f.small_ds.height,
-                55,
+                box_w,
                 f.small_ds.height,
                 HAlign::Center,
                 VAlign::Top,
                 crate::menuui::h_col(7),
                 &cs,
             );
+        }
+        if text.is_empty() {
+            continue;
         }
         let tw = w - 55 - 3 - 4;
         let lines = wrap(&f.small, text, tw);
@@ -3551,7 +3817,7 @@ fn draw_belt(
     }
     if let Some(t) = hud.ui(assets, "HUDObjectBeltBackground_Right") {
         c.texture(
-            bx + 514,
+            bx + if belt_n() > 10 { 616 } else { 514 },
             by + 6,
             8,
             54,
@@ -3567,15 +3833,31 @@ fn draw_belt(
         ("HUDObjectBeltBorder_2", 256, 256),
         ("HUDObjectBeltBorder_3", 512, 29),
     ] {
+        if belt_n() > 10 {
+            break;
+        }
         if let Some(t) = hud.ui(assets, name) {
             c.texture(bx + x, by, w, 69, 0, 0, &t, Style::Translucent, crate::menuui::h_col(1));
+        }
+    }
+    // The enlarged belt's border (tnmHUDObjectBelt ExtraTexBorder: 256 + 256 + 133).
+    if belt_n() > 10 {
+        let d = assets.classes.defaults("tnmHUDObjectBelt");
+        for (i, (x, w)) in [(0, 256), (256, 256), (512, 133)].into_iter().enumerate() {
+            let path = d.iter().find(|p| p.name.eq_ignore_ascii_case("ExtraTexBorder") && p.index as usize == i).and_then(|p| match &p.value {
+                Value::Path(p) => Some(p.clone()),
+                _ => None,
+            });
+            if let Some(t) = path.and_then(|p| hud.tex(assets, &p)) {
+                c.texture(bx + x, by, w, 69, 0, 0, &t, Style::Translucent, crate::menuui::h_col(1));
+            }
         }
     }
     let cell = hud.ui(assets, "HUDObjectBeltBackground_Cell");
     let borders = item_borders(hud, assets);
     let dragging = st.drag.as_ref().filter(|d| d.active);
     let tiny = &f.tiny;
-    for slot in 0..10 {
+    for slot in 0..belt_n() {
         let (sx, sy, sw, sh) = belt_slot_rect(slot);
         if let Some(t) = &cell {
             c.texture(sx, sy, sw, sh, 0, 0, t, Style::Translucent, crate::menuui::h_col(0));
@@ -3858,5 +4140,20 @@ pub fn reset_level() {
     SCREEN_OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut v) = OPEN_BOT.lock() {
         *v = None;
+    }
+}
+
+/// The light notes screen sits over the terminal it was opened from: its canvases go above the computer's layers
+/// (48..53) while it's up, back under them after.
+pub fn notes_light_z_system(st: Res<InvScreen>, mut z: Query<&mut GlobalZIndex>) {
+    let light = crate::persona::notes_light();
+    for (k, e) in [st.canvas.as_ref().map(|c| c.1), st.cursor.as_ref().map(|c| c.1)].into_iter().enumerate() {
+        let Some(e) = e else { continue };
+        if let Ok(mut zi) = z.get_mut(e) {
+            let want = if light { 60 + k as i32 * 3 } else { 40 + k as i32 * 3 };
+            if zi.0 != want {
+                zi.0 = want;
+            }
+        }
     }
 }

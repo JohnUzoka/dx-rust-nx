@@ -219,6 +219,25 @@ pub fn class_begin_play(classes: &mut ClassDb, class: &str, props: &mut Vec<Prop
             set(props, "Rotation", 0, Value::Rotator([r[0], r[1] - 16384, r[2]]));
         }
     }
+    // The Nameless Mod's books (tnmBookClosed / tnmBookOpen.PostBeginPlay) pick one of four covers, tex1..tex4.
+    // Ours: the pick follows the book's place, so a map always shows the same covers.
+    if !find(props, "MultiSkins").is_some_and(|_| props.iter().any(|p| p.name.eq_ignore_ascii_case("MultiSkins") && p.index == 0))
+        && classes.ancestry(class).iter().any(|c| c == "tnmbookclosed" || c == "tnmbookopen")
+    {
+        let d = classes.defaults(class);
+        let pick = |n: &str| find(props, n).or_else(|| find(&d, n)).cloned();
+        let h = match find(props, "Location") {
+            Some(Value::Vector(v)) => v.iter().fold(2166136261u32, |h, f| (h ^ f.to_bits()).wrapping_mul(16777619)),
+            _ => 0,
+        };
+        let texs: Vec<Value> = ["tex1", "tex2", "tex3", "tex4"].iter().filter_map(|n| pick(n)).collect();
+        if !texs.is_empty() {
+            let v = texs[(h as usize >> 3) % texs.len()].clone();
+            if matches!(&v, Value::Path(p) if p != "None") {
+                set(props, "MultiSkins", 0, v);
+            }
+        }
+    }
     if class.eq_ignore_ascii_case("AlarmLight") && !matches!(find(props, "bIsOn"), Some(Value::Bool(true))) {
         // AlarmLight.BeginPlay, off: the lens is masked black and it doesn't turn (the light goes out at run time,
         // projgen.rs, which also keeps the lit lens to put back: AlarmOnSkin).
@@ -257,6 +276,63 @@ pub fn set_extra_actors(f: Option<ExtraActors>) {
     }
 }
 
+/// Actors the game itself adds to a map as it is read (ours: a living level's guards in a Modern multiplayer
+/// match): (map name, the map's placed actors) -> [(class, name, own properties incl. Location)]. Merged with the
+/// class's defaults like placed actors; unlike a mod's extras they don't depend on mods being on. They come after
+/// every placed actor, in the order given, so every machine that reads the map with the same rules numbers them
+/// alike.
+pub type LevelExtras = Box<dyn Fn(&str, &[ActorInfo], &[PatrolInfo]) -> Vec<(String, String, Vec<Property>)> + Send + Sync>;
+
+/// A PatrolPoint of the map (navigation points aren't in the actor list): its Tag, place and yaw.
+#[derive(Clone, Debug)]
+pub struct PatrolInfo {
+    pub tag: String,
+    pub location: [f32; 3],
+    pub yaw: i32,
+}
+static LEVEL_EXTRAS: std::sync::RwLock<Option<LevelExtras>> = std::sync::RwLock::new(None);
+
+/// The Nameless Mod's difficulty filter (Trestkon.FilterPawns / FilterItems): (pawn level, item level), 0..3.
+static DIFFICULTY: std::sync::RwLock<Option<(u8, u8)>> = std::sync::RwLock::new(None);
+
+/// Turn the per-difficulty filter on (The Nameless Mod) or off (None).
+pub fn set_difficulty_filter(f: Option<(u8, u8)>) {
+    if let Ok(mut d) = DIFFICULTY.write() {
+        *d = f;
+    }
+}
+
+/// A placed actor the filter takes out: a ScriptedPawn whose bDifficulty<pawn level> is False, or an Inventory /
+/// Containers whose bDifficulty<item level> is False (Actor's bDifficulty0..3 default True; maps store False).
+fn difficulty_removes(classes: &mut ClassDb, class: &str, props: &[Property]) -> bool {
+    let Some((pawn, item)) = DIFFICULTY.read().ok().and_then(|d| *d) else { return false };
+    let off = |n: u8| matches!(find(props, &format!("bDifficulty{n}")), Some(Value::Bool(false)));
+    if !(off(pawn) || off(item)) {
+        return false;
+    }
+    let anc = classes.ancestry(class);
+    let is = |c: &str| anc.iter().any(|a| a.eq_ignore_ascii_case(c));
+    (is("ScriptedPawn") && off(pawn)) || ((is("Inventory") || is("Containers")) && off(item))
+}
+
+/// Changes a game's mission script makes to placed actors on its first frame that decide how they are built
+/// (ours: The Nameless Mod's tnmmissionbonus.FirstFrame turns the Radish Adventure's loose weapons and ammo into
+/// unlit, spinning, hovering pickups). Run on every actor list once it's read, before meshes are built.
+pub type LevelFixups = Box<dyn Fn(&mut ClassDb, &mut Vec<ActorInfo>) + Send + Sync>;
+static LEVEL_FIXUPS: std::sync::RwLock<Option<LevelFixups>> = std::sync::RwLock::new(None);
+
+pub fn set_level_fixups(f: Option<LevelFixups>) {
+    if let Ok(mut h) = LEVEL_FIXUPS.write() {
+        *h = f;
+    }
+}
+
+pub fn set_level_extras(f: Option<LevelExtras>) {
+    if let Ok(mut h) = LEVEL_EXTRAS.write() {
+        *h = f;
+    }
+}
+
 pub fn build(
     pkg: &Package,
     classes: &mut ClassDb,
@@ -265,7 +341,9 @@ pub fn build(
 ) -> (Vec<MeshActor>, Vec<ActorInfo>) {
     let mut actors = Vec::new();
     for (i, e) in pkg.exports.iter().enumerate() {
-        let class = pkg.class_name(e.class_index).to_string();
+        // (A mod's thin subclass is listed under the class it stands for - alias.rs; its own defaults are already
+        // in the properties.)
+        let class = crate::alias::of(pkg.class_name(e.class_index));
         if e.size == 0 || e.class_index == 0 || SKIP.contains(&class.as_str()) {
             continue;
         }
@@ -287,6 +365,12 @@ pub fn build(
         if find(&props, "Location").is_none() {
             continue;
         }
+        if difficulty_removes(classes, &class, &props) {
+            if std::env::var_os("DXL_DIFFLOG").is_some() {
+                println!("DIFFICULTY left out {} ({class})", e.name);
+            }
+            continue;
+        }
         class_begin_play(classes, &class, &mut props);
         actors.push(ActorInfo { name: e.name.clone(), class, export: i as i32 + 1, props });
     }
@@ -296,6 +380,34 @@ pub fn build(
             for (class, name, props) in f(pkg.self_name.as_deref().unwrap_or("")) {
                 actors.push(ActorInfo { name, class, export: -1, props });
             }
+        }
+    }
+    if let Ok(h) = LEVEL_EXTRAS.read() {
+        if let Some(f) = h.as_ref() {
+            let mut patrols = Vec::new();
+            for e in pkg.exports.iter().filter(|e| e.size > 0 && crate::alias::is(pkg.class_name(e.class_index), "PatrolPoint")) {
+                let Some(p) = classes.actor_properties(pkg, e) else { continue };
+                let Some(Value::Vector(l)) = find(&p, "Location") else { continue };
+                let tag = match find(&p, "Tag") {
+                    Some(Value::Name(s)) if s != "None" => s.clone(),
+                    _ => continue,
+                };
+                let yaw = match find(&p, "Rotation") {
+                    Some(Value::Rotator(r)) => r[1],
+                    _ => 0,
+                };
+                patrols.push(PatrolInfo { tag, location: *l, yaw });
+            }
+            for (class, name, own) in f(pkg.self_name.as_deref().unwrap_or(""), &actors, &patrols) {
+                let mut props = classes.added_actor(&class, own);
+                class_begin_play(classes, &class, &mut props);
+                actors.push(ActorInfo { name, class, export: -1, props });
+            }
+        }
+    }
+    if let Ok(h) = LEVEL_FIXUPS.read() {
+        if let Some(f) = h.as_ref() {
+            f(classes, &mut actors);
         }
     }
 
@@ -366,6 +478,10 @@ pub fn build(
                     if let Some((t, img)) = lib.load_gpu(tp, true) {
                         textures.push(img);
                         return Some((textures.len() - 1, t.masked));
+                    }
+                    if let Some(img) = lib.load_scripted(tp) {
+                        textures.push(img);
+                        return Some((textures.len() - 1, false));
                     }
                     let mut f = lib.load_fire(tp)?;
                     for _ in 0..40 {

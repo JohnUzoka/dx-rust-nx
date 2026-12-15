@@ -84,6 +84,16 @@ pub struct Burst {
 
 static BURSTS: std::sync::Mutex<Vec<Burst>> = std::sync::Mutex::new(Vec::new());
 
+/// Damage a script deals a decoration by its placed actor index: (actor, damage, damage type).
+static ACTOR_HITS: std::sync::Mutex<Vec<(usize, f32, &'static str)>> = std::sync::Mutex::new(Vec::new());
+
+/// TakeDamage on the decoration placed as this actor (a mission script's blast).
+pub fn hit_actor(actor: usize, damage: f32, damage_type: &'static str) {
+    if let Ok(mut q) = ACTOR_HITS.lock() {
+        q.push((actor, damage, damage_type));
+    }
+}
+
 pub fn burst(b: Burst) {
     if let Ok(mut q) = BURSTS.lock() {
         q.push(b);
@@ -254,6 +264,18 @@ pub fn deco_damage_system(
         *seed = 0x51_7CC1_B727_220A;
     }
     let lvl = &level.0;
+    let by_actor = ACTOR_HITS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+    if !by_actor.is_empty() {
+        for d in decos.iter() {
+            let Some(b) = d.blocker else { continue };
+            let Some(ma) = lvl.mesh_actors.get(d.mesh_actor) else { continue };
+            for &(a, dmg, ty) in &by_actor {
+                if ma.actor == a {
+                    hits.0.push(DecoHit { blocker: b, damage: dmg, damage_type: ty });
+                }
+            }
+        }
+    }
     // Fragment bursts (DeusExMover.BlowItUp): FragmentSpread x VRand() apart, each flying off at
     // Fragment.CalcVelocity (spread + 100..250); the last one just drops.
     for bu in BURSTS
@@ -413,7 +435,7 @@ pub fn deco_damage_system(
         let p = &a.props;
         if find(p, "GroundSpeed").is_some()
             || flag(p, "bStatic")
-            || flag(p, "bInvincible")
+            || (flag(p, "bInvincible") && !made_vulnerable(p))
             // AutoTurret / AutoTurretGun in a net game: bInvincible (PreBeginPlay).
             || (crate::deathmatch::mp_body() && (a.class.starts_with("AutoTurret") || a.class == "SecurityCamera"))
             || find(p, "HitPoints").is_none()
@@ -660,7 +682,7 @@ pub fn deco_damage_system(
             let d = assets.classes.defaults(&short);
             let count = fv(p, "numThings", 1.0).max(0.0) as usize;
             if let Some(mesh) = path(&d, "Mesh") {
-                let props = Arc::new(d.clone());
+                let props = Arc::new(d.to_vec());
                 for _ in 0..count {
                     let mut off = rng.vrand() * radius;
                     off.z = 0.0;
@@ -869,7 +891,8 @@ pub struct Shells(pub Vec<(&'static str, DVec3, DVec3)>);
 /// DeusExAmmo.UseAmmo for bullet ammo: a shell casing pops out sideways from the shooter at chest height.
 pub fn shell_for(ammo: Option<&str>, silenced: bool) -> Option<&'static str> {
     match ammo? {
-        "Ammo10mm" | "Ammo762mm" | "Ammo3006" => Some(if silenced {
+        // (Ammo45 / AmmoMaleDeath: The Nameless Mod's pistol rounds throw the same casing.)
+        "Ammo10mm" | "Ammo762mm" | "Ammo3006" | "Ammo45" | "AmmoMaleDeath" => Some(if silenced {
             "ShellCasingSilent"
         } else {
             "ShellCasing"
@@ -966,6 +989,27 @@ pub fn shell_system(
 }
 
 /// Items the player drops from the inventory screen: (class, where, velocity, PickupAmmoCount override).
+/// Tags of decorations a mission script made breakable (bInvincible = False), for the map being played.
+static VULNERABLE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn make_vulnerable(tag: &str) {
+    if let Ok(mut v) = VULNERABLE.lock() {
+        v.push(tag.to_string());
+    }
+}
+
+fn made_vulnerable(p: &[Property]) -> bool {
+    let Some(Value::Name(tag)) = find(p, "Tag") else { return false };
+    VULNERABLE.lock().is_ok_and(|v| v.iter().any(|t| t.eq_ignore_ascii_case(tag)))
+}
+
+/// A new map: nothing made breakable yet.
+pub fn reset_vulnerable() {
+    if let Ok(mut v) = VULNERABLE.lock() {
+        v.clear();
+    }
+}
+
 #[derive(Resource, Default)]
 /// Items the player dropped: (class, where, velocity, PickupAmmoCount for weapons, property overrides such as a
 /// canister's AddAugs).
@@ -1010,7 +1054,7 @@ pub fn weapon_drop_system(
             Some(id) if id > 0 => Some(id),
             _ => crate::netplay::item_spawned(&class, pos, vel, ammo, &extra),
         };
-        let mut d = assets.classes.defaults(&class);
+        let mut d = assets.classes.defaults(&class).to_vec();
         for x in extra {
             d.retain(|p| !(p.name.eq_ignore_ascii_case(&x.name) && p.index == x.index));
             d.push(x);

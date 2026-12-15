@@ -43,10 +43,22 @@ pub struct MoverRt {
     pub frobbable: Option<bool>,
     /// Mover.WaitingPawn: the pawn (blocker) that frobbed it open (ScriptedPawn.FrobDoor); others leave it alone.
     pub waiting_pawn: Option<usize>,
+    /// A script timed this move and it stops at its key (no chaining on through the keyframes).
+    pub held: bool,
+    /// Turning toward a DesiredRotation at RotationRate (pitch, yaw, roll per second): The Nameless Mod's staring
+    /// movers (StaringMover, its turrets and the cinematic Cerberus guns).
+    pub desired_rot: Option<[i32; 3]>,
+    pub rot_rate: [i32; 3],
+    /// Turning for ever at this rate (pitch, yaw, roll units per second): The Nameless Mod's InertialMover fans.
+    pub spin: [f64; 3],
+    pub spin_acc: [f64; 3],
 }
 
 #[derive(Resource)]
 pub struct Movers {
+    /// Each mover's pose (location, rotation) at the start of this frame's tick_movers: what moved this frame
+    /// carries whoever stands on it (carry_player).
+    pub prev: Vec<(DVec3, [i32; 3])>,
     pub rt: Vec<MoverRt>,
     pub entities: Vec<Entity>,
     pub parts: Vec<Vec<(Handle<Mesh>, usize)>>,
@@ -99,6 +111,7 @@ pub fn spawn_movers(
     let mut cache = HashMap::new();
     let mut glass_mats: HashMap<usize, Handle<StandardMaterial>> = HashMap::new();
     let mut out = Movers {
+        prev: Vec::new(),
         rt: Vec::new(),
         entities: Vec::new(),
         parts: Vec::new(),
@@ -116,6 +129,11 @@ pub fn spawn_movers(
             old_rot: info.rotation,
             close_timer: None,
             waiting_pawn: None,
+            held: false,
+            desired_rot: None,
+            spin: [0.0; 3],
+            spin_acc: [0.0; 3],
+            rot_rate: [0; 3],
             opening: false,
             locked: info.locked,
             moved_since_lit: false,
@@ -191,10 +209,93 @@ pub fn trace_mover(
     end: DVec3,
     extent: DVec3,
 ) -> Option<Hit> {
-    let ax = rotator_axes(rt.rotation);
+    trace_mover_at(info, rt.location, rt.rotation, start, end, extent)
+}
+
+/// A mover's point in its own (brush) space at a pose.
+fn mover_local(info: &MoverInfo, loc: DVec3, rot: [i32; 3], p: DVec3) -> DVec3 {
+    let ax = rotator_axes(rot);
+    let d = p - loc;
+    DVec3::new(
+        d.x * ax[0][0] as f64 + d.y * ax[0][1] as f64 + d.z * ax[0][2] as f64,
+        d.x * ax[1][0] as f64 + d.y * ax[1][1] as f64 + d.z * ax[1][2] as f64,
+        d.x * ax[2][0] as f64 + d.y * ax[2][1] as f64 + d.z * ax[2][2] as f64,
+    ) + to_dvec(info.pre_pivot)
+}
+
+/// The world point a mover-space point is at for a pose (mover_local's inverse).
+fn mover_world(info: &MoverInfo, loc: DVec3, rot: [i32; 3], l: DVec3) -> DVec3 {
+    let ax = rotator_axes(rot);
+    let d = l - to_dvec(info.pre_pivot);
+    loc + DVec3::new(
+        ax[0][0] as f64 * d.x + ax[1][0] as f64 * d.y + ax[2][0] as f64 * d.z,
+        ax[0][1] as f64 * d.x + ax[1][1] as f64 * d.y + ax[2][1] as f64 * d.z,
+        ax[0][2] as f64 * d.x + ax[1][2] as f64 * d.y + ax[2][2] as f64 * d.z,
+    )
+}
+
+/// The player standing on a mover rides it (Actor.Base: a pawn that lands on a mover is based on it, and the mover's
+/// move carries its based actors along - Mover.MoveSmooth / UpdateBase). Without this a rising mover pushed its
+/// collision up into JC and he sank through it (the Liberty Island forklift, GitHub #73): his floor is tested
+/// against where each mover was at the start of this frame, and if he stood on one that moved, he is moved with it
+/// (turned with it too: the new yaw comes back as a change in yaw, radians). Returns the yaw change.
+pub fn carry_player(level: &dx_level::Level, movers: &Movers, loc: &mut DVec3, radius: f64, height: f64) -> f64 {
+    let ext = DVec3::new(radius, radius, height);
+    let down = DVec3::new(0.0, 0.0, 6.0);
+    let mut best: Option<(f64, usize)> = None;
+    for (i, info) in level.movers.iter().enumerate() {
+        let (Some(rt), Some(&(ploc, prot))) = (movers.rt.get(i), movers.prev.get(i)) else { continue };
+        if rt.destroyed || (rt.location == ploc && rt.rotation == prot) {
+            continue;
+        }
+        // Cheap reach test first (the brush's farthest point from its origin).
+        let reach = info.reach as f64 + radius + height + 16.0;
+        if (ploc - *loc).length_squared() > reach * reach {
+            continue;
+        }
+        if let Some(h) = trace_mover_at(info, ploc, prot, *loc, *loc - down, ext) {
+            if h.normal.z > 0.7 && best.is_none_or(|b| h.fraction < b.0) {
+                best = Some((h.fraction, i));
+            }
+        }
+    }
+    let Some((_, i)) = best else { return 0.0 };
+    let info = &level.movers[i];
+    let (ploc, prot) = movers.prev[i];
+    let rt = &movers.rt[i];
+    let l = mover_local(info, ploc, prot, *loc);
+    *loc = mover_world(info, rt.location, rt.rotation, l);
+    let yaw = (rt.rotation[1] - prot[1]) as f64 * std::f64::consts::TAU / 65536.0;
+    yaw
+}
+
+/// Which of these movers the player's cylinder rests on (6 units down, at their present pose).
+pub fn standing_on(level: &dx_level::Level, movers: &Movers, loc: DVec3, radius: f64, height: f64, only: &[usize]) -> Option<usize> {
+    let ext = DVec3::new(radius, radius, height);
+    let down = DVec3::new(0.0, 0.0, 6.0);
+    only.iter().copied().find(|&i| {
+        let (Some(info), Some(rt)) = (level.movers.get(i), movers.rt.get(i)) else { return false };
+        if rt.destroyed {
+            return false;
+        }
+        let reach = info.reach as f64 + radius + height + 16.0;
+        (rt.location - loc).length_squared() <= reach * reach
+            && trace_mover_at(info, rt.location, rt.rotation, loc, loc - down, ext).is_some_and(|h| h.normal.z > 0.7)
+    })
+}
+
+pub fn trace_mover_at(
+    info: &MoverInfo,
+    loc: DVec3,
+    rot: [i32; 3],
+    start: DVec3,
+    end: DVec3,
+    extent: DVec3,
+) -> Option<Hit> {
+    let ax = rotator_axes(rot);
     let pre = to_dvec(info.pre_pivot);
     let to_local = |p: DVec3| {
-        let d = p - rt.location;
+        let d = p - loc;
         // Inverse rotation: project on the rotated axes.
         DVec3::new(
             d.x * ax[0][0] as f64 + d.y * ax[0][1] as f64 + d.z * ax[0][2] as f64,
@@ -254,6 +355,40 @@ fn do_close(info: &MoverInfo, rt: &mut MoverRt) {
     interpolate_to(info, rt, k, info.move_time as f64);
 }
 
+/// A lockdown (lockdown.rs) seals a door: shut if it's open or opening, and locked.
+pub fn seal(info: &MoverInfo, rt: &mut MoverRt) {
+    if rt.destroyed {
+        return;
+    }
+    if rt.key_num != 0 && !(rt.interpolating && !rt.opening) {
+        if rt.interpolating {
+            // Opening: turn back from where it is.
+            rt.interpolating = false;
+        }
+        do_close(info, rt);
+    }
+    rt.close_timer = None;
+    rt.locked = true;
+}
+
+/// A lockdown's door forced open (a multitool, lockdown.rs): unlocked and opening.
+pub fn force_open(info: &MoverInfo, rt: &mut MoverRt) {
+    rt.locked = false;
+    if !rt.destroyed && rt.key_num == 0 && !rt.interpolating {
+        do_open(info, rt);
+    }
+}
+
+/// InterpolateTo(key, seconds) for a script that times the move itself (The Nameless Mod's CaroneElevator).
+pub fn move_to(info: &MoverInfo, rt: &mut MoverRt, key: u8, seconds: f64) {
+    if rt.destroyed {
+        return;
+    }
+    rt.opening = key > rt.key_num;
+    interpolate_to(info, rt, key, seconds);
+    rt.held = true;
+}
+
 /// ElevatorMover.SetSeq (SequenceTrigger): go to keyframe `seq` unless already moving or there.
 pub fn set_seq(info: &MoverInfo, rt: &mut MoverRt, seq: u8) {
     if rt.destroyed || rt.interpolating || rt.key_num == seq {
@@ -266,6 +401,10 @@ pub fn set_seq(info: &MoverInfo, rt: &mut MoverRt, seq: u8) {
 /// Mover.Trigger for the supported states.
 pub fn trigger(info: &MoverInfo, rt: &mut MoverRt) {
     if rt.destroyed {
+        return;
+    }
+    // The Nameless Mod's TrackMover in TriggerLoop runs its own labels (tnmtriggers.rs).
+    if crate::tnmtriggers::scripted_track(info.actor) {
         return;
     }
     match info.initial_state.as_str() {
@@ -298,6 +437,14 @@ pub fn frob(
     ignore_locks: bool,
 ) -> Option<String> {
     let info = &level.movers[idx];
+    // The Nameless Mod's KnockableMover (Frob: whatever KnockTrigger names is triggered; the door stays shut).
+    if crate::tnmmode::active() && level.actors[info.actor].class.eq_ignore_ascii_case("KnockableMover") {
+        let k = crate::devices::name_prop(&level.actors[info.actor].props, "KnockTrigger");
+        if !k.is_empty() {
+            crate::tnmtriggers::fire_event(&k);
+        }
+        return None;
+    }
     if !movers.rt[idx].frobbable.unwrap_or(info.frobbable) {
         return None;
     }
@@ -341,6 +488,8 @@ pub fn frob(
 /// Doors pawns open (ScriptedPawn.FrobDoor): (mover, pawn blocker) frobbed, or a tag triggered by the door's button.
 pub enum PawnDoor {
     Frob(usize, usize),
+    /// Opened by nobody in particular (The Nameless Mod's OpenSesame cheat): as a pawn's frob, locked or not.
+    Open(usize),
     Trigger(String, usize),
 }
 static PAWN_DOORS: std::sync::Mutex<Vec<PawnDoor>> = std::sync::Mutex::new(Vec::new());
@@ -401,6 +550,11 @@ pub fn tick_movers(
                     movers.rt[i].waiting_pawn = Some(pawn);
                 }
             }
+            PawnDoor::Open(i) => {
+                if i < movers.rt.len() {
+                    frob_by_pawn(level, &mut movers, i);
+                }
+            }
             PawnDoor::Trigger(tag, pawn) => {
                 for (j, info) in level.movers.iter().enumerate() {
                     if info.tag.eq_ignore_ascii_case(&tag) {
@@ -410,6 +564,12 @@ pub fn tick_movers(
                 }
             }
         }
+    }
+    // This frame's starting poses (carry_player compares against them).
+    {
+        let Movers { prev, rt, .. } = &mut *movers;
+        prev.clear();
+        prev.extend(rt.iter().map(|r| (r.location, r.rotation)));
     }
     let at = attach.get_or_insert_with(|| Attachments::build(level));
     // MoverColliders ride their movers (MoverCollider.BeginPlay: SetBase(mover)); class-proximity triggers look for
@@ -471,7 +631,9 @@ pub fn tick_movers(
                     let old = rt.prev_key_num;
                     rt.prev_key_num = rt.key_num;
                     rt.alpha = 0.0;
-                    if rt.key_num > 0 && rt.key_num < old {
+                    if rt.held {
+                        rt.held = false;
+                    } else if rt.key_num > 0 && rt.key_num < old {
                         let k = rt.key_num - 1;
                         interpolate_to(info, rt, k, info.move_time as f64);
                     } else if rt.key_num + 1 < info.num_keys && rt.key_num > old {
@@ -483,6 +645,37 @@ pub fn tick_movers(
                     // FinishNotify: the waiting pawn goes on (StopWaiting) and the door is free again.
                     if !rt.interpolating {
                         rt.waiting_pawn = None;
+                    }
+                }
+            }
+            // Physics rotation toward DesiredRotation (fixed rate per axis, the short way round).
+            if let Some(want) = rt.desired_rot {
+                let mut moved = false;
+                for c in 0..3 {
+                    let cur = rt.rotation[c];
+                    let d = (want[c] - cur).rem_euclid(65536);
+                    let d = if d > 32768 { d - 65536 } else { d };
+                    if d == 0 {
+                        continue;
+                    }
+                    let step = ((rt.rot_rate[c] as f64 * dt).round() as i32).max(1);
+                    rt.rotation[c] = if d.abs() <= step { cur + d } else { cur + step * d.signum() };
+                    moved = true;
+                }
+                if moved {
+                    changed = true;
+                } else {
+                    rt.desired_rot = None;
+                }
+            }
+            if rt.spin != [0.0; 3] && !rt.destroyed {
+                for c in 0..3 {
+                    rt.spin_acc[c] += rt.spin[c] * dt;
+                    let whole = rt.spin_acc[c].trunc();
+                    if whole != 0.0 {
+                        rt.spin_acc[c] -= whole;
+                        rt.rotation[c] = (rt.rotation[c] + whole as i32).rem_euclid(65536);
+                        changed = true;
                     }
                 }
             }
@@ -892,6 +1085,10 @@ pub fn mover_damage_system(
         }
     }
     for (i, dmg, ty, bypass) in hits {
+        // The Nameless Mod: an EMP-vulnerable staring mover is confused instead (StaringMover.TakeDamage).
+        if ty == "EMP" && crate::staring::emp(i, dmg) {
+            continue;
+        }
         let info = &lvl.movers[i];
         let p = &lvl.actors[info.actor].props;
         let ent = movers.entities[i];
@@ -911,6 +1108,13 @@ pub fn mover_damage_system(
         {
             continue;
         }
+        // The Nameless Mod's Barricade (Barricade.TakeDamage): bullets do nothing; 'Uberexploded' blows it up.
+        let barricade = crate::tnmmode::active() && lvl.actors[info.actor].class.eq_ignore_ascii_case("Barricade");
+        if barricade && ty == "Shot" {
+            continue;
+        }
+        let bypass = bypass || (barricade && ty == "Uberexploded");
+        let dmg = if barricade && ty == "Uberexploded" { 100_000.0 } else { dmg };
         let mut threshold = crate::sound::fprop(p, "minDamageThreshold", 10.0);
         if !rt.breakable.unwrap_or(matches!(
             unreal_pkg::props::find(p, "bBreakable"),

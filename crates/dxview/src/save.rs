@@ -128,6 +128,10 @@ fn next_autosave() -> PathBuf {
 
 /// Autosave as soon as it's safe (not on the menu maps, not dead, no conversation, the level restored).
 pub fn autosave(reason: &str) {
+    // The Nameless Mod's Auto-saving option.
+    if crate::tnmmode::active() && !crate::tnmmode::option("bUseAutosave") {
+        return;
+    }
     if let Ok(mut p) = AUTO_PENDING.lock() {
         *p = Some(reason.to_string());
     }
@@ -250,6 +254,12 @@ pub struct Global {
     /// GMDX perks owned (class names).
     #[serde(default)]
     pub perks: Vec<String>,
+    /// The Nameless Mod's game-wide bank accounts (number, PIN, balance).
+    #[serde(default)]
+    pub tnm_atm: Vec<(String, String, i32)>,
+    /// The Nameless Mod: Trestkon's fists, credits earned and Radish Adventure lives (trestkon.rs, radish.rs).
+    #[serde(default)]
+    pub trestkon: crate::trestkon::TrestkonSave,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -309,6 +319,12 @@ pub struct LevelSave {
     /// Pain zones switched on / off (ZoneInfo.Trigger).
     #[serde(default)]
     pub pain_zones: Vec<usize>,
+    /// Warp zones relinked by triggers and scripts (ThisTag, OtherSideURL).
+    #[serde(default)]
+    pub warps: Vec<(String, String)>,
+    /// The Nameless Mod's puzzle machines (tnmpuzzle.rs): switched on, solved, layout.
+    #[serde(default)]
+    pub tnm_puzzles: Vec<(usize, crate::tnmpuzzle::Dev)>,
     /// DamageTriggers' (index, bIsOn, bInitiallyActive).
     #[serde(default)]
     pub damage_triggers: Vec<(usize, bool, bool)>,
@@ -422,6 +438,10 @@ fn unsimple(v: &SimpleValue) -> Value {
 pub fn dir() -> PathBuf {
     if let Some(d) = env_val!("DXVIEW_SAVE_DIR") {
         return PathBuf::from(d);
+    }
+    // The Nameless Mod keeps its saves apart (its own TNM2Save, as TNMDefault.ini has it).
+    if crate::tnmmode::active() {
+        return unreal_pkg::paths::data_dir().join("TNMSave");
     }
     unreal_pkg::paths::data_dir().join("Save")
 }
@@ -704,6 +724,11 @@ pub fn format_date(unix: u64) -> String {
         12 => (12, "pm"),
         _ => (h - 12, "pm"),
     };
+    // The Nameless Mod's Use EU Timestamps: day/month/year and a 24-hour clock (TNMMenuScreenLoadGame.BuildEUTimeString).
+    // uc: TNMMenuScreenLoadGame.BuildEUTimeString
+    if crate::tnmmode::option("bUseEUTimestamps") {
+        return format!("{d:02}/{m:02}/{y} {h:02}:{min:02}");
+    }
     format!("{m}/{d}/{y} {h12}:{min:02} {ap}")
 }
 
@@ -827,6 +852,8 @@ fn capture_inner(world: &mut World, description: &str, count_it: bool) -> SaveGa
         g.held = w.held.as_ref().map(|h| h.stats.class.clone()).filter(|c| !c.is_empty());
         g.augmentique = crate::augmentique::save();
         g.perks = crate::perks::save();
+        g.tnm_atm = crate::computers::tnm_accounts_save();
+    g.trestkon = crate::trestkon::save();
     }
     if let Some(a) = crate::abilities::lock().as_ref() {
         g.skills = a.skills.list.iter().map(|s| (s.def.class.clone(), s.level)).collect();
@@ -1000,6 +1027,8 @@ fn capture_inner(world: &mut World, description: &str, count_it: bool) -> SaveGa
     }
     l.lamps = crate::dynlight::toggled();
     l.pain_zones = crate::zones::toggled();
+    l.warps = crate::warpzone::save();
+    l.tnm_puzzles = crate::tnmpuzzle::save();
     l.damage_triggers = crate::logic::damage_state();
     l.keys_carried = crate::keys::carried();
 
@@ -1030,6 +1059,7 @@ fn restore_global(world: &mut World, s: &SaveGame) {
     let g = &s.global;
     let travel = TRAVEL.load(Ordering::Relaxed);
     if !travel {
+        crate::rlach::save_loaded();
         crate::stamina::refill();
         {
             let mut p = world.resource_mut::<Player>();
@@ -1386,6 +1416,12 @@ fn restore_level_part(world: &mut World, s: &SaveGame, l: &LevelSave) {
     world.resource_mut::<crate::devices::Hacking>().strength = l.hack_strength.iter().copied().collect();
     crate::dynlight::set_toggled(&l.lamps);
     crate::zones::set_toggled(&l.pain_zones);
+    crate::warpzone::restore(&l.warps);
+    crate::tnmpuzzle::restore(&l.tnm_puzzles);
+    world.resource_scope(|world, mut assets: Mut<crate::weapons::RuntimeAssets>| {
+        let lvl = &world.resource::<crate::LevelRes>().0;
+        crate::tnmpuzzle::reapply_skins(lvl, &mut assets);
+    });
     crate::logic::set_damage_state(&l.damage_triggers);
     {
         let mut hud = world.resource_mut::<crate::movers::HudMessage>();
@@ -1468,8 +1504,12 @@ pub fn save_last_system(world: &mut World) {
         let msg = match write(&path, &s) {
             Ok(()) => {
                 println!("save: wrote {} ({})", path.display(), desc);
-                // The snapshot for the load screen (160 x 120, raw RGB beside the save).
+                // The snapshot for the load screen (160 x 120, raw RGB beside the save). Not on the simple GPU
+                // path (gpuinit::safe_gpu): no screen read-back there.
                 let shot = snapshot_path(&path);
+                if crate::gpuinit::safe_gpu() {
+                    crate::platform::note(&format!("saved {} (no thumbnail)", path.display()));
+                } else {
                 world
                     .spawn(bevy::render::view::screenshot::Screenshot::primary_window())
                     .observe(move |c: On<bevy::render::view::screenshot::ScreenshotCaptured>| {
@@ -1505,6 +1545,7 @@ pub fn save_last_system(world: &mut World) {
                             let _ = std::fs::write(&shot, out);
                         }
                     });
+                }
                 format!("Game saved: {desc}")
             }
             Err(e) => {
@@ -1604,7 +1645,24 @@ pub fn write_for_test(char_id: &str, name: &str, description: &str, n: usize) {
 
 /// DeusExPlayer.QuickSave: not on the logo map, while dead, or during an infolink.
 pub fn can_save(dead: bool) -> bool {
-    !crate::menus::intro_map() && !dead && !restoring() && crate::consys::lock().as_ref().is_none_or(|c| c.link.is_none())
+    if crate::tnmmode::active() {
+        // Trestkon.IsSaveAllowed: also not once a script has set CantSave, in the stealth course (mission 95), and
+        // with Allow Saves During Infolinks only once the infolink is under way.
+        // uc: Trestkon.IsSaveAllowed
+        let link_ok = if crate::tnmmode::option("bAllowSavesDuringInfolinks") {
+            !crate::consys::datalink_starting()
+        } else {
+            !crate::consys::datalink_playing()
+        };
+        return !crate::menus::intro_map()
+            && !dead
+            && !restoring()
+            && !crate::radish::active()
+            && !crate::tnmmode::cant_save()
+            && crate::menus::mission() != 95
+            && link_ok;
+    }
+    !crate::menus::intro_map() && !dead && !restoring() && !crate::radish::active() && crate::consys::lock().as_ref().is_none_or(|c| c.link.is_none())
 }
 
 #[cfg(test)]

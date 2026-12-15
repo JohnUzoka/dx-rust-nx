@@ -329,6 +329,9 @@ struct Cam {
     /// Classic multiplayer (SecurityCamera.safeTarget / team, MakeCameraAlly): who switched it on - it never
     /// watches him or his team.
     mp_safe: Option<u8>,
+    /// Modern living level: seconds left before a hacked camera goes back to the level, and to the next ping.
+    own_t: f32,
+    ping_t: f32,
 }
 
 struct Turret {
@@ -370,6 +373,8 @@ struct Turret {
     muzzle: Option<Skin>,
     gone: bool,
     seed: u64,
+    /// The Nameless Mod's tnmLaserAutoTurret: a burning beam instead of bullets.
+    laser: bool,
     /// The lens shown (netplay::LENS_*) and shots fired (wrapping), for the joiners.
     net_lens: u8,
     shots: u8,
@@ -379,11 +384,49 @@ struct Turret {
     mp_team: Option<u8>,
     switch_t: f32,
     beep_t: f32,
+    /// Modern living level: seconds left before a hacked turret goes back to the level.
+    own_t: f32,
 }
 
 /// A Classic multiplayer match is on (AutoTurret's NetMode != NM_Standalone branches).
 fn mp() -> bool {
     crate::deathmatch::mp_body()
+}
+
+/// Players own security this match: Classic (the original patch), or Modern's living level (living.rs: hacked
+/// security changes hands for a while).
+fn owned_mode() -> bool {
+    mp() || crate::living::active()
+}
+
+/// The level's own cameras that are watching (living.rs: shots near them are heard), refreshed each frame.
+static LEVEL_CAMS: Mutex<Vec<DVec3>> = Mutex::new(Vec::new());
+
+/// A level camera (on, nobody's) within `r` of `at`.
+pub fn level_camera_near(at: DVec3, r: f64) -> bool {
+    LEVEL_CAMS.lock().map(|v| v.iter().any(|c| c.distance(at) <= r)).unwrap_or(false)
+}
+
+/// Modern: credits for a hack, on the hacker's own machine.
+fn credit_hack(who: u8) {
+    if who == crate::deathmatch::my_id() {
+        crate::dmchar::note_hack();
+    } else {
+        crate::netplay::credit_out(who, "hack");
+    }
+}
+
+/// Modern: the player nearest a device (who used it), the host's own or another's body.
+fn nearest_player(at: DVec3, me: DVec3) -> u8 {
+    let mine = crate::deathmatch::my_id();
+    let mut best = (me.distance(at), mine);
+    for (id, p) in crate::netplay::remote_bodies() {
+        let d = p.distance(at);
+        if d < best.0 {
+            best = (d, id);
+        }
+    }
+    best.1
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -425,6 +468,9 @@ struct Laser {
     gone: bool,
     /// BeamTrigger: a blue beam that triggers Event (once with bTriggerOnceOnly) instead of an alarm.
     beam: Option<BeamEvent>,
+    /// The Nameless Mod's TripProj (a tranquilizer trip mine): its beam poisons who crosses it - (charge left,
+    /// cool-down). No alarm.
+    trip: Option<(i32, f32)>,
 }
 
 struct BeamEvent {
@@ -590,6 +636,52 @@ struct LaserGfx {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// What mission scripts may ask about the devices: (camera tag, active), and the tags of lasers / beams still
+/// there. Refreshed twice a second.
+static LIVE: std::sync::Mutex<(Vec<(String, bool)>, Vec<String>)> = std::sync::Mutex::new((Vec::new(), Vec::new()));
+static LIVE_TICK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn publish(st: &Security) {
+    if LIVE_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 30 != 0 {
+        return;
+    }
+    if let Ok(mut l) = LIVE.lock() {
+        l.0.clear();
+        l.0.extend(st.cams.iter().filter(|c| !c.gone).map(|c| (c.tag.clone(), c.active)));
+        l.1.clear();
+        l.1.extend(st.lasers.iter().filter(|x| !x.gone).map(|x| x.tag.clone()));
+    }
+}
+
+/// A camera with this Tag is there and switched on.
+pub fn camera_active(tag: &str) -> bool {
+    LIVE.lock().map(|l| l.0.iter().any(|(t, a)| *a && t.eq_ignore_ascii_case(tag))).unwrap_or(false)
+}
+
+/// Lasers / beam triggers with this Tag still in the world.
+pub fn lasers_left(tag: &str) -> usize {
+    LIVE.lock().map(|l| l.1.iter().filter(|t| t.eq_ignore_ascii_case(tag)).count()).unwrap_or(0)
+}
+
+/// The Nameless Mod's challenge maps: the cameras' tuning for the chosen difficulty (0..2), applied once built.
+static TUNING: std::sync::Mutex<Option<usize>> = std::sync::Mutex::new(None);
+
+pub fn challenge_tuning(difficulty: usize) {
+    if let Ok(mut t) = TUNING.lock() {
+        *t = Some(difficulty);
+    }
+}
+
+/// Turret bases spawned at run time (level actor indexes), set up on the next frame.
+static ADD_TURRETS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+/// A script spawned an AutoTurret (spawn.rs made its base): give it its gun and make it a turret.
+pub fn add_turret(actor: usize) {
+    if let Ok(mut q) = ADD_TURRETS.lock() {
+        q.push(actor);
+    }
+}
+
 pub fn security_system(
     mut commands: Commands,
     time: Res<Time>,
@@ -630,6 +722,7 @@ pub fn security_system(
     let dt = time.delta_secs().min(0.1);
     let dtd = dt as f64;
     let st = &mut *st;
+    publish(st);
 
     if !st.init {
         st.init = true;
@@ -637,6 +730,42 @@ pub fn security_system(
         init(st, &mut commands, &mut level.0, &mut blockers, &mut alarms, &refs, &mut assets, &mut images, &mut meshes, &mut materials);
         // The guns (and laser beams) spawned by init only exist once the commands are applied: a turret checked
         // this frame would find no gun and count as destroyed.
+        return;
+    }
+    // Challenge tuning: Easy cameras take 2 s to react and forget after 5; Normal 1 s / 10; Hard react at once and
+    // sweep twice as fast.
+    if let Some(d) = TUNING.lock().ok().and_then(|mut t| t.take()) {
+        for c in st.cams.iter_mut() {
+            match d {
+                0 => {
+                    c.trigger_delay = 2.0;
+                    c.memory = 5.0;
+                }
+                1 => {
+                    c.trigger_delay = 1.0;
+                    c.memory = 10.0;
+                }
+                _ => {
+                    c.trigger_delay = 0.0;
+                    c.swing_period /= 2.0;
+                }
+            }
+        }
+    }
+    // Turrets a script spawned (The Nameless Mod's KillTrestkon): their guns go on now; they work next frame.
+    let added: Vec<usize> = ADD_TURRETS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+    if !added.is_empty() {
+        let by_actor: HashMap<usize, usize> = blockers.list.iter().enumerate().map(|(b, c)| (c.actor, b)).collect();
+        for i in added {
+            let Some(a) = level.0.actors.get(i) else { continue };
+            let gun_class = if a.class.eq_ignore_ascii_case("AutoTurretSmall") { "AutoTurretGunSmall" } else { "AutoTurretGun" };
+            let p = a.props.clone();
+            let lvl = &mut level.0;
+            if let Some(gun) = spawn_gun(i, gun_class, &p, &mut commands, lvl, &mut blockers, &mut assets, &mut images, &mut meshes, &mut materials) {
+                let turret = new_turret(i, &p, gun, &by_actor, &blockers);
+                st.turrets.push(turret);
+            }
+        }
         return;
     }
     let lvl = &level.0;
@@ -685,6 +814,10 @@ pub fn security_system(
     for (kind, tag, a, b, peer) in crate::netplay::take_sec_controls() {
         match kind {
             0 => {
+                if crate::living::active() && !mp() {
+                    control::set_camera_by(st, &tag, a > 0.5, peer);
+                    continue;
+                }
                 let mp = mp();
                 for c in st.cams.iter_mut().filter(|c| !c.gone && c.tag.eq_ignore_ascii_case(&tag)) {
                     if mp {
@@ -708,7 +841,7 @@ pub fn security_system(
     }
     let mission = MISSION.lock().map(|mut m| std::mem::take(&mut *m)).unwrap_or(false);
 
-    apply_hacks(st, hacked, lvl);
+    apply_hacks(st, hacked, lvl, player.body.location);
     apply_events(st, &events);
     apply_blasts(st, &blasts);
     if mission {
@@ -730,8 +863,39 @@ pub fn security_system(
     let mut cx = DevCx { f, lvl, world, blockers: &blockers, movers: &movers.rt, alarms: &mut alarms, sk };
 
     // ---------------------------------------------------------------- cameras
+    // A Modern deathmatch (living.rs): the level's cameras watch with the level on (Light / Full) and do nothing
+    // with it Off; a hacked one goes back to the level when its hold runs out or its owner leaves.
+    let modern = crate::living::modern_match();
+    let living = crate::living::active() && !mp();
+    let me_id = crate::deathmatch::my_id();
+    let mut level_cams = Vec::new();
     for c in st.cams.iter_mut() {
+        if modern && !c.gone {
+            if !living {
+                c.mp_safe = None;
+                if c.active {
+                    cam_untrigger(c, false);
+                }
+            } else {
+                if let Some(o) = c.mp_safe {
+                    c.own_t -= dt;
+                    if c.own_t <= 0.0 || (o != me_id && !crate::netplay::has_player(o)) {
+                        c.mp_safe = None;
+                        cam_event(c, false);
+                    }
+                }
+                if !c.active && !c.confused {
+                    cam_trigger(c, false);
+                }
+                if c.mp_safe.is_none() && c.active && !c.confused {
+                    level_cams.push(c.pos);
+                }
+            }
+        }
         camera_tick(c, &mut cx, &mut decos, &children, &part_mats);
+    }
+    if let Ok(mut v) = LEVEL_CAMS.lock() {
+        *v = level_cams;
     }
 
     // ---------------------------------------------------------------- turrets
@@ -745,6 +909,30 @@ pub fn security_system(
     };
     let mut dead_turrets: Vec<usize> = Vec::new();
     for (i, t) in st.turrets.iter_mut().enumerate() {
+        // A Modern deathmatch: the level's turrets guard against wanted players with the level on Full, a hacked
+        // one shoots its owner's rivals until its hold runs out; with the level Off or Light they stay off.
+        if modern && !t.gone && !t.confused {
+            if let Some(o) = t.mp_safe.filter(|_| living) {
+                t.own_t -= dt;
+                if t.own_t <= 0.0 || (o != me_id && !crate::netplay::has_player(o)) {
+                    t.mp_safe = None;
+                    t.mp_team = None;
+                    t.switch_t = 2.5;
+                    t.beep_t = 0.0;
+                }
+            }
+            if !living {
+                t.mp_safe = None;
+            }
+            if t.mp_safe.is_none() {
+                let on = living && crate::living::full();
+                t.disabled = !on;
+                t.active = on;
+                t.hum = on;
+                t.players_only = true;
+                t.pawns_only = false;
+            }
+        }
         if turret_tick(t, &mut cx, &pawns, &mut decos, &children, &part_mats, &mut meshes, &mut shot) {
             dead_turrets.push(i);
         }
@@ -985,8 +1173,39 @@ fn client_devices(
 }
 
 /// SecurityCamera / AutoTurretGun.HackAction for the devices bypassed this frame.
-fn apply_hacks(st: &mut Security, hacked: Vec<usize>, lvl: &dx_level::Level) {
+fn apply_hacks(st: &mut Security, hacked: Vec<usize>, lvl: &dx_level::Level, me: DVec3) {
+    // Modern living level: a hacked camera or turret is the hacker's (and his team's) for a while.
+    let living = crate::living::active() && !mp();
     for b in hacked {
+        if living {
+            let hold = crate::living::tuning().hacked_secs;
+            if let Some(c) = st.cams.iter_mut().find(|c| c.blocker == Some(b) && !c.gone) {
+                let who = nearest_player(c.pos, me);
+                c.mp_safe = Some(who);
+                c.own_t = hold;
+                cam_event(c, false);
+                c.active = true;
+                c.hum = true;
+                println!("LIVING camera {} hacked by {who}", lvl.actors[c.actor].name);
+                credit_hack(who);
+            }
+            if let Some(t) = st.turrets.iter_mut().find(|t| t.gun_blocker == b && !t.gone) {
+                let who = nearest_player(t.gun_pos, me);
+                t.mp_safe = Some(who);
+                t.mp_team = crate::deathmatch::team_of(who);
+                t.own_t = hold;
+                t.switch_t = 2.5;
+                t.beep_t = 0.0;
+                t.disabled = false;
+                t.active = true;
+                t.hum = true;
+                t.players_only = true;
+                t.pawns_only = false;
+                println!("LIVING turret {} hacked by {who}", lvl.actors[t.actor].name);
+                credit_hack(who);
+            }
+            continue;
+        }
         if let Some(c) = st.cams.iter_mut().find(|c| c.blocker == Some(b) && !c.gone) {
             // SecurityCamera.HackAction: toggle (not while EMP'd).
             if !c.confused {
@@ -1015,10 +1234,19 @@ fn apply_hacks(st: &mut Security, hacked: Vec<usize>, lvl: &dx_level::Level) {
     }
 }
 
-/// Trigger / UnTrigger by event tag for cameras, turrets and lasers ("*" = every camera and turret).
+/// Trigger / UnTrigger by event tag for cameras, turrets and lasers ("*" = every camera and turret, "*cameras" =
+/// every camera).
 fn apply_events(st: &mut Security, events: &[(String, bool)]) {
     for (tag, on) in events {
-        for c in st.cams.iter_mut().filter(|c| !c.gone && (tag == "*" || c.tag.eq_ignore_ascii_case(tag))) {
+        // "*noalarm:<Tag>": those cameras' bNoAlarm set (true) or cleared (The Nameless Mod's scripts).
+        if let Some(t) = tag.strip_prefix("*noalarm:") {
+            for c in st.cams.iter_mut().filter(|c| c.tag.eq_ignore_ascii_case(t)) {
+                c.no_alarm = *on;
+            }
+            continue;
+        }
+        // "*cameras" = every camera only (The Nameless Mod's "cameras offline" scripts).
+        for c in st.cams.iter_mut().filter(|c| !c.gone && (tag == "*" || tag == "*cameras" || c.tag.eq_ignore_ascii_case(tag))) {
             if *on {
                 cam_trigger(c, false);
             } else {
@@ -1054,6 +1282,8 @@ fn apply_blasts(st: &mut Security, blasts: &[(DVec3, f64, f32, &'static str)]) {
     for (c, r, dmg, ty) in blasts {
         if *ty == "EMP" {
             let extra = (*dmg - 15.0).max(0.0) / 5.0;
+            // Modern (counters.rs): an EMP blast near an Overwatch seat cuts its power.
+            crate::overwatch::emp(*c, *r);
             for cm in st.cams.iter_mut().filter(|x| !x.gone && x.pos.distance(*c) < *r) {
                 cm.confusion_dur += extra;
                 cm.confusion_t = 0.0;
@@ -1064,6 +1294,10 @@ fn apply_blasts(st: &mut Security, blasts: &[(DVec3, f64, f32, &'static str)]) {
             }
             for t in st.turrets.iter_mut().filter(|x| !x.gone && x.gun_pos.distance(*c) < *r) {
                 t.confusion_dur = (t.confusion_dur + extra).clamp(10.0, 30.0);
+                // Modern (counters.rs): the answer to a hacked turret is an EMP, for at least this long.
+                if crate::living::modern_match() {
+                    t.confusion_dur = t.confusion_dur.max(crate::counters::value("HackedTurret", "EMP", "disable_secs", 20.0));
+                }
                 t.confusion_t = 0.0;
                 if !t.confused {
                     t.confused = true;
@@ -1336,9 +1570,55 @@ fn camera_watch(c: &mut Cam, cx: &mut DevCx) -> (&'static str, Option<u8>, Optio
             let range = crate::smartai::camera_range(c.range);
             // (Classic multiplayer: AcquireMultiplayerTarget skips its owner and his team.)
             let me_id = crate::deathmatch::my_id();
-            let friend = mp() && c.mp_safe.is_some_and(|s| s == me_id || (crate::deathmatch::team_mode() && crate::deathmatch::allied(s, me_id)));
+            let friend = owned_mode() && c.mp_safe.is_some_and(|s| s == me_id || (crate::deathmatch::team_mode() && crate::deathmatch::allied(s, me_id)));
             let host_seen = !friend && cx.f.detectable && !cx.f.radar_trans && me.distance(c.pos) <= range && sees_player(&cx.world, &cx.f, c.pos);
-            let seen_at = if host_seen {
+            let living = crate::living::active() && !mp();
+            let seen_at = if living {
+                // Modern living level: every player it can see (the host's own and the others' bodies).
+                let mut seen: Vec<(u8, DVec3)> = Vec::new();
+                if host_seen {
+                    seen.push((me_id, me));
+                }
+                if crate::netplay::is_host() {
+                    for (id, p) in crate::netplay::remote_bodies() {
+                        let mine = c.mp_safe.is_some_and(|s| s == id || (crate::deathmatch::team_mode() && crate::deathmatch::allied(s, id)));
+                        if mine || crate::netplay::remote_aug(id, "AugRadarTrans") || p.distance(c.pos) > range {
+                            continue;
+                        }
+                        let (rp, ry) = rotator(p - c.pos);
+                        if wrap(c.rot.1 - ry).abs() < c.fov && wrap(c.rot.0 - rp).abs() < c.fov && cx.lvl.collision.trace(c.pos, p, DVec3::ZERO).fraction >= 0.999 {
+                            seen.push((id, p));
+                        }
+                    }
+                }
+                match c.mp_safe {
+                    // A hacked camera reports the rivals it sees to whoever owns it (and his team).
+                    Some(owner) => {
+                        c.ping_t -= 0.1;
+                        if c.ping_t <= 0.0 {
+                            if let Some(&(id, p)) = seen.first() {
+                                c.ping_t = crate::living::tuning().owned_ping_every;
+                                let audience = match crate::deathmatch::team_of(owner).filter(|_| crate::deathmatch::team_mode()) {
+                                    Some(t) => crate::living::Audience::Team(t),
+                                    None => crate::living::Audience::Player(owner),
+                                };
+                                crate::living::ping_for(p, id, audience);
+                            }
+                        }
+                        None
+                    }
+                    // The level's camera: heat for what it sees, the alarm for a wanted player.
+                    None => {
+                        let mut first = None;
+                        for &(id, p) in &seen {
+                            if crate::living::camera_sight(cx.lvl, id, p, 0.1) && first.is_none() {
+                                first = Some(p);
+                            }
+                        }
+                        first
+                    }
+                }
+            } else if host_seen {
                 Some(me)
             } else if crate::netplay::is_host() {
                 crate::netplay::remote_bodies().into_iter().map(|(_, p)| p).find(|p| {
@@ -1469,6 +1749,15 @@ fn turret_tick(
             t.confusion_dur = 10.0;
         }
     }
+    if owned_mode() && !mp() && t.switch_t > 0.0 {
+        // Modern living level: the switch-over beeps after a hack (as Classic's UpdateSwitch).
+        t.switch_t -= dt;
+        t.beep_t -= dt;
+        if t.beep_t <= 0.0 && t.switch_t > 0.0 {
+            crate::sound::play("DeusExSounds.Generic.TurretSwitch", t.gun_pos, 1.0, t.max_range as f32, 1.0);
+            t.beep_t = 0.75;
+        }
+    }
     if mp() {
         // AutoTurret.Tick in a net game: nobody's (or its owner gone / on another team now) = disabled; the
         // switch-over beeps (UpdateSwitch).
@@ -1512,15 +1801,21 @@ fn turret_target(t: &mut Turret, cx: &mut DevCx, pawns: &[(usize, DVec3, bool, O
     let (lvl, blockers, movers, me) = (cx.lvl, cx.blockers, cx.movers, cx.f.me);
     let (detectable, radar_trans) = (cx.f.detectable, cx.f.radar_trans);
     let mut dest = t.want;
-    if on && mp() {
+    if on && owned_mode() {
         // AcquireMultiplayerTarget: players only - not its owner, not his teammates, not with Radar Transparency
-        // on, in range and in sight; none while switching owners.
+        // on, in range and in sight; none while switching owners. (Modern living level: the level's own turret
+        // shoots wanted players only.)
+        let level_own = t.mp_safe.is_none() && !mp();
         let had = t.target;
         t.target = None;
         if !t.confused && t.switch_t <= 0.0 {
             let w = World { level: lvl, blockers: &[], ignore: None, pushable: None, movers: Some(movers) };
             let clear = |to: DVec3| w.trace(t.gun_pos, to, DVec3::ZERO).fraction >= 0.999;
-            let ok = |id: u8| t.mp_safe != Some(id) && !t.mp_safe.is_some_and(|s| crate::deathmatch::team_mode() && crate::deathmatch::allied(s, id));
+            let ok = |id: u8| {
+                t.mp_safe != Some(id)
+                    && !t.mp_safe.is_some_and(|s| crate::deathmatch::team_mode() && crate::deathmatch::allied(s, id))
+                    && (!level_own || crate::living::wanted(id))
+            };
             let me_id = crate::deathmatch::my_id();
             let mut best: Option<(f64, TurretTarget)> = None;
             if ok(me_id) && detectable && !radar_trans && !crate::computers::player_ignored() {
@@ -1718,6 +2013,9 @@ fn turret_turn_and_fire(
 /// breaking it does, beam visuals, hum / klaxon and the alarm.
 /// uc: LaserTrigger.Tick, BeamTrigger.Tick
 #[allow(clippy::too_many_arguments)]
+/// Pawns a trip mine's beam poisoned this frame (None = the player), applied by tnmworld::trip_system.
+pub static TRIP_HITS: std::sync::Mutex<Vec<Option<usize>>> = std::sync::Mutex::new(Vec::new());
+
 fn laser_tick(
     l: &mut Laser,
     cx: &mut DevCx,
@@ -1782,7 +2080,31 @@ fn laser_tick(
         // LaserTrigger / BeamTrigger.Tick return while bConfused, before any check: the flickering beam is only
         // drawn and trips nothing until the EMP wears off (GitHub issue #61 - it set the alarm off).
         let hit_now = if l.confused { None } else { hit_now };
-        if !view_only {
+        if let Some((charge, cool)) = l.trip.as_mut() {
+            // TripProj.Tick: 5 'Poison' to the pawn in the beam each time it has cooled (cooltime 0.05 s), one
+            // charge a time; out of charge it switches off for good.
+            *cool -= dt;
+            if !view_only && *cool <= 0.0 {
+                let pawn = match hit_now {
+                    Some(Broke::Player) => true,
+                    Some(Broke::Blocker(b)) => find(&cx.lvl.actors[cx.blockers.list[b].actor].props, "GroundSpeed").is_some(),
+                    None => false,
+                };
+                if pawn {
+                    *cool = 0.05;
+                    *charge -= 1;
+                    if let Ok(mut q) = TRIP_HITS.lock() {
+                        q.push(match hit_now {
+                            Some(Broke::Blocker(b)) => Some(b),
+                            _ => None,
+                        });
+                    }
+                    if *charge < 0 {
+                        l.on = false;
+                    }
+                }
+            }
+        } else if !view_only {
             laser_broken(l, cx, ph, hit_now);
         }
         l.last_hit = hit_now;
@@ -2144,13 +2466,19 @@ fn fire(
     }
     let at = start + (end - start) * f;
     // A shell casing out of the side, PistolFire, the muzzle flash (0.1 s), and noise.
-    let side = rotator_axes([0, (t.rot.1 - 16384.0).round() as i32, 0]);
-    shells.0.push((
-        "ShellCasing",
-        start,
-        DVec3::new(side[0][0] as f64, side[0][1] as f64, side[0][2] as f64) * 100.0,
-    ));
-    crate::sound::play("DeusExSounds.Weapons.PistolFire", start, 1.0, 1600.0, 1.0);
+    // (tnmLaserAutoTurret.Fire: no casing, LaserFire, a blue beam for laserDuration - drawn as a tracer along it.)
+    if t.laser {
+        crate::sound::play("TNM.Weapons.LaserFire", start, 1.0, 1600.0, 1.0);
+        crate::impacts::tracer(start, end, at);
+    } else {
+        let side = rotator_axes([0, (t.rot.1 - 16384.0).round() as i32, 0]);
+        shells.0.push((
+            "ShellCasing",
+            start,
+            DVec3::new(side[0][0] as f64, side[0][1] as f64, side[0][2] as f64) * 100.0,
+        ));
+        crate::sound::play("DeusExSounds.Weapons.PistolFire", start, 1.0, 1600.0, 1.0);
+    }
     noises.0.push(crate::stealth::Noise {
         pos: start,
         volume: 1.0,
@@ -2164,16 +2492,18 @@ fn fire(
         println!("TURRET fire at {:.0?} player_hit={} frac={:.3}", at, player_hit, f);
     }
     // A tracer half the time (when the shot goes more than 250 units).
-    if rnd(&mut t.seed) < 0.5 {
+    if !t.laser && rnd(&mut t.seed) < 0.5 {
         crate::impacts::tracer(start, end, at);
     }
     let dir = (end - start).normalize_or_zero();
     if player_hit {
         // In a net game the turret's owner gets the kill (AutoTurret.Fire: attacker = safetarget).
-        if let Some(owner) = t.mp_safe.filter(|_| mp()) {
+        if let Some(owner) = t.mp_safe.filter(|_| owned_mode()) {
             crate::netplay::note_hurt_by(owner);
+        } else {
+            crate::living::hurt_by_staff();
         }
-        ph.damage(t.damage, "AutoShot", crate::ai::player_offset(player_cyl.center, player_yaw, at));
+        ph.damage(t.damage, if t.laser { "Burned" } else { "AutoShot" }, crate::ai::player_offset(player_cyl.center, player_yaw, at));
         // A spark where it hits and the player bleeds (SpawnBlood: pawns that aren't robots).
         crate::impacts::spark(at, -dir);
         blood.0.push((at - dir, dir));
@@ -2211,19 +2541,19 @@ fn fire(
             if find(&a.props, "GroundSpeed").is_some() {
                 // The pawn it meant to shoot blames the player (attacker = GetPlayerPawn()); in a net game its
                 // owner (safetarget), nobody's = the world's.
-                let (attacker, world) = match t.mp_safe.filter(|_| mp()) {
+                let (attacker, world) = match t.mp_safe.filter(|_| owned_mode()) {
                     Some(o) if o == crate::deathmatch::my_id() => (None, false),
                     Some(o) => match crate::netplay::body_blocker(o) {
                         Some(bb) => (Some(bb), false),
                         None => (None, true),
                     },
-                    None if mp() => (None, true),
+                    None if owned_mode() => (None, true),
                     None => (None, false),
                 };
                 pawn_hits.0.push(crate::damage::PawnHit { world,
                     blocker: b,
                     damage: t.damage,
-                    damage_type: "AutoShot",
+                    damage_type: if t.laser { "Burned" } else { "AutoShot" },
                     hit_loc: at,
                     attacker,
                     attacker_pos: start,
@@ -2303,9 +2633,18 @@ fn init(
                 st.cams.push(cam);
             }
             "AutoTurret" => new_guns.push((i, "AutoTurretGun")),
+            // The Nameless Mod (tnmLaserAutoTurret.PreBeginPlay: its own gun class).
+            c if crate::tnmmode::active() && c.eq_ignore_ascii_case("tnmLaserAutoTurret") => new_guns.push((i, "tnmLaserAutoTurretGun")),
             "AutoTurretSmall" => new_guns.push((i, "AutoTurretGunSmall")),
             "LaserTrigger" | "BeamTrigger" => {
                 let laser = new_laser(i, &class, &p, alarms, &mesh_entity);
+                st.lasers.push(laser);
+            }
+            // The Nameless Mod's placed trip mines (TripProj.Tick: a beam along its facing).
+            c if crate::tnmmode::active() && c.eq_ignore_ascii_case("TripProj") => {
+                let mut laser = new_laser(i, "LaserTrigger", &p, alarms, &mesh_entity);
+                laser.no_alarm = true;
+                laser.trip = Some((fv(&p, "Charge", 15.0) as i32, 0.0));
                 st.lasers.push(laser);
             }
             _ => {}
@@ -2319,6 +2658,7 @@ fn init(
             continue;
         };
         let mut turret = new_turret(i, &p, gun, &by_actor, blockers);
+        turret.laser = gun_class == "tnmLaserAutoTurretGun";
         if crate::deathmatch::classic() && crate::deathmatch::versus() && crate::deathmatch::is_dm_map(&lvl.name) {
             mp_turret_setup(&mut turret, &lvl.actors[i].class);
         }
@@ -2434,6 +2774,8 @@ fn new_camera(
         msg_off: { let m = sv(&d, "msgDeactivated"); if m.is_empty() { "Camera deactivated".into() } else { m } },
         net_lens: 0,
         mp_safe: None,
+        own_t: 0.0,
+        ping_t: 0.0,
     }
 }
 
@@ -2471,6 +2813,7 @@ fn new_laser(i: usize, class: &str, p: &[Property], alarms: &mut Alarms, mesh_en
         seek: pos,
         gone: false,
         beam,
+        trip: None,
     }
 }
 
@@ -2503,7 +2846,7 @@ fn spawn_gun(
     let base_loc = loc_of(p);
     let base_rot = rot_of(p);
     let base_h = fv(p, "CollisionHeight", 20.2);
-    let gd = assets.classes.defaults(gun_class);
+    let gd = assets.classes.defaults(gun_class).to_vec();
     let gun_h = fv(&gd, "CollisionHeight", 9.1);
     let ax = rotator_axes(base_rot);
     let up = DVec3::new(ax[2][0] as f64, ax[2][1] as f64, ax[2][2] as f64);
@@ -2641,12 +2984,14 @@ fn new_turret(i: usize, p: &[Property], gun: GunSpawn, by_actor: &HashMap<usize,
         muzzle: None,
         gone: false,
         seed,
+        laser: false,
         net_lens: 0,
         shots: 0,
         mp_safe: None,
         mp_team: None,
         switch_t: 0.0,
         beep_t: 0.0,
+        own_t: 0.0,
     }
 }
 
@@ -2667,6 +3012,51 @@ fn mp_turret_setup(t: &mut Turret, class: &str) {
 pub mod control {
     use super::*;
 
+    /// A camera as the Overwatch console shows it.
+    #[derive(Clone, Debug)]
+    pub struct CamView {
+        pub tag: String,
+        pub name: String,
+        pub pos: DVec3,
+        pub pitch: f64,
+        pub yaw: f64,
+        pub active: bool,
+        pub owner: Option<u8>,
+    }
+
+    /// Every camera still there.
+    pub fn cameras(st: &Security, lvl: &dx_level::Level) -> Vec<CamView> {
+        st.cams
+            .iter()
+            .filter(|c| !c.gone)
+            .map(|c| CamView {
+                tag: c.tag.clone(),
+                name: lvl.actors.get(c.actor).map(|a| a.name.clone()).unwrap_or_default(),
+                pos: c.pos,
+                pitch: c.rot.0,
+                yaw: c.rot.1,
+                active: c.active,
+                owner: c.mp_safe,
+            })
+            .collect()
+    }
+
+    /// A turret as the Overwatch console shows it: tag, where, on (not disabled), whose.
+    pub fn turrets(st: &Security) -> Vec<(String, DVec3, bool, Option<u8>)> {
+        st.turrets.iter().filter(|t| !t.gone).map(|t| (t.tag.clone(), t.gun_pos, !t.disabled && t.active, t.mp_safe)).collect()
+    }
+
+    /// Host: the switched-on cameras of the level (or of `owner`) that see this point - its eye, range and cone.
+    pub fn cameras_see(st: &Security, lvl: &dx_level::Level, at: DVec3, owner: u8) -> bool {
+        st.cams.iter().filter(|c| !c.gone && c.active && !c.confused && c.mp_safe.is_none_or(|o| o == owner)).any(|c| {
+            if at.distance(c.pos) > crate::smartai::camera_range(c.range) {
+                return false;
+            }
+            let (rp, ry) = rotator(at - c.pos);
+            wrap(c.rot.1 - ry).abs() < c.fov && wrap(c.rot.0 - rp).abs() < c.fov && lvl.collision.trace(c.pos, at, DVec3::ZERO).fraction >= 0.999
+        })
+    }
+
     /// A camera's state by tag: (exists, active).
     pub fn camera(st: &Security, tag: &str) -> Option<bool> {
         st.cams.iter().find(|c| !c.gone && c.tag.eq_ignore_ascii_case(tag)).map(|c| c.active)
@@ -2684,10 +3074,20 @@ pub mod control {
 
     /// The same by player `owner` (DeusExPlayer.ToggleCameraState: switching it on makes it his, MakeCameraAlly).
     pub fn set_camera_by(st: &mut Security, tag: &str, on: bool, owner: u8) {
-        let mp = mp();
+        let mp = owned_mode();
+        let living = crate::living::active() && !super::mp();
         for c in st.cams.iter_mut().filter(|c| !c.gone && c.tag.eq_ignore_ascii_case(tag)) {
             if mp {
                 c.mp_safe = on.then_some(owner);
+            }
+            // Modern living level: his for a while, then the level's again (switching it off hands it back now).
+            if living {
+                c.own_t = if on { crate::living::tuning().hacked_secs } else { 0.0 };
+                if !on {
+                    c.mp_safe = None;
+                    cam_trigger(c, true);
+                    continue;
+                }
             }
             if on {
                 cam_trigger(c, true);
@@ -2743,8 +3143,12 @@ pub mod control {
     /// The same by player `owner` (the host, for a joiner's computer). In a Classic match the turret becomes
     /// his (DeusExPlayer.SetTurretTrackMode: SetSafeTarget + team).
     pub fn set_turret_by(st: &mut Security, tag: &str, mode: u8, owner: u8) {
-        let mp = mp();
+        let mp = owned_mode();
+        let living = crate::living::active() && !super::mp();
         for t in st.turrets.iter_mut().filter(|t| !t.gone && t.tag.eq_ignore_ascii_case(tag)) {
+            if living {
+                t.own_t = if mode == 0 { 0.0 } else { crate::living::tuning().hacked_secs };
+            }
             if mp {
                 if mode == 0 {
                     t.mp_safe = None;

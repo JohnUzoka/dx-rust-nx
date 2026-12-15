@@ -326,6 +326,7 @@ const SPEECH_BUDGET: usize = 64 << 20;
 
 fn is_speech(path: &str) -> bool {
     path.len() >= 14 && path[..14].eq_ignore_ascii_case("DeusExConAudio")
+        || path.len() >= 9 && path[..9].eq_ignore_ascii_case("TNMConvos") && crate::util::contains_ci(path, "Audio")
 }
 
 fn clip_bytes(c: &Option<Arc<Clip>>) -> usize {
@@ -606,16 +607,51 @@ pub struct SoundState {
     actor_ambients: Option<Vec<ActorAmbient>>,
     /// Another song playing over the level's (the credits / quotes music): dynamic music waits.
     other_song: Option<imsim_audio::Song>,
+    /// An Ogg track asked for by name (The Nameless Mod's credits): decoding, then playing until set_music(None).
+    other_ogg: Option<(crate::tnmmode::Decoded, bool)>,
+    /// The Nameless Mod's music player: (intro, song, seconds in, started), while its window holds the music.
+    juke: Option<(Option<crate::tnmmode::Decoded>, crate::tnmmode::Decoded, f32, bool)>,
+    juke_on: bool,
     /// Enhancements (audiofx.rs): occlusion cache, when the room was last measured, the HQ setting sent.
     occl: crate::audiofx::Occluder,
     room_t: f32,
     hq_sent: Option<bool>,
     /// The zone echo last sent to the mixer.
     echo_sent: Option<Option<imsim_audio::EchoParams>>,
+    /// The Nameless Mod's Ogg music (tnmmode.rs) instead of the level's tracker song: the tracks, the one asked
+    /// for while it decodes, whether the conversation track is on.
+    ogg: Option<crate::tnmmode::OggMusic>,
+    ogg_want: Option<(crate::tnmmode::Track, Transition)>,
+    ogg_convo: bool,
 }
 
 /// ClientSetMusic with another song (Some(package.name)) or back to the level's song and section (None).
 static MUSIC_REQ: Mutex<Option<Option<String>>> = Mutex::new(None);
+
+/// The music player (jukebox.rs) asks for a song, a stop, or the map's own music back.
+pub enum JukeReq {
+    /// Intro file (may be empty), song file, seconds into it.
+    Play(String, String, f32),
+    Stop,
+    Release,
+}
+static JUKE: Mutex<Vec<JukeReq>> = Mutex::new(Vec::new());
+
+pub fn juke(r: JukeReq) {
+    if let Ok(mut q) = JUKE.lock() {
+        q.push(r);
+    }
+}
+
+/// A clip from `secs` on (DXOgg's SetCurrentOgg start position).
+fn clip_from(c: &Arc<imsim_audio::Clip>, secs: f32) -> Arc<imsim_audio::Clip> {
+    if secs <= 0.0 {
+        return c.clone();
+    }
+    let ch = c.channels.max(1) as usize;
+    let at = ((secs * c.rate as f32) as usize * ch).min(c.data.len());
+    Arc::new(imsim_audio::Clip { data: c.data[at..].to_vec(), channels: c.channels, rate: c.rate, loop_range: None })
+}
 
 pub fn set_music(song: Option<&str>) {
     if let Ok(mut m) = MUSIC_REQ.lock() {
@@ -688,9 +724,10 @@ fn build_state(audio: Audio, level: &dx_level::Level, root: &std::path::Path) ->
         warm.reverse();
         prefetch(warm);
     }
+    let ogg = crate::tnmmode::OggMusic::from_level(level);
     let (mut song, default_section) = match &level.song {
-        Some((path, sec)) => (bank.song(path), *sec),
-        None => (None, 0),
+        Some((path, sec)) if ogg.is_none() => (bank.song(path), *sec),
+        _ => (None, 0),
     };
     // Load the sections UpdateDynamicMusic switches between now, so a fight doesn't hitch.
     if let Some(s) = song.as_mut() {
@@ -725,10 +762,16 @@ fn build_state(audio: Audio, level: &dx_level::Level, root: &std::path::Path) ->
         time: 0.0,
         actor_ambients: None,
         other_song: None,
+        other_ogg: None,
+        juke: None,
+        juke_on: false,
         occl: Default::default(),
         room_t: 0.0,
         hq_sent: None,
         echo_sent: None,
+        ogg,
+        ogg_want: None,
+        ogg_convo: false,
     }
 }
 
@@ -1105,6 +1148,9 @@ pub fn sound_system(
 
     if let Some(req) = MUSIC_REQ.lock().ok().and_then(|mut m| m.take()) {
         match req {
+            Some(path) if path.starts_with("ogg:") => {
+                st.other_ogg = crate::tnmmode::decode_ogg_file(&path[4..]).map(|d| (d, false));
+            }
             Some(path) => {
                 st.other_song = st.bank.song(&path);
                 if let Some(m) = st.other_song.as_mut().and_then(|s| s.section(0)) {
@@ -1112,6 +1158,10 @@ pub fn sound_system(
                 }
             }
             None => {
+                if st.other_ogg.take().is_some() {
+                    st.audio.stop_music(Transition::FastFade);
+                    st.ogg_want = Some((crate::tnmmode::Track::Ambient, Transition::FastFade));
+                }
                 if st.other_song.take().is_some() {
                     let sec = if st.saved_section == 255 { st.default_section } else { st.saved_section } as usize;
                     play_section(st, sec, Transition::FastFade);
@@ -1119,11 +1169,84 @@ pub fn sound_system(
             }
         }
     }
+    // The music player: its song while its window is up (tnmPlayMusicWindow.PlaySong / StopPlayback), then the
+    // map's ambient track again with a fade (DestroyWindow).
+    // uc: tnmPlayMusicWindow.PlaySong, tnmPlayMusicWindow.DestroyWindow
+    for r in JUKE.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default() {
+        match r {
+            JukeReq::Play(intro, song, at) => {
+                st.juke_on = true;
+                let i = (!intro.is_empty() && !intro.eq_ignore_ascii_case("Blank.ogg")).then(|| crate::tnmmode::decode_ogg_file(&intro)).flatten();
+                st.juke = crate::tnmmode::decode_ogg_file(&song).map(|m| (i, m, at, false));
+            }
+            JukeReq::Stop => {
+                st.juke_on = true;
+                st.juke = None;
+                st.audio.stop_music(Transition::Instant);
+            }
+            JukeReq::Release => {
+                if st.juke_on {
+                    st.juke_on = false;
+                    st.juke = None;
+                    st.audio.stop_music(Transition::Fade);
+                    st.ogg_want = Some((crate::tnmmode::Track::Ambient, Transition::Fade));
+                }
+            }
+        }
+    }
+    if st.juke_on {
+        if let Some((intro, main, at, started)) = st.juke.as_mut() {
+            let ready = |d: &crate::tnmmode::Decoded| d.lock().ok().and_then(|s| s.clone());
+            let main_ready = ready(main);
+            let intro_ready = intro.as_ref().map(ready);
+            if !*started && main_ready.is_some() && intro_ready.as_ref().is_none_or(|i| i.is_some()) {
+                *started = true;
+                let intro_clip = intro_ready.flatten().flatten();
+                if let Some(m) = main_ready.flatten() {
+                    // The start position runs through the intro first.
+                    let (ic, mc) = match intro_clip {
+                        Some(i) if *at < i.duration() => (Some(clip_from(&i, *at)), m),
+                        Some(i) => (None, clip_from(&m, *at - i.duration())),
+                        None => (None, clip_from(&m, *at)),
+                    };
+                    st.audio.play_music_clips(ic, mc, Transition::Instant);
+                }
+            }
+        }
+        return;
+    }
+    if let Some((slot, started)) = st.other_ogg.as_mut() {
+        if !*started {
+            if let Some(done) = slot.lock().ok().and_then(|s| s.clone()) {
+                *started = true;
+                if let Some(clip) = done {
+                    st.audio.play_music_clips(None, clip, Transition::FastFade);
+                }
+            }
+        }
+        return;
+    }
     if st.other_song.is_some() {
         return;
     }
-    // Music: UpdateDynamicMusic.
-    if st.song.is_none() {
+    // A mission script renamed the manager's files (tnmMission23 ReverseMusic / UnReverseMusic): SetCurrentOgg
+    // with MTRAN_FastFade on the new ambient track.
+    if let Some(f) = crate::tnmmode::take_retrack() {
+        if let Some(ogg) = st.ogg.as_mut() {
+            ogg.retrack(&f);
+            st.ogg_want = Some((crate::tnmmode::Track::Ambient, Transition::FastFade));
+        }
+    }
+    // Music: UpdateDynamicMusic (The Nameless Mod: TNMOggMusicManager's Ogg tracks, started once decoded).
+    if let (Some((tr, t)), Some(ogg)) = (st.ogg_want, st.ogg.as_mut()) {
+        if let Some((intro, main)) = ogg.ready(tr) {
+            st.audio.play_music_clips(intro, main, t);
+            st.ogg_want = None;
+        } else if !ogg.has(tr) {
+            st.ogg_want = None;
+        }
+    }
+    if st.song.is_none() && st.ogg.is_none() {
         return;
     }
     if !st.started {
@@ -1137,6 +1260,19 @@ pub fn sound_system(
         play_section(st, 1, Transition::Fade);
         st.mode = MusicMode::Dying;
         return;
+    }
+    // TNMOggMusicManager: its conversation track while a conversation plays (back to the ambient one after).
+    if st.ogg.as_ref().is_some_and(|o| o.has(crate::tnmmode::Track::Conversation)) {
+        let talking = crate::consys::third_person();
+        if talking != st.ogg_convo {
+            st.ogg_convo = talking;
+            st.ogg_want = Some((if talking { crate::tnmmode::Track::Conversation } else { crate::tnmmode::Track::Ambient }, Transition::Fade));
+            st.mode = MusicMode::Ambient;
+            st.saved_section = 255;
+        }
+        if talking {
+            return;
+        }
     }
     st.check_timer += dt;
     st.change_timer += dt;
@@ -1387,6 +1523,16 @@ pub fn key_of(s: &str) -> u64 {
 
 /// ClientSetMusic(Level.Song, section, ...): start that song section with the given transition.
 fn play_section(st: &mut SoundState, section: usize, t: Transition) {
+    if st.ogg.is_some() {
+        use crate::tnmmode::Track;
+        let tr = match section {
+            3 => Track::Combat,
+            1 => Track::Death,
+            _ => Track::Ambient,
+        };
+        st.ogg_want = Some((tr, t));
+        return;
+    }
     let Some(song) = st.song.as_mut() else { return };
     if let Some(m) = song.section(section).or_else(|| song.section(0)) {
         st.audio.play_music(m, t);

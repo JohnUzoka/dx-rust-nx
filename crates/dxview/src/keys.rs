@@ -47,6 +47,15 @@ pub fn give(id: &str, desc: &str) -> String {
     format!("{desc} added to Nano Key Ring")
 }
 
+/// A mission script gives a pawn (by Tag or BindName) a nanokey to hand over or be searched for.
+pub fn give_pawn_key(pawn: &str, id: &str, desc: &str) {
+    if let Ok(mut c) = CARRIED.lock() {
+        if !c.iter().any(|(t, k, _)| t.eq_ignore_ascii_case(pawn) && k.eq_ignore_ascii_case(id)) {
+            c.push((pawn.to_string(), id.to_string(), desc.to_string()));
+        }
+    }
+}
+
 /// PickupDistributor: what the level's pawns carry.
 pub fn set_carried(list: &[(String, String, String)]) {
     if let Ok(mut c) = CARRIED.lock() {
@@ -71,6 +80,18 @@ pub fn take_carried(pawn: &str) -> Option<(String, String)> {
         c.remove(i)
     };
     Some((k.1, k.2))
+}
+
+/// A pawn's nano key thrown out where it was (The Nameless Mod's ban): a NanoKey pickup with its KeyID.
+pub fn drop_world(id: &str, desc: &str, at: glam::DVec3) {
+    use unreal_pkg::props::{Property, Value};
+    let props = vec![
+        Property { name: "KeyID".into(), index: 0, value: Value::Name(id.to_string()) },
+        Property { name: "Description".into(), index: 0, value: Value::Str(desc.to_string()) },
+    ];
+    if let Ok(mut q) = crate::missions::tnm::ITEMS.lock() {
+        q.push(("NanoKey".to_string(), at, props));
+    }
 }
 
 /// A new map is going in (loader.rs): this module's state of the map being left.

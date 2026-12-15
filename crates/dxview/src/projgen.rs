@@ -26,6 +26,15 @@ use unreal_pkg::props::{find, Property, Value};
 static INBOX: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
 static BARREL_HITS: Mutex<Vec<(usize, usize, bool)>> = Mutex::new(Vec::new());
 
+/// Generators set spewing or not by a mission script (whatever state they're in).
+static SETS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+
+pub fn set_spewing(tag: &str, on: bool) {
+    if let Ok(mut q) = SETS.lock() {
+        q.push((tag.to_string(), on));
+    }
+}
+
 pub fn event(name: &str, on: bool) {
     if let Ok(mut q) = INBOX.lock() {
         q.push((name.to_string(), on));
@@ -121,6 +130,8 @@ struct ProjGen {
     spew_time: f32,
     wait_time: f32,
     random: bool,
+    /// LavaSpitter: pitch thrown +-45 degrees, speed x 0.5..1.5.
+    lava: bool,
     check: f32,
     num: i32,
     only_once: bool,
@@ -223,7 +234,10 @@ pub fn projgen_system(
         for (i, a) in lvl.actors.iter().enumerate() {
             let p = &a.props;
             let tag = name_at(p, "Tag", 0);
-            match a.class.as_str() {
+            // (The Nameless Mod's LavaSpitter is a ProjectileGenerator that throws within 45 degrees of its aim at
+            // half to one and a half times the speed.)
+            let lava = crate::tnmmode::active() && a.class.eq_ignore_ascii_case("LavaSpitter");
+            match if lava { "ProjectileGenerator" } else { a.class.as_str() } {
                 "ProjectileGenerator" => {
                     let triggered = bl(p, "bTriggered", false);
                     st.gens.push(ProjGen {
@@ -237,6 +251,7 @@ pub fn projgen_system(
                         spew_time: fl(p, "spewTime", 0.0),
                         wait_time: fl(p, "WaitTime", 0.0),
                         random: bl(p, "bRandomEject", false),
+                        lava,
                         check: fl(p, "checkTime", 0.25),
                         num: fl(p, "numPerSpawn", 1.0) as i32,
                         only_once: bl(p, "bOnlyOnce", false),
@@ -327,6 +342,11 @@ pub fn projgen_system(
     let pc = player.body.location;
 
     // ---- events
+    for (tag, on) in SETS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default() {
+        for g in st.gens.iter_mut().filter(|g| g.tag.eq_ignore_ascii_case(&tag)) {
+            g.spewing = on;
+        }
+    }
     for (name, on) in &inbox {
         for g in st.gens.iter_mut().filter(|g| !g.tag.is_empty() && g.tag.eq_ignore_ascii_case(name)) {
             // ProjectileGenerator.Trigger (UnTrigger does nothing).
@@ -414,8 +434,7 @@ pub fn projgen_system(
                         track: None,
                         track_at: None,
                         speed: None,
-                        ownerless: true,
-                    });
+                        ownerless: true, legendary: 0 });
                 }
             }
             continue;
@@ -438,6 +457,7 @@ pub fn projgen_system(
                 spew_time: 0.0,
                 wait_time: 0.0,
                 random: true,
+                lava: false,
                 check: 0.5,
                 num: 1,
                 only_once: false,
@@ -571,7 +591,18 @@ pub fn projgen_system(
         let mut tv = time_val;
         for _ in 0..count {
             for _ in 0..st.gens[gi].num.max(0) {
-                let (dir, speed) = if st.gens[gi].random {
+                let (dir, speed) = if st.gens[gi].lava {
+                    // LavaSpitter.Tick: bRandomEject = VRand(), else the pitch +-8192; speed x (FRand() + 0.5).
+                    let d = if st.gens[gi].random {
+                        st.vrand()
+                    } else {
+                        let d0 = st.gens[gi].dir;
+                        let yaw = d0.y.atan2(d0.x);
+                        let pitch = d0.z.atan2(d0.truncate().length()) + (st.rand() - 0.5) * std::f64::consts::FRAC_PI_2;
+                        DVec3::new(pitch.cos() * yaw.cos(), pitch.cos() * yaw.sin(), pitch.sin())
+                    };
+                    (d, st.gens[gi].eject * (st.rand() + 0.5))
+                } else if st.gens[gi].random {
                     let d = st.vrand();
                     (d, st.gens[gi].eject * st.rand())
                 } else {
@@ -590,8 +621,7 @@ pub fn projgen_system(
                     track: None,
                     track_at: None,
                     speed: Some(speed),
-                    ownerless: true,
-                });
+                    ownerless: true, legendary: 0 });
             }
             tv += check;
         }

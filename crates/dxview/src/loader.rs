@@ -88,6 +88,7 @@ fn start_prefetch(root: std::path::PathBuf, map: &str) {
         mm.push_str(".dx");
     }
     let _ = std::thread::Builder::new().name("level-prefetch".into()).spawn(move || {
+        crate::tnmmode::before_load();
         let r = dx_level::load_level(&root, &mm).map(|l| (l, crate::player_params(&root)));
         let _ = tx.send(r);
     });
@@ -195,6 +196,7 @@ fn prefetch_tick(world: &mut World) {
 
 /// Go to `map` (file name; ".dx" added if missing).
 pub fn request(map: &str, goal: Goal) {
+    crate::platform::note_mem(&format!("map requested: {map}"));
     // Multiplayer: a joiner goes where the host goes, and only then; the host takes everyone along.
     if matches!(goal, Goal::Travel(_)) && !crate::netplay::may_travel() {
         return;
@@ -287,6 +289,8 @@ pub fn loader_system(world: &mut World) {
             Goal::NewGame(_) => {
                 crate::augmentique::new_game();
                 crate::perks::new_game();
+                crate::computers::tnm_accounts_reset();
+                crate::trestkon::new_game(map.to_ascii_lowercase().starts_with("25_tnmtraining"));
                 // A deathmatch map: the deathmatch character's outfit and weapon skins go back on.
                 if crate::deathmatch::versus() && crate::deathmatch::is_dm_map(&map) {
                     if let Some(c) = crate::dmchar::current() {
@@ -297,6 +301,8 @@ pub fn loader_system(world: &mut World) {
             Goal::Load(s) => {
                 crate::augmentique::restore(s.global.augmentique.clone());
                 crate::perks::restore(&s.global.perks);
+                crate::computers::tnm_accounts_restore(&s.global.tnm_atm);
+                crate::trestkon::restore(&s.global.trestkon);
             }
             _ => {}
         }
@@ -339,7 +345,10 @@ pub fn loader_system(world: &mut World) {
         let m = map.clone();
         let _ = std::thread::Builder::new().name("level-load".into()).spawn(move || {
             let t0 = std::time::Instant::now();
+            crate::platform::note_mem(&format!("reading {m}"));
+            crate::tnmmode::before_load();
             let r = dx_level::load_level(&root, &m).map(|l| (l, crate::player_params(&root)));
+            crate::platform::note_mem(&format!("read {m} in {:.1} s{}", t0.elapsed().as_secs_f32(), if r.is_err() { " (failed)" } else { "" }));
             crate::prof::hitch_note(&format!("level load {m}"), t0.elapsed().as_secs_f64() * 1000.0);
             // Developer aid: DXVIEW_LOAD_DELAY=<secs> holds the loading screen up longer (to look at it).
             if let Some(d) = env_val!("DXVIEW_LOAD_DELAY").map(str::to_owned).and_then(|v| v.parse::<f32>().ok()) {
@@ -396,13 +405,22 @@ fn protected(world: &World, e: Entity) -> bool {
 }
 
 fn swap(world: &mut World, map: String, goal: Goal, mut level: dx_level::Level, params: (imsim_core::movement::MoveParams, f64, f64)) {
-    crate::platform::note(&format!("map {map}"));
+    crate::platform::note_mem(&format!("building {map}"));
     // What travels with the player, from the map being left.
     if matches!(goal, Goal::Travel(_)) {
         // MissionScript.PreTravel of the map being left.
+        // Placed actors still in the world (not destroyed or taken): The Nameless Mod remembers some across maps.
+        let present: std::collections::HashSet<usize> = {
+            let mut q = world.query::<&crate::actors::MeshActorRef>();
+            let lvl = &world.resource::<crate::LevelRes>().0;
+            q.iter(world).filter_map(|r| lvl.mesh_actors.get(r.0).map(|m| m.actor)).collect()
+        };
         world.resource_scope(|world, mut flags: Mut<crate::ai::GameFlags>| {
             let lvl = &world.resource::<crate::LevelRes>().0;
-            crate::missions::pre_travel_current(&mut flags.0, lvl);
+            let movers = world.resource::<crate::movers::Movers>();
+            let meshed: std::collections::HashSet<usize> = lvl.mesh_actors.iter().map(|m| m.actor).collect();
+            let present = |a: usize| if meshed.contains(&a) { present.contains(&a) } else { !crate::triggers::spent(a) };
+            crate::missions::pre_travel_current(&mut flags.0, lvl, movers, &present);
         });
     }
     let carry = matches!(goal, Goal::Travel(_)).then(|| crate::save::capture_travel(world));
@@ -447,6 +465,7 @@ fn swap(world: &mut World, map: String, goal: Goal, mut level: dx_level::Level, 
     let arrive = match goal {
         Goal::NewGame(ng) => {
             crate::stamina::refill();
+            crate::tnmpower::clear();
             crate::save::new_game();
             crate::travel::set_session(ng);
             crate::achievements::character_changed();
@@ -457,6 +476,7 @@ fn swap(world: &mut World, map: String, goal: Goal, mut level: dx_level::Level, 
             }
         }
         Goal::Load(s) => {
+            crate::tnmpower::clear();
             crate::save::prepare_load(&s);
             crate::save::Arrive::Load(s)
         }
@@ -480,17 +500,40 @@ fn swap(world: &mut World, map: String, goal: Goal, mut level: dx_level::Level, 
     world.insert_resource(crate::LevelRes(level));
     crate::sound::relevel(world);
     GEN.fetch_add(1, Ordering::Relaxed);
+    crate::platform::note("setting the map up");
     world.run_schedule(LevelSetup);
     crate::save::begin_level(arrive);
     world.resource_mut::<Time<Virtual>>().unpause();
     println!("loader: {map} built");
+    crate::platform::note_mem(&format!("{map} built"));
 }
 
 /// Module-level state of the map being left (queues, per-map tables, open windows). What travels with the player
 /// is put back afterwards from the captured save.
 fn reset_modules() {
+    crate::mech::reset_level();
+    crate::reskin::reset_level();
+    crate::tnmpuzzle::reset_level();
+    crate::tnmcheats::reset_level();
+    crate::tnmpawn::reset_cheats();
+    crate::tnminvasion::reset_level();
+    crate::warpzone::reset_level();
+    crate::staring::reset_level();
+    crate::fade::reset_level();
+    crate::tnmbonus::reset_level();
+    crate::tnmconsole::reset_level();
+    crate::tnmconsole::reset_world();
+    crate::tnmaugs::reset_level();
+    crate::frobui::reset_level();
+    crate::tnmtriggers::reset_level();
+    crate::carry::set_carried_bind("");
+    crate::devices::reset_events();
+    crate::destruct::reset_vulnerable();
     crate::netplay::reset_level();
     crate::deathmatch::reset_level();
+    crate::living::reset_level();
+    crate::cards::reset_level();
+    crate::downed::reset_level();
     crate::mphud::reset_level();
     crate::info::reset_level();
     crate::zones::reset_level();
@@ -625,6 +668,7 @@ pub fn settling() -> bool {
 pub fn settle_system(mut seen: Local<u64>, mut paused_by_us: Local<bool>, mut time: ResMut<Time<Virtual>>) {
     if generation() != *seen {
         *seen = generation();
+        crate::platform::note("first frame on the new map");
         let settle = !env_on!("DXVIEW_NO_SETTLE");
         if let Ok(mut a) = SETTLED_AT.lock() {
             *a = (!settle).then(std::time::Instant::now);
@@ -649,6 +693,7 @@ pub fn settle_system(mut seen: Local<u64>, mut paused_by_us: Local<bool>, mut ti
                 *a = Some(std::time::Instant::now());
             }
             crate::prof::mem_mark("map settled");
+            crate::platform::note_mem(&format!("map settled after {age:.1} s"));
         }
     }
     let on = g.is_some();
@@ -829,6 +874,31 @@ fn dev_goto(world: &mut World) {
             world.resource_mut::<crate::pickups::FrobRequest>().0 = true;
             return;
         }
+        // "secs;<ActorName>;knockout": that pawn is knocked out (uniform tests); "secs;<ActorName>;strip": the player
+        // takes his uniform, as Use on the body would (uniforms.rs); "secs;<n>;lockdown": seal sector n (lockdown.rs).
+        Some("knockout") => {
+            crate::ai::world_req(crate::ai::WorldReq::KnockOut(crate::ai::Sel::Pick { class: None, tag: Some(map.to_string()), bind: None }));
+            println!("GOTO knockout {map}");
+            return;
+        }
+        Some("strip") => {
+            let lvl = &world.resource::<crate::LevelRes>().0;
+            let target = lvl.actors.iter().position(|a| a.name.eq_ignore_ascii_case(map)).map(|i| (i, lvl.actors[i].class.clone()));
+            if let Some((i, class)) = target {
+                let ko = world.query::<&crate::ai::Npc>().iter(world).find(|n| n.actor == i).map(|n| n.knocked_out && n.state == crate::ai::NpcState::Dead);
+                let mut hud = world.resource_mut::<crate::movers::HudMessage>();
+                let took = crate::uniforms::try_take(i, &class, ko.unwrap_or(false), &mut hud);
+                println!("GOTO strip {map}: knocked out {ko:?}, took {took}");
+            }
+            return;
+        }
+        Some("lockdown") => {
+            if let Ok(i) = map.parse::<u8>() {
+                crate::lockdown::ask(i);
+                println!("GOTO lockdown {i}");
+            }
+            return;
+        }
         // "secs;;gunshot": a pistol shot's noise from the player (AI fight tests: wakes the guards that hear it).
         Some("gunshot") => {
             let at = world.resource::<crate::Player>().body.location;
@@ -855,6 +925,18 @@ fn dev_goto(world: &mut World) {
             }
             return;
         }
+        // "secs;<ActorName>;near": the player is moved beside that actor (conversation tests).
+        Some("near") => {
+            let lvl = &world.resource::<crate::LevelRes>().0;
+            let at = lvl.actors.iter().position(|a| a.name.eq_ignore_ascii_case(map)).and_then(|i| {
+                world.resource::<crate::actors::Blockers>().list.iter().find(|c| c.actor == i).map(|c| c.center)
+            });
+            if let Some(at) = at {
+                world.resource_mut::<crate::Player>().body.location = at + glam::DVec3::new(70.0, 0.0, 0.0);
+                println!("GOTO near {map} at {at:?}");
+            }
+            return;
+        }
         // "secs;x,y,z,nx,ny,nz;place": the player sticks a LAM to the wall there (grenade tests).
         Some("place") => {
             let v: Vec<f64> = map.split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -877,13 +959,18 @@ fn dev_goto(world: &mut World) {
             let lvl = &world.resource::<crate::LevelRes>().0;
             if let Some(i) = lvl.actors.iter().position(|a| a.name.eq_ignore_ascii_case(map)) {
                 let class = lvl.actors[i].class.clone();
+                let lvl_props = lvl.actors[i].props.clone();
                 let ev = crate::devices::name_prop(&lvl.actors[i].props, "Event");
-                let code = match unreal_pkg::props::find(&lvl.actors[i].props, "validCode") {
-                    Some(unreal_pkg::props::Value::Str(s)) => s.clone(),
-                    _ => "1234".to_string(),
-                };
-                if crate::computers::is_terminal(&class) {
+                let code = Some(crate::devices::code_of(&lvl.actors[i].props)).filter(|c| !c.is_empty()).unwrap_or_else(|| "1234".to_string());
+                let seat = crate::overwatch::enabled() && crate::overwatch::is_seat(&class);
+                if crate::computers::is_terminal(&class) && !seat {
                     crate::computers::frob(i);
+                } else if seat {
+                    // An Overwatch seat: through the player's Use (pickups.rs), as at the computer.
+                    if let Some(b) = world.resource::<crate::actors::Blockers>().list.iter().position(|c| c.actor == i) {
+                        *crate::pickups::FORCE_DEVICE.lock().unwrap() = Some(b);
+                        world.resource_mut::<crate::pickups::FrobRequest>().0 = true;
+                    }
                 } else if class.starts_with("Keypad") {
                     let b = world.resource::<crate::actors::Blockers>().list.iter().position(|c| c.actor == i);
                     if let Some(b) = b {
@@ -895,6 +982,14 @@ fn dev_goto(world: &mut World) {
                     if let Some(b) = b {
                         if crate::fixtures::is_fixture(&class) {
                             crate::fixtures::frob(b);
+                        } else if crate::classtree::is_a(&class, "InformationDevices")
+                            || !crate::devices::name_prop(&lvl_props, "textTag").is_empty()
+                            || crate::classtree::is_a(&class, "TNMInformationDevices")
+                            || crate::devices::is_reader(&class)
+                        {
+                            // Readables go through the player's frob (pickups.rs) with this one as the target.
+                            *crate::pickups::FORCE_DEVICE.lock().unwrap() = Some(b);
+                            world.resource_mut::<crate::pickups::FrobRequest>().0 = true;
                         } else {
                             // A pawn: talk to it (consys finds its conversation, if it has one).
                             crate::consys::request_frob(b);

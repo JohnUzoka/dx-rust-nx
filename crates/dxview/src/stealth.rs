@@ -181,7 +181,13 @@ pub fn footstep_system(
     } else {
         lvl.floor_group(b.location.to_array(), player.params.height * 2.0)
     };
-    let (snd, mult) = crate::sound::footstep_sound(group, water);
+    let (mut snd, mult) = crate::sound::footstep_sound(group, water);
+    // The Nameless Mod's snow zones: SnowZone.SnowStep's crunch instead (not on ladders or in water).
+    if !water && group != Some("Ladder") {
+        if let Some(s) = crate::weather::snow_step() {
+            snd = s;
+        }
+    }
     // Out in the rain (Precipitation's RainStep): a splash on top, the step itself a little softer on carpet / grass.
     let volume = if water { volume } else { volume * crate::weather::rain_step(group, volume, range, pitch) };
     crate::dualsense::event(crate::dualsense::Haptic::Step(if water { Some("Water".into()) } else { group.map(|g| g.to_string()) }));
@@ -200,6 +206,8 @@ pub fn footstep_system(
     if b.physics == imsim_core::movement::Physics::Climbing {
         return;
     }
+    // Modern deathmatch: the Infiltrator's Quiet Feet halve the noise of his steps.
+    let mult = if crate::dmchar::class_perk() == "infiltrator" { mult * 0.5 } else { mult };
     noises.0.push(Noise {
         pos: b.location,
         volume: volume * mult,
@@ -249,7 +257,7 @@ pub fn weapon_noise(w: &crate::weapons::WeaponStats, pos: DVec3, who: Target) ->
     if w.silenced || w.hand_to_hand || w.noise_level <= 0.0 {
         return None;
     }
-    let volume = w.noise_level;
+    let volume = w.noise_level * crate::tnmweapon::noise_mult(&w.class, w.ammo_class.as_deref());
     Some(Noise {
         pos,
         volume,

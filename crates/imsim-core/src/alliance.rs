@@ -112,6 +112,12 @@ impl AllianceTable {
 
     /// ChangeAlly (AllianceTrigger, scripted events). The own alliance stays friendly and permanent.
     /// uc: ScriptedPawn.ChangeAlly
+    /// SetAlliance: this pawn now belongs to `own` (friendly to it for good).
+    pub fn set_own(&mut self, own: &str) {
+        self.own = own.to_string();
+        self.change_ally(own, 1.0, true, false);
+    }
+
     pub fn change_ally(&mut self, name: &str, level: f32, permanent: bool, honor_permanence: bool) {
         let (level, permanent) = if name.eq_ignore_ascii_case(&self.own) { (1.0, true) } else { (level.clamp(-1.0, 1.0), permanent) };
         if honor_permanence && self.find(name).is_some_and(|e| e.permanent) {
@@ -153,6 +159,14 @@ impl AllianceTable {
     /// The raw level (0 when unknown).
     pub fn level(&self, name: &str) -> f32 {
         self.find(name).map(|e| e.level).unwrap_or(0.0)
+    }
+
+    /// Drop the entry for `name` (neutral again, agitation gone). Not the own alliance. Ours: a living level's
+    /// staff stop hunting a player who is no longer wanted.
+    pub fn forget(&mut self, name: &str) {
+        if !name.eq_ignore_ascii_case(&self.own) {
+            self.entries.retain(|e| !e.name.eq_ignore_ascii_case(name));
+        }
     }
 
     /// Anyone this character could fight (CheckEnemyPresence's bCheck: a negative level or full agitation).

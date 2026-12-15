@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/imsim-core", "crates/unreal-pkg", "crates/dx-level", "crates/dxtool", "crates/dxview", "crates/imsim-audio", "crates/imsim-plants", "crates/imsim-net", "crates/dxandroid", "crates/switch-update"]
-exclude = ["crates/dxlauncher", "vendor/winit"]
+members = ["crates/imsim-core", "crates/unreal-pkg", "crates/dx-level", "crates/dxtool", "crates/dxview", "crates/imsim-audio", "crates/imsim-plants", "crates/imsim-net", "crates/dxandroid", "crates/modkit", "crates/switch-update"]
+exclude = ["crates/dxlauncher", "vendor/winit", "vendor/bevy_pbr"]
 resolver = "2"
 
 [workspace.package]
@@ -27,3 +27,6 @@ panic = "unwind"
 # winit with a controller hook on Android (vendor/winit/README.DXRUST.md); other platforms build as upstream.
 [patch.crates-io]
 winit = { path = "vendor/winit" }
+# (No bevy_pbr patch here: this fork's Switch build carries a fuller one in switch/patches.toml, whose
+#  lightmap slot sharing covers vendor/bevy_pbr's change on the target that needs it; vendor/bevy_pbr
+#  is excluded below. Their [patch] entry and ours would collide - one patch per crate.)

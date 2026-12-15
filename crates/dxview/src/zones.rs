@@ -46,6 +46,15 @@ fn with<R>(lvl: &dx_level::Level, f: impl FnOnce(&mut State) -> R) -> R {
 }
 
 pub fn reset_level() {
+    if let Ok(mut q) = VEL_SET.lock() {
+        q.clear();
+    }
+    if let Ok(mut q) = OXY_SET.lock() {
+        q.clear();
+    }
+    if let Ok(mut q) = OXY_ASK.lock() {
+        q.clear();
+    }
     if let Ok(mut g) = STATE.lock() {
         let pending = g.as_mut().and_then(|s| s.pending.take());
         *g = Some(State { pending, ..Default::default() });
@@ -70,11 +79,98 @@ pub fn pain(lvl: &dx_level::Level, p: DVec3) -> Option<(f32, String)> {
 /// ZoneVelocity at `p`.
 pub fn velocity(lvl: &dx_level::Level, p: DVec3) -> DVec3 {
     let z = lvl.collision.zone_at(p).max(0) as usize;
-    lvl.zone_rules.get(z).map(|r| DVec3::new(r.velocity[0] as f64, r.velocity[1] as f64, r.velocity[2] as f64)).unwrap_or(DVec3::ZERO)
+    let Some(r) = lvl.zone_rules.get(z) else { return DVec3::ZERO };
+    if let Ok(v) = VEL_SET.lock() {
+        if let Some((_, v)) = v.iter().find(|(t, _)| !r.tag.is_empty() && t.eq_ignore_ascii_case(&r.tag)) {
+            return *v;
+        }
+    }
+    DVec3::new(r.velocity[0] as f64, r.velocity[1] as f64, r.velocity[2] as f64)
+}
+
+/// Zones whose ZoneVelocity a script changed, by Tag (None = back to the map's value).
+static VEL_SET: std::sync::Mutex<Vec<(String, DVec3)>> = std::sync::Mutex::new(Vec::new());
+
+/// ZoneVelocity of the zones tagged `tag` (a script's sewer flush); None puts the map's value back.
+pub fn set_velocity(tag: &str, v: Option<DVec3>) {
+    if let Ok(mut q) = VEL_SET.lock() {
+        q.retain(|(t, _)| !t.eq_ignore_ascii_case(tag));
+        if let Some(v) = v {
+            q.push((tag.to_string(), v));
+        }
+    }
+}
+
+/// Zones whose air a script changed: (zone index, no oxygen). An OxygenZoneTrigger toggles or sets the zones
+/// tagged with its Event; the air pumps give every zone air.
+static OXY_SET: std::sync::Mutex<Vec<(usize, bool)>> = std::sync::Mutex::new(Vec::new());
+
+fn airless_zone(lvl: &dx_level::Level, z: usize) -> bool {
+    let base = lvl.zone_rules.get(z).is_some_and(|r| r.no_oxygen);
+    OXY_SET.lock().ok().and_then(|q| q.iter().rev().find(|(i, _)| *i == z).map(|(_, v)| *v)).unwrap_or(base)
+}
+
+/// No air to breathe at this point (The Nameless Mod's tnmzoneinfo bNoOxygen).
+pub fn no_oxygen(lvl: &dx_level::Level, p: DVec3) -> bool {
+    let z = lvl.collision.zone_at(p).max(0) as usize;
+    airless_zone(lvl, z)
+}
+
+/// OxygenZoneTrigger.Trigger: the zones tagged `tag` lose or get air (toggled, or set to `value`).
+pub fn set_oxygen(lvl: &dx_level::Level, tag: &str, toggle: bool, value: bool) {
+    for (z, r) in lvl.zone_rules.iter().enumerate() {
+        if !tag.is_empty() && r.tag.eq_ignore_ascii_case(tag) {
+            let now = airless_zone(lvl, z);
+            let v = if toggle { !now } else { value };
+            if let Ok(mut q) = OXY_SET.lock() {
+                q.retain(|(i, _)| *i != z);
+                q.push((z, v));
+            }
+        }
+    }
+}
+
+/// Some zone tagged `tag` has no air.
+pub fn tag_airless(lvl: &dx_level::Level, tag: &str) -> bool {
+    lvl.zone_rules.iter().enumerate().any(|(z, r)| r.tag.eq_ignore_ascii_case(tag) && airless_zone(lvl, z))
+}
+
+/// Air everywhere (The Nameless Mod's EnableAirPumps).
+pub fn air_everywhere(lvl: &dx_level::Level) {
+    if let Ok(mut q) = OXY_SET.lock() {
+        q.clear();
+        q.extend((0..lvl.zone_rules.len()).map(|z| (z, false)));
+    }
+}
+
+/// Oxygen toggles requested by triggers (they don't hold the level): (tag, toggle, value).
+static OXY_ASK: std::sync::Mutex<Vec<(String, bool, bool)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn ask_oxygen(tag: &str, toggle: bool, value: bool) {
+    if let Ok(mut q) = OXY_ASK.lock() {
+        q.push((tag.to_string(), toggle, value));
+    }
+}
+
+/// Applies queued oxygen toggles (called from the swim system, which holds the level).
+pub fn apply_oxygen_asks(lvl: &dx_level::Level) {
+    let asks: Vec<(String, bool, bool)> = OXY_ASK.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+    for (t, toggle, value) in asks {
+        set_oxygen(lvl, &t, toggle, value);
+    }
+}
+
+/// The Tag of the zone a point is in.
+pub fn zone_tag(lvl: &dx_level::Level, p: DVec3) -> String {
+    let z = lvl.collision.zone_at(p).max(0) as usize;
+    lvl.zone_rules.get(z).map(|r| r.tag.clone()).unwrap_or_default()
 }
 
 /// ZoneInfo.Trigger: zones tagged `name` with DamagePerSec toggle bPainZone.
 pub fn event(lvl: &dx_level::Level, name: &str, on: bool) {
+    if crate::tnmmode::active() {
+        tnm_event(lvl, name, on);
+    }
     if !on || name.is_empty() {
         return;
     }
@@ -232,5 +328,135 @@ pub fn barrel_fire_system(
             let off = c.center - p;
             ph.damage(5.0, "Burned", DVec3::new(0.0, 0.0, off.z));
         }
+    }
+}
+
+// ---- The Nameless Mod's zones that change under the player: altergravzone (gravtrigger / Trigger step through its
+// gravs[]), InertialMover's fan zone (ZoneGravity pushed each tick) and WaterToggleZone (Trigger floods or drains).
+// uc: altergravzone.changegrav, gravtrigger.Trigger, WaterToggleZone.Trigger, InertialMover.Tick
+
+#[derive(Default)]
+struct Live {
+    level: String,
+    /// ZoneGravity per zone where it isn't the map's any more.
+    gravity: HashMap<usize, DVec3>,
+    /// altergravzone.gravnum per zone.
+    gravnum: HashMap<usize, i32>,
+    /// bWaterZone per zone where a WaterToggleZone switched it.
+    water: HashMap<usize, bool>,
+}
+
+static LIVE: Mutex<Option<Live>> = Mutex::new(None);
+/// Any override exists (the common case, none, costs one atomic read).
+static LIVE_ANY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn live<R>(lvl: &dx_level::Level, f: impl FnOnce(&mut Live) -> R) -> R {
+    let mut g = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    let l = g.get_or_insert_with(Live::default);
+    if l.level != lvl.name {
+        *l = Live { level: lvl.name.clone(), ..Default::default() };
+        // altergravzone.prebeginplay: changegrav(gravnum).
+        for (z, r) in lvl.zone_rules.iter().enumerate() {
+            if r.class.eq_ignore_ascii_case("altergravzone") {
+                let n = match unreal_pkg::props::find(&r.props, "gravnum") {
+                    Some(unreal_pkg::props::Value::Int(v)) => *v,
+                    _ => 0,
+                };
+                l.gravnum.insert(z, n);
+                if let Some(g) = grav_of(r, n) {
+                    l.gravity.insert(z, g);
+                }
+            }
+        }
+        LIVE_ANY.store(!l.gravity.is_empty(), std::sync::atomic::Ordering::Relaxed);
+    }
+    let r = f(l);
+    LIVE_ANY.store(!l.gravity.is_empty() || !l.water.is_empty(), std::sync::atomic::Ordering::Relaxed);
+    r
+}
+
+/// gravs[n].grav of an altergravzone (the struct is a vector then a bool).
+fn grav_of(r: &dx_level::ZoneRule, n: i32) -> Option<DVec3> {
+    r.props.iter().find(|p| p.name.eq_ignore_ascii_case("gravs") && p.index as i32 == n).and_then(|p| match &p.value {
+        unreal_pkg::props::Value::Struct(_, b) if b.len() >= 12 => {
+            let f = |k: usize| f32::from_le_bytes([b[k], b[k + 1], b[k + 2], b[k + 3]]) as f64;
+            Some(DVec3::new(f(0), f(4), f(8)))
+        }
+        _ => None,
+    })
+}
+
+/// Build the per-map state (altergravzones start on their gravnum).
+pub fn live_init(lvl: &dx_level::Level) {
+    live(lvl, |_| ());
+}
+
+/// ZoneGravity at `p` when a zone's gravity isn't the usual one.
+pub fn gravity_at(lvl: &dx_level::Level, p: DVec3) -> Option<DVec3> {
+    let z = lvl.collision.zone_at(p).max(0) as usize;
+    if LIVE_ANY.load(std::sync::atomic::Ordering::Relaxed) {
+        if let Some(g) = live(lvl, |l| l.gravity.get(&z).copied()) {
+            return Some(g);
+        }
+    }
+    let r = lvl.zone_rules.get(z)?;
+    let g = r.gravity;
+    (!r.class.is_empty() && g != [0.0, 0.0, 0.0] && g != [0.0, 0.0, -950.0]).then(|| DVec3::new(g[0] as f64, g[1] as f64, g[2] as f64))
+}
+
+/// A WaterToggleZone's present bWaterZone for the zone at `p` (None = as the map has it).
+pub fn water_override(lvl: &dx_level::Level, zone: usize) -> Option<bool> {
+    if !LIVE_ANY.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    live(lvl, |l| l.water.get(&zone).copied())
+}
+
+/// gravtrigger: the altergravzones tagged `tag` go to gravs[num]. `step`: Trigger (+1) / UnTrigger (-1) instead.
+pub fn change_grav(lvl: &dx_level::Level, tag: &str, num: Option<i32>, step: i32) {
+    live(lvl, |l| {
+        for (z, r) in lvl.zone_rules.iter().enumerate() {
+            if !r.class.eq_ignore_ascii_case("altergravzone") || !r.tag.eq_ignore_ascii_case(tag) {
+                continue;
+            }
+            let n = num.unwrap_or_else(|| l.gravnum.get(&z).copied().unwrap_or(0) + step).clamp(0, 9);
+            l.gravnum.insert(z, n);
+            if let Some(g) = grav_of(r, n) {
+                l.gravity.insert(z, g);
+            }
+        }
+    });
+}
+
+/// InertialMover.Tick on its fan zone: ZoneGravity += change, clamped; ZoneVelocity = it without Z.
+pub fn push_gravity(lvl: &dx_level::Level, tag: &str, change: DVec3, min: DVec3, max: DVec3) {
+    live(lvl, |l| {
+        for (z, r) in lvl.zone_rules.iter().enumerate() {
+            if r.tag.is_empty() || !r.tag.eq_ignore_ascii_case(tag) {
+                continue;
+            }
+            let g0 = l.gravity.get(&z).copied().unwrap_or(DVec3::new(r.gravity[0] as f64, r.gravity[1] as f64, r.gravity[2] as f64));
+            let g = (g0 + change).clamp(min, max);
+            l.gravity.insert(z, g);
+        }
+    });
+}
+
+/// Events for the mod's zones: an altergravzone steps its gravity, a WaterToggleZone floods or drains.
+pub fn tnm_event(lvl: &dx_level::Level, name: &str, on: bool) {
+    if name.is_empty() || !lvl.zone_rules.iter().any(|r| !r.props.is_empty() && r.tag.eq_ignore_ascii_case(name)) {
+        return;
+    }
+    change_grav(lvl, name, None, if on { 1 } else { -1 });
+    if on {
+        live(lvl, |l| {
+            for (z, r) in lvl.zone_rules.iter().enumerate() {
+                if r.class.eq_ignore_ascii_case("WaterToggleZone") && r.tag.eq_ignore_ascii_case(name) {
+                    let was = l.water.get(&z).copied().unwrap_or(lvl.zone_water.get(z).is_some_and(|w| w.is_some()));
+                    l.water.insert(z, !was);
+                    println!("ZONE {z} ({}) water {}", r.tag, !was);
+                }
+            }
+        });
     }
 }

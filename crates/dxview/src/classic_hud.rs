@@ -148,6 +148,14 @@ enum Win {
     /// Multiplayer (ours): the news of the game (joined, left, went down, chat) at the top, and the chat line
     /// being typed under it.
     Net,
+    /// The Nameless Mod's Radish Adventure (RadishHUD): lives, health radishes, the radish count, breath.
+    Radish,
+    /// The Nameless Mod's challenge timer (TNMTimerDisplay): time, limit and par, bottom right above the belt.
+    ChallengeTimer,
+    /// HUDInvaderEnter: a red line across the top of the screen (a challenge run lost).
+    Invader,
+    /// HUDRadishWeapon: the weapon fired in the Radish Adventure and its rounds left (5 s).
+    RadishWeapon,
 }
 
 /// The Debug Mode readout's text (None = hidden).
@@ -212,7 +220,7 @@ pub fn quote_text(lines: &[String], secs: f32) {
 }
 
 impl Win {
-    const ALL: [Win; 21] = [
+    const ALL: [Win; 25] = [
         Win::Hit,
         Win::Compass,
         Win::Ammo,
@@ -234,6 +242,10 @@ impl Win {
         Win::Fps,
         Win::Debug,
         Win::Net,
+        Win::Radish,
+        Win::ChallengeTimer,
+        Win::Invader,
+        Win::RadishWeapon,
     ];
     /// Fixed window sizes in UI units (InitWindow SetSize / ParentRequestedPreferredSize); the log is sized
     /// by the layout.
@@ -242,7 +254,8 @@ impl Win {
             Win::Hit => (84, 106),
             Win::Compass => (73, 40),
             Win::Ammo => (95, 77),
-            Win::Belt => (541, 69),
+            // The Nameless Mod's Enlarged Belt: 12 slots, 645 wide (tnmHUDObjectBelt.InitWindow).
+            Win::Belt => (if crate::tnmmode::option("bEnlargedBelt") { 645 } else { 541 }, 69),
             Win::Log
             | Win::Received
             | Win::Active
@@ -257,6 +270,11 @@ impl Win {
             | Win::Debug
             | Win::Net => (0, 0),
             Win::ConCursor | Win::InfoLinkFace => (64, 64),
+            // RadishHUD's children: the counters reach x 74 + 128, the breath gauge y 256 + 64.
+            Win::Radish => (210, 330),
+            Win::Invader => (0, 0),
+            Win::RadishWeapon => (0, 0),
+            Win::ChallengeTimer => (100, 108),
             Win::InfoLink => crate::conui::INFOLINK_SIZE,
             // DamageHUDDisplay: arrowiconWidth + iconMargin, (iconHeight + iconMargin) x 7 + arrowiconHeight.
             Win::Damage => (
@@ -400,10 +418,18 @@ pub struct ClassicHud {
     last: HashMap<Win, Vec<u8>>,
     /// What a window was last drawn from, for windows that only change with their inputs.
     keys: HashMap<Win, u64>,
+    /// Frames a heavy window's redraw has waited (redraw budget: one heavy window a frame).
+    waited: HashMap<Win, u8>,
+    /// The windows shown last frame (bit per Win::ALL index): a window coming back on screen redraws at once.
+    shown_prev: u64,
     /// The InfoLink's frame (conui::draw_infolink_frame) at a size, scale and settings generation, drawn once: with
     /// its portrait on a window of its own the InfoLink is redrawn from a copy of it as its text types.
     infolink_frame: Option<(u64, Canvas)>,
     true_north: Option<i32>,
+    /// The Nameless Mod's NorthMarker (Trestkon.MapTrueNorth): the compass's north is the way to it.
+    north_marker: Option<[f64; 3]>,
+    /// The map the north was read for (a new map reads its own).
+    north_gen: u64,
     defaults: HashMap<String, Vec<unreal_pkg::props::Property>>,
     /// Message log lines (text, age) and seconds since the last one.
     log: Vec<(String, f32)>,
@@ -416,14 +442,29 @@ pub struct ClassicHud {
     received_t: f32,
 }
 
+/// DeusExPlayer.ClearLog asked for (The Nameless Mod's New Game Plus).
+static CLEAR_LOG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn clear_log() {
+    CLEAR_LOG.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 impl ClassicHud {
     /// HUDLogDisplay.AddLog: a new message (wrapped later to the window width), the oldest lines drop off.
     fn add_log(&mut self, msg: &str) {
+        self.take_clear();
         crate::persona::log_message(msg);
         for line in msg.lines().filter(|l| !l.trim().is_empty()) {
             self.log.push((line.to_string(), 0.0));
         }
         self.since_log = 0.0;
+    }
+
+    /// Drop the log's lines if ClearLog was asked for.
+    fn take_clear(&mut self) {
+        if CLEAR_LOG.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.log.clear();
+        }
     }
 
     /// DamageHUDDisplay.AddIcon.
@@ -491,7 +532,7 @@ impl ClassicHud {
         class: &str,
     ) -> &[unreal_pkg::props::Property] {
         if !self.defaults.contains_key(class) {
-            self.defaults.insert(class.to_string(), assets.classes.defaults(class));
+            self.defaults.insert(class.to_string(), assets.classes.defaults(class).to_vec());
         }
         &self.defaults[class]
     }
@@ -748,6 +789,9 @@ pub fn classic_hud_system(
     );
     let _to_logical = |v: i32| v as f32 * s as f32 / window.scale_factor();
 
+    if crate::loader::new_map(&mut hud.north_gen) {
+        hud.true_north = None;
+    }
     if hud.true_north.is_none() {
         let n = level.0.level_info()
             .and_then(|a| match find(&a.props, "TrueNorth") {
@@ -755,6 +799,16 @@ pub fn classic_hud_system(
                 _ => None,
             });
         hud.true_north = Some(n.unwrap_or(0));
+        hud.north_marker = level.0.actors.iter().find(|a| crate::classtree::is_a(&a.class, "NorthMarker")).map(|a| {
+            let l = a.location();
+            [l[0] as f64, l[1] as f64, l[2] as f64]
+        });
+    }
+    // uc: tnmHUDCompassDisplay.Tick, Trestkon.MapTrueNorth
+    if let Some(m) = hud.north_marker {
+        let e = dx_level::bevy_to_ue(cam.translation.to_array());
+        let yaw = ((m[1] - e[1] as f64).atan2(m[0] - e[0] as f64) / std::f64::consts::TAU * 65536.0).round() as i32;
+        hud.true_north = Some(yaw & 65535);
     }
     let fwd = cam.forward();
     let yaw = ((fwd.z.atan2(fwd.x) as f64) / std::f64::consts::TAU * 65536.0).round() as i32;
@@ -767,8 +821,16 @@ pub fn classic_hud_system(
     let f = hud_frame(hud, assets, &msg, snap, s, sw, sh, dt);
 
     let tiny = hud.font(assets, "FontTiny");
-    for w in Win::ALL {
+    // One heavy window redraw a frame (see `heavy`).
+    let mut heavy_drawn = false;
+    // DXVIEW_HUDLOG: the windows shown, each time that set changes.
+    let mut shown_mask = 0u64;
+    for (wi, w) in Win::ALL.into_iter().enumerate() {
         let (x, y, ww, wh, visible) = f.layout(w, snap, *window);
+        // Radish Adventure: Trestkon.platform destroys the normal HUD (the radish one stands in).
+        let visible = visible
+            && !(crate::radish::active()
+                && matches!(w, Win::Hit | Win::Compass | Win::Ammo | Win::Belt | Win::Active | Win::Damage | Win::Log | Win::Received));
         // Enhancement: HUD customisation (each part hidden, sized and faded on its own).
         let (show, k, alpha) = hud_part(w);
         // Combat HUD (hudfade.rs): the status windows fade out of combat.
@@ -778,6 +840,7 @@ pub fn classic_hud_system(
             hide_window(&mut nodes, w);
             continue;
         }
+        shown_mask |= 1 << wi;
         let _wprof = crate::prof::scope(match w {
             Win::Hit => "hud::Hit",
             Win::Compass => "hud::Compass",
@@ -800,13 +863,39 @@ pub fn classic_hud_system(
             Win::Fps => "hud::Fps",
             Win::Debug => "hud::Debug",
             Win::Net => "hud::Net",
+            Win::Radish => "hud::Radish",
+            Win::ChallengeTimer => "hud::ChallengeTimer",
+            Win::Invader => "hud::Invader",
+            Win::RadishWeapon => "hud::RadishWeapon",
         });
         // Windows that only change with what they show are redrawn only when that changes.
         let key = window_key(w, &f, snap, hud, &inv, ww, wh, y, dt);
         // A settings change (theme, translucency, borders) redraws everything.
         let key = key.map(|k| k ^ crate::settings::generation().wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let unchanged = key.is_some() && hud.keys.get(&w) == key.as_ref() && hud.last.contains_key(&w);
-        if !unchanged {
+        // Frame-time steadiness: the big text windows (InfoLink, conversation boxes, info, log) cost 1-5 ms each to
+        // redraw on the CPU, and several changing in one frame made a 10 ms spike. One of them redraws a frame; the
+        // others keep last frame's image (at most HEAVY_WAIT frames late - text typing out a frame late is
+        // invisible). Unkeyed heavy windows (redrawn every frame) count too.
+        // Never for a window that was off screen last frame: its last picture can be from long ago (another
+        // conversation's line, an earlier InfoLink's portrait) and flashed up for a frame or two. Nor the InfoLink
+        // while its portrait window comes or goes (the two pictures must match).
+        let returning = hud.shown_prev >> wi & 1 == 0;
+        let face_flip = w == Win::InfoLink && (hud.shown_prev >> face_bit() & 1 == 1) != f.face_split;
+        let deferred = !unchanged && !returning && !face_flip && heavy(w) && hud.last.contains_key(&w) && {
+            let waited = hud.waited.get(&w).copied().unwrap_or(0);
+            if heavy_drawn || (key.is_none() && waited == 0) {
+                hud.waited.insert(w, waited.saturating_add(1));
+                waited < HEAVY_WAIT
+            } else {
+                false
+            }
+        };
+        if !unchanged && !deferred {
+            if heavy(w) {
+                heavy_drawn = true;
+                hud.waited.insert(w, 0);
+            }
             if let Some(k) = key {
                 hud.keys.insert(w, k);
             } else {
@@ -817,6 +906,15 @@ pub fn classic_hud_system(
             upload_window(hud, &mut images, &mut nodes, &mut layers, w, canvas, ww, wh, s);
         }
         place_window(&mut nodes, &mut layers, w, visible, (x, y, ww, wh), k, alpha, &f, *window);
+    }
+    hud.shown_prev = shown_mask;
+    if env_on!("DXVIEW_HUDLOG") {
+        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+        if LAST.swap(shown_mask, std::sync::atomic::Ordering::Relaxed) != shown_mask {
+            let names: Vec<String> = Win::ALL.iter().enumerate().filter(|(i, _)| shown_mask >> i & 1 == 1).map(|(_, w)| format!("{w:?}")).collect();
+            static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            println!("HUDWIN t {:.2} {}", T0.get_or_init(std::time::Instant::now).elapsed().as_secs_f32(), names.join(" "));
+        }
     }
 }
 
@@ -938,6 +1036,7 @@ fn take_messages(
     {
         hud.add_log(&m);
     }
+    hud.take_clear();
     hud.since_log += dt;
     hud.log.iter_mut().for_each(|l| l.1 += dt);
     hud.log.retain(|l| l.1 <= log_timeout());
@@ -1190,16 +1289,24 @@ fn info_window(
     // Min(width - 170, 800), the paragraphs word-wrapped to that; centred between the InfoLink and the belt.
     let info = crate::info::shown();
     let info_font = hud.font(assets, "FontMenuSmall_DS");
+    // The Nameless Mod's <B> windows use its boldFont (FontMenuHeaders); bit 0x10 of the alignment byte marks them.
+    let bold_font = if info.as_ref().is_some_and(|(_, p)| p.iter().any(|p| p.bold)) {
+        hud.font(assets, "FontMenuHeaders")
+    } else {
+        None
+    };
+    let font_of = |bold: bool| if bold { bold_font.as_ref().or(info_font.as_ref()) } else { info_font.as_ref() };
     let info_lines: Vec<(u8, [u8; 3], Vec<String>)> = match (&info, &info_font) {
-        (Some((_, paras)), Some(f)) => {
+        (Some((_, paras)), Some(_)) => {
             let max_w = (sw - 170).min(800);
-            let pref = paras.iter().map(|p| f.width(&p.text)).max().unwrap_or(0) + INFO_SIDE * 2;
+            let pref = paras.iter().map(|p| font_of(p.bold).map_or(0, |f| f.width(&p.text))).max().unwrap_or(0) + INFO_SIDE * 2;
             let inner = pref.min(max_w) - INFO_SIDE * 2;
             paras
                 .iter()
                 .map(|p| {
+                    let f = font_of(p.bold).unwrap();
                     let l = if p.text.is_empty() { vec![String::new()] } else { crate::uicanvas::wrap(f, &p.text, inner.max(1)) };
-                    (p.align, p.color, l)
+                    (p.align | if p.bold { 0x10 } else { 0 }, p.color, l)
                 })
                 .collect()
         }
@@ -1208,9 +1315,15 @@ fn info_window(
     let (info_w, info_h) = match (&info, &info_font) {
         (Some((_, paras)), Some(f)) => {
             let max_w = (sw - 170).min(800);
-            let pref = paras.iter().map(|p| f.width(&p.text)).max().unwrap_or(0) + INFO_SIDE * 2;
-            let lines: usize = info_lines.iter().map(|l| l.2.len()).sum();
-            (pref.min(max_w), (lines as i32 * f.height + INFO_TOP + INFO_BOTTOM).max(INFO_MIN_H))
+            let pref = paras.iter().map(|p| font_of(p.bold).map_or(0, |f| f.width(&p.text))).max().unwrap_or(0) + INFO_SIDE * 2;
+            let body: i32 = info_lines
+                .iter()
+                .map(|l| l.2.len() as i32 * font_of(l.0 & 0x10 != 0).map_or(f.height, |f| f.height))
+                .sum();
+            let body_h = (body + INFO_TOP + INFO_BOTTOM).max(INFO_MIN_H);
+            // TNMInformationDevices' page hints sit 10 units under the window.
+            let foot = crate::info::footer().map_or(0, |ft| footer_height(f, &ft, pref.min(max_w)));
+            (pref.min(max_w), body_h + foot)
         }
         _ => (1, 1),
     };
@@ -1348,6 +1461,11 @@ impl HudFrame {
             Win::Fps => (sw - fps_w - 4, 2, fps_w.max(1), fps_h.max(1), fps_text.is_some()),
             Win::Debug => (4, 4, debug_w.max(1), debug_h.max(1), !debug_lines.is_empty()),
             Win::Net => (sw / 2 - net_w / 2, 8, net_w.max(1), net_h.max(1), !net_lines.is_empty()),
+            Win::Radish => (0, 0, ww, wh, crate::radish::active() && !menu),
+            // TNMHUD: right edge, above the belt.
+            Win::ChallengeTimer => (sw - 100, sh - 108 - Win::Belt.size().1 - 10, 100, 108, crate::tnmbonus::timer().is_some() && !menu),
+            Win::Invader => (0, sh * 15 / 100, sw.max(1), 40, (crate::tnmbonus::banner().is_some() || crate::tnminvasion::banner(hud_now()).is_some()) && !menu),
+            Win::RadishWeapon => (0, sh * 15 / 100, sw.max(1), 80, crate::radish::weapon_shown().is_some() && !menu),
             Win::Msg => (
                 sw / 2 - msg_w / 2,
                 sh - Win::Belt.size().1 - msg_h - 20,
@@ -1393,6 +1511,22 @@ impl HudFrame {
         }
     }
 }
+
+/// Windows whose CPU redraw is big (large canvases, lots of text): at most one of them is redrawn a frame.
+/// Win::InfoLinkFace's bit in a shown mask.
+fn face_bit() -> usize {
+    Win::ALL.iter().position(|w| *w == Win::InfoLinkFace).unwrap_or(0)
+}
+
+fn heavy(w: Win) -> bool {
+    matches!(
+        w,
+        Win::InfoLink | Win::ConFirst | Win::ConUpper | Win::ConLower | Win::Bark | Win::Info | Win::Log | Win::Start | Win::Debug
+    )
+}
+
+/// The most frames a heavy window's redraw waits for its turn.
+const HEAVY_WAIT: u8 = 2;
 
 /// A hidden window keeps its last image: its node is hidden (and out of layout with Lean Updates).
 fn hide_window(nodes: &mut Query<(&HudWindow, &mut Node, &mut Visibility, &MaterialNode<HudLayer>)>, w: Win) {
@@ -1443,6 +1577,7 @@ fn window_key(
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             inv.0.belt.hash(&mut h);
+            inv.0.big_belt.hash(&mut h);
             for &i in inv.0.belt.iter().flatten() {
                 if let Some(it) = inv.0.items.get(i) {
                     (&it.def.class, &it.def.name, &it.def.belt_name, &it.def.icon, it.count, it.uid).hash(&mut h);
@@ -1461,6 +1596,15 @@ fn window_key(
         Win::Fps => Some(hkey(&(fps_text, ww, wh, s))),
         Win::Debug => Some(hkey(&(debug_lines, ww, wh, s))),
         Win::Net => Some(hkey(&(net_lines, ww, wh, s))),
+        Win::Radish => Some(hkey(&(crate::radish::hud_state(snap.breath), ww, wh, s))),
+        Win::ChallengeTimer => Some(hkey(&(
+            crate::tnmbonus::timer().map(|t| (t.0 as i32, t.1 as i32, t.2 as i32, t.3 && (crate::tnmbonus::clock() % 1.0) >= 0.75)),
+            ww,
+            wh,
+            s,
+        ))),
+        Win::Invader => Some(hkey(&(crate::tnmbonus::banner(), crate::tnminvasion::banner(hud_now()), ww, wh, s))),
+        Win::RadishWeapon => Some(hkey(&(crate::radish::weapon_shown(), ww, wh, s))),
         Win::ConCursor => Some(hkey(&(ww, wh, s))),
         // The ammo display changes with the gun, its rounds, the pool and the lock line.
         Win::Ammo => {
@@ -1642,6 +1786,10 @@ fn draw_window(
                 }
             }
         }
+        Win::Radish => draw_radish(hud, assets, canvas, snap),
+        Win::ChallengeTimer => draw_challenge_timer(hud, assets, canvas),
+        Win::Invader => draw_invader(hud, assets, canvas),
+        Win::RadishWeapon => draw_radish_weapon(hud, assets, canvas),
         Win::Net => {
             if let Some(f) = msg_font {
                 for (i, (l, c)) in net_lines.iter().enumerate() {
@@ -2161,20 +2309,66 @@ fn draw_info(
     let names = ["TL", "TR", "BL", "BR", "Left", "Right", "Top", "Bottom", "Center"];
     let bg: [Option<Arc<UiTex>>; 9] = names.map(|n| hud.ui(assets, &format!("HUDWindowBackground_{n}")));
     let border: [Option<Arc<UiTex>>; 9] = names.map(|n| hud.ui(assets, &format!("HUDWindowBorder_{n}")));
+    let footer = crate::info::footer();
     let (w, h) = (c.w, c.h);
-    c.borders(0, 0, w, h, &bg, crate::menuui::bg_style(), crate::menuui::h_col(0));
-    c.borders(0, 0, w, h, &border, crate::menuui::border_style(), crate::menuui::border_col());
+    let foot_h = match (font, &footer) {
+        (Some(f), Some(ft)) => footer_height(f, ft, w),
+        _ => 0,
+    };
+    let body_h = (h - foot_h).max(1);
+    c.borders(0, 0, w, body_h, &bg, crate::menuui::bg_style(), crate::menuui::h_col(0));
+    c.borders(0, 0, w, body_h, &border, crate::menuui::border_style(), crate::menuui::border_col());
     let Some(f) = font else { return };
+    let bold = if paras.iter().any(|p| p.0 & 0x10 != 0) { hud.font(assets, "FontMenuHeaders") } else { None };
     let mut y = INFO_TOP;
     for (align, col, lines) in paras {
-        let ha = match align {
+        let pf = if align & 0x10 != 0 { bold.as_deref().unwrap_or(f) } else { f };
+        let ha = match align & 0x0f {
             1 => HAlign::Center,
             2 => HAlign::Right,
             _ => HAlign::Left,
         };
         for l in lines {
-            c.text(f, INFO_SIDE, y, w - INFO_SIDE * 2, f.height, ha, VAlign::Top, *col, l);
-            y += f.height;
+            c.text(pf, INFO_SIDE, y, w - INFO_SIDE * 2, pf.height, ha, VAlign::Top, *col, l);
+            y += pf.height;
+        }
+    }
+    if let Some(ft) = footer {
+        draw_footer(c, f, &ft, body_h + 10, w);
+    }
+}
+
+/// Rows the page hints need under a window `w` wide: one, or two when the page count doesn't fit between the
+/// previous / next hints (TNMInformationDevices.Frob moves it out of their way).
+fn footer_height(f: &UiFont, ft: &crate::info::Footer, w: i32) -> i32 {
+    let rows = if footer_fits(f, ft, w) { 1 } else { 2 };
+    10 + rows * f.height
+}
+
+fn footer_fits(f: &UiFont, ft: &crate::info::Footer, w: i32) -> bool {
+    let side = |s: &Option<String>| s.as_ref().map_or(0, |s| f.width(s));
+    let page = ft.page.as_ref().map_or(0, |s| f.width(s));
+    let left = side(&ft.prev);
+    let right = side(&ft.next);
+    // Centred, it must clear both hints.
+    w / 2 - page / 2 >= left + 4 && w / 2 + page / 2 + 4 <= w - right
+}
+
+fn draw_footer(c: &mut Canvas, f: &UiFont, ft: &crate::info::Footer, y: i32, w: i32) {
+    let white = [255, 255, 255];
+    if let Some(p) = &ft.prev {
+        c.text(f, 0, y, w, f.height, HAlign::Left, VAlign::Top, white, p);
+    }
+    if let Some(n) = &ft.next {
+        c.text(f, 0, y, w, f.height, HAlign::Right, VAlign::Top, white, n);
+    }
+    if let Some(p) = &ft.page {
+        if footer_fits(f, ft, w) {
+            c.text(f, 0, y, w, f.height, HAlign::Center, VAlign::Top, white, p);
+        } else {
+            // The first page's count goes on the left, the last page's on the right, others on the left.
+            let ha = if ft.next.is_none() && ft.prev.is_some() { HAlign::Right } else { HAlign::Left };
+            c.text(f, 0, y + f.height, w, f.height, ha, VAlign::Top, white, p);
         }
     }
 }
@@ -2389,6 +2583,120 @@ fn draw_damage(hud: &mut ClassicHud, assets: &mut RuntimeAssets, c: &mut Canvas)
     }
 }
 
+/// RadishHUD.ConfigurationChanged / HUDRadishDisplay: the lives radish at (10, 50), the two health radishes under it,
+/// the radish icon under those and the oxygen icon with the head under water, all 64 x 64 and translucent; the
+/// counters ("x" + lives, or the game-over line; "x" + radishes; breath %) at x 74 in FontMenuExtraLarge.
+fn draw_radish(hud: &mut ClassicHud, assets: &mut RuntimeAssets, c: &mut Canvas, snap: &Snapshot) {
+    let Some((lives, health, radishes, breath)) = crate::radish::hud_state(snap.breath) else { return };
+    let icon = |hud: &mut ClassicHud, assets: &mut RuntimeAssets, c: &mut Canvas, path: &str, x: i32, y: i32| {
+        if let Some(t) = hud.tex(assets, path) {
+            c.texture(x, y, 64, 64, 0, 0, &t, Style::Translucent, [255, 255, 255]);
+        }
+    };
+    let h1 = 64;
+    icon(hud, assets, c, "TNM.UserInterface.RadishLives", 10, 50);
+    if health >= 1 {
+        icon(hud, assets, c, "TNM.UserInterface.RadishHealth", 10, 60 + h1);
+    }
+    if health >= 2 {
+        icon(hud, assets, c, "TNM.UserInterface.RadishHealth", 10 + 64, 60 + h1);
+    }
+    icon(hud, assets, c, "TNM.UserInterface.RadishIcon", 10, 60 + 2 * h1);
+    if breath.is_some() {
+        icon(hud, assets, c, "DeusExUI.Icons.DamageIconOxygen", 16, 66 + 3 * h1);
+    }
+    let Some(f) = hud.font(assets, "FontMenuExtraLarge") else { return };
+    let lives_text = if lives < 0 {
+        hud.str_default(assets, "RadishHUD", "strGameOver").unwrap_or_else(|| "Game Over".into())
+    } else {
+        format!("x{lives}")
+    };
+    let mut line = |c: &mut Canvas, y: i32, h: i32, t: &str| {
+        c.text(&f, 74 + 2, y + 2, 128, h, HAlign::Left, VAlign::Center, [0, 0, 0], t);
+        c.text(&f, 74, y, 128, h, HAlign::Left, VAlign::Center, [255, 255, 255], t);
+    };
+    line(c, 25, 128, &lives_text);
+    line(c, 192, 64, &format!("x{radishes}"));
+    if let Some(b) = breath {
+        line(c, 256, 64, &format!("{b}%"));
+    }
+}
+
+/// mm:ss as the challenge timer shows it.
+fn mmss(t: f32) -> String {
+    let t = t.max(0.0) as i32;
+    format!("{:02}:{:02}", t / 60, t % 60)
+}
+
+/// TNMTimerDisplay: the run's time (red past 90% of the limit), the limit (red once reached) and par (red once
+/// passed), flashing once the run is over.
+fn draw_challenge_timer(hud: &mut ClassicHud, assets: &mut RuntimeAssets, c: &mut Canvas) {
+    let Some((time, limit, par, done)) = crate::tnmbonus::timer() else { return };
+    let big = hud.font(assets, "FontComputer8x20_B");
+    let small = hud.font(assets, "Extension.TechSmall").or_else(|| hud.font(assets, "FontMenuSmall"));
+    let normal = [255, 255, 255];
+    let off = done && (crate::tnmbonus::clock() % 1.0) >= 0.75;
+    let col = |red: bool| if off { [0, 0, 0] } else if red { [255, 0, 0] } else { normal };
+    let w = c.w;
+    let title = hud.str_default(assets, "TNMTimer", "strTimer").unwrap_or_default();
+    if let Some(f) = &small {
+        c.text(f, 2, 2, w - 2, f.height, HAlign::Left, VAlign::Top, normal, &title);
+        c.text(f, 2, 38, w - 2, f.height, HAlign::Left, VAlign::Top, normal, "Limit");
+        c.text(f, 2, 74, w - 2, f.height, HAlign::Left, VAlign::Top, normal, "Par");
+    }
+    if let Some(f) = &big {
+        for (y, t, red) in [(8, time, time >= limit * 0.9), (44, limit, time >= limit), (80, par, time >= par)] {
+            let s = mmss(t);
+            let tw = f.width(&s);
+            c.text(f, (w - tw) / 2, y, tw + 2, f.height, HAlign::Left, VAlign::Top, col(red), &s);
+        }
+    }
+}
+
+/// The invader warning's clock.
+fn hud_now() -> f64 {
+    crate::tnminvasion::now()
+}
+
+/// HUDInvaderEnter.ShowWarning: InvaderEnter[n] in red FontMenuExtraLarge, centred.
+fn draw_invader(hud: &mut ClassicHud, assets: &mut RuntimeAssets, c: &mut Canvas) {
+    // An invader arriving (Invader.PostPostBeginPlay: InvaderEnter[0] with its name), or a challenge run's line.
+    let invader = crate::tnminvasion::banner(hud_now());
+    let Some(n) = crate::tnmbonus::banner().or(invader.as_ref().map(|_| 0)) else { return };
+    let who = invader.unwrap_or_default();
+    let Some(f) = hud.font(assets, "FontMenuExtraLarge") else { return };
+    let t = hud
+        .defaults(assets, "HUDInvaderEnter")
+        .iter()
+        .find(|x| x.index == n as u32 && x.name.eq_ignore_ascii_case("InvaderEnter"))
+        .and_then(|x| match &x.value {
+            Value::Str(s) => Some(s.replacen("%s", &who, 1)),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let tw = f.width(&t);
+    c.text(&f, (c.w - tw) / 2, 0, tw + 2, f.height, HAlign::Left, VAlign::Top, [255, 0, 0], &t);
+}
+
+/// HUDRadishWeapon.ShowWarning: in red FontMenuExtraLarge, centred: "<weapon>!" over strWeaponObtained with the
+/// rounds left, or strWeaponExpired alone once they're "0".
+fn draw_radish_weapon(hud: &mut ClassicHud, assets: &mut RuntimeAssets, c: &mut Canvas) {
+    let Some((name, amount)) = crate::radish::weapon_shown() else { return };
+    let Some(f) = hud.font(assets, "FontMenuExtraLarge") else { return };
+    let mut line = |c: &mut Canvas, y: i32, t: &str| {
+        let tw = f.width(t);
+        c.text(&f, (c.w - tw) / 2, y, tw + 2, f.height, HAlign::Left, VAlign::Top, [255, 0, 0], t);
+    };
+    if amount == "0" {
+        let t = hud.str_default(assets, "HUDRadishWeapon", "strWeaponExpired").unwrap_or_default();
+        line(c, 0, &t);
+    } else {
+        line(c, 0, &format!("{name}!"));
+        let fmt = hud.str_default(assets, "HUDRadishWeapon", "strWeaponObtained").unwrap_or_default();
+        line(c, f.height, &fmt.replacen("%s", &amount, 1).replacen("%d", &amount, 1));
+    }
+}
+
 /// HUDHitDisplay: background, border, the six body parts coloured by health, bioenergy bar, breath bar.
 fn draw_hit(
     hud: &mut ClassicHud,
@@ -2590,7 +2898,15 @@ fn draw_ammo(
         clips_real
     };
     let info_x = 66;
-    if reload > 1 {
+    // The Nameless Mod's Moonlight Blade with its bolts on shows the bio cells it throws them with (none is "N/A"),
+    // and N/A for clips; with them off it reads like any blade.
+    // uc: TNMHUDAmmoDisplay.DrawWindow
+    if crate::tnmmode::active() && class.eq_ignore_ascii_case("WeaponMoonlightBlade") && crate::tnmweapon::moonlight_alt() {
+        let cells: u32 = inv.0.items.iter().filter(|x| x.def.class == "BioelectricCell").map(|x| x.count).sum();
+        let top = if cells > 0 { cells.to_string() } else { "N/A".to_string() };
+        c.text(f, info_x, 26, 20, 9, HAlign::Center, VAlign::Center, col, &top);
+        c.text(f, info_x, 38, 20, 9, HAlign::Center, VAlign::Center, col, "N/A");
+    } else if reload > 1 {
         let t = if reloading {
             "---".to_string()
         } else {
@@ -2694,9 +3010,9 @@ fn ammo_counts(reload: i32, has_ammo_type: bool, amount: i32, loaded: i32) -> (i
 }
 
 /// Belt slot x positions (UI units inside the belt window): 1..9 left to right, then the key ring slot 0.
-fn slot_rect(slot: usize) -> (i32, i32, i32) {
+fn slot_rect(slot: usize, slots: usize) -> (i32, i32, i32) {
     if slot == 0 {
-        (10 + 9 * 51, 6, 44)
+        (10 + (slots as i32 - 1) * 51, 6, 44)
     } else {
         (10 + (slot as i32 - 1) * 51, 6, 51)
     }
@@ -2714,16 +3030,33 @@ fn draw_belt(
     if let Some(t) = hud.ui(assets, "HUDObjectBeltBackground_Left") {
         c.texture(2, 6, 9, 54, 0, 0, &t, crate::menuui::bg_style(), crate::menuui::h_col(0));
     }
+    // The Nameless Mod's Enlarged Belt: 12 slots, the right end at 616 and its own border art (ExtraTexBorder).
+    // uc: tnmHUDObjectBelt.DrawBackground, tnmHUDObjectBelt.DrawBorder, tnmHUDObjectBelt.CreateSlots
+    let slots = inv.0.belt_slots();
+    let big = slots > 10;
     if let Some(t) = hud.ui(assets, "HUDObjectBeltBackground_Right") {
-        c.texture(514, 6, 8, 54, 0, 0, &t, crate::menuui::bg_style(), crate::menuui::h_col(0));
+        c.texture(if big { 616 } else { 514 }, 6, 8, 54, 0, 0, &t, crate::menuui::bg_style(), crate::menuui::h_col(0));
     }
-    for (name, x, w) in [
-        ("HUDObjectBeltBorder_1", 0, 256),
-        ("HUDObjectBeltBorder_2", 256, 256),
-        ("HUDObjectBeltBorder_3", 512, 29),
-    ] {
-        if let Some(t) = hud.ui(assets, name) {
-            c.texture(x, 0, w, 69, 0, 0, &t, crate::menuui::border_style(), crate::menuui::border_col());
+    if big {
+        let d = hud.defaults(assets, "tnmHUDObjectBelt").to_vec();
+        for (i, (x, w)) in [(0, 256), (256, 256), (512, 133)].into_iter().enumerate() {
+            let path = d.iter().find(|p| p.name.eq_ignore_ascii_case("ExtraTexBorder") && p.index as usize == i).and_then(|p| match &p.value {
+                Value::Path(p) => Some(p.clone()),
+                _ => None,
+            });
+            if let Some(t) = path.and_then(|p| hud.tex(assets, &p)) {
+                c.texture(x, 0, w, 69, 0, 0, &t, crate::menuui::border_style(), crate::menuui::border_col());
+            }
+        }
+    } else {
+        for (name, x, w) in [
+            ("HUDObjectBeltBorder_1", 0, 256),
+            ("HUDObjectBeltBorder_2", 256, 256),
+            ("HUDObjectBeltBorder_3", 512, 29),
+        ] {
+            if let Some(t) = hud.ui(assets, name) {
+                c.texture(x, 0, w, 69, 0, 0, &t, crate::menuui::border_style(), crate::menuui::border_col());
+            }
         }
     }
     let cell = hud.ui(assets, "HUDObjectBeltBackground_Cell");
@@ -2732,8 +3065,8 @@ fn draw_belt(
     ]
     .map(|n| hud.ui(assets, &format!("PersonaItemHighlight_{n}")));
     let held_class = snap.held.as_ref().map(|h| h.class.clone());
-    for slot in 0..10usize {
-        let (sx, sy, sw) = slot_rect(slot);
+    for slot in 0..slots {
+        let (sx, sy, sw) = slot_rect(slot, slots);
         let sh = 54;
         // DrawHUDBackground.
         if let Some(t) = &cell {
@@ -2786,17 +3119,13 @@ fn draw_belt(
                 [255, 255, 255],
             );
             if let Some(f) = font {
-                c.text(
-                    f,
-                    sx + 1,
-                    sy + 42,
-                    42,
-                    7,
-                    HAlign::Center,
-                    VAlign::Center,
-                    COL_SLOT_TEXT,
-                    &desc,
-                );
+                // tnmHUDObjectSlot.DrawWindow: a Legendary weapon's label in its attributes' colour, 1 unit right.
+                // uc: tnmHUDObjectSlot.DrawWindow
+                let (lx, lcol) = match class.as_deref().filter(|_| crate::tnmmode::active()) {
+                    Some(cl) => (sx + 2, crate::legendary::attribute_color(crate::legendary::mask_of(cl)).unwrap_or(COL_SLOT_TEXT)),
+                    None => (sx + 1, COL_SLOT_TEXT),
+                };
+                c.text(f, lx, sy + 42, 42, 7, HAlign::Center, VAlign::Center, lcol, &desc);
                 if !text.is_empty() {
                     c.text(
                         f,
@@ -2872,8 +3201,47 @@ fn slot_text(
                     .str_default(assets, &current, "beltDescription")
                     .unwrap_or_default();
             }
-            if matches!(
-                class.as_str(),
+            if crate::tnmmode::active() {
+                // tnmHUDObjectSlot.UpdateItemText: a two-mode TNMWeapon shows its mode instead of the ammo, the
+                // Moonlight Blade with its bolts on says so, and the mod's own throwables (and the hide-a-gun,
+                // always) show their count.
+                // uc: tnmHUDObjectSlot.UpdateItemText
+                let fire_mode = matches!(find(&d, "busefiremode"), Some(Value::Bool(true)));
+                if fire_mode && !text.is_empty() {
+                    let key = if crate::tnmweapon::double_both(&class) { "belttextDoubleFire" } else { "belttextAltFire" };
+                    text = match find(&d, key).or_else(|| find(&d, "belttext")) {
+                        Some(Value::Str(t)) => t.clone(),
+                        _ => text,
+                    };
+                } else if text.is_empty()
+                    && class.eq_ignore_ascii_case("WeaponMoonlightBlade")
+                    && crate::tnmweapon::moonlight_alt()
+                {
+                    if let Some(Value::Str(t)) = find(&d, "strOvercharged") {
+                        text = t.clone();
+                    }
+                }
+                let counted = [
+                    "WeaponMine",
+                    "WeaponPlasmaNade",
+                    "WeaponTNMEMPGrenade",
+                    "WeaponTNMLAM",
+                    "WeaponTNMNanoVirusGrenade",
+                    "WeaponTripBomb",
+                    "WeaponMolBottle",
+                    "WeaponTNMGasGrenade",
+                    "WeaponFirewallBeacon",
+                    "WeaponTNMHideAGun",
+                ];
+                if counted.iter().any(|c| crate::classtree::is_a(&class, c)) {
+                    let n = hud_ammo(inv, &ammo_name, it);
+                    if n > 1 || crate::classtree::is_a(&class, "WeaponTNMHideAGun") {
+                        let label = hud.str_default(assets, "HUDObjectSlot", "CountLabel").unwrap_or_else(|| "COUNT:".into());
+                        text = format!("{label} {n}");
+                    }
+                }
+            } else if matches!(
+                crate::tnmweapon::canon(class.as_str()),
                 "WeaponNanoVirusGrenade" | "WeaponGasGrenade" | "WeaponEMPGrenade" | "WeaponLAM"
             ) {
                 let n = hud_ammo(inv, &ammo_name, it);

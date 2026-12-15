@@ -123,6 +123,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             _ => String::new(),
                         };
                         println!("{:<28} {:<22} {:<26} tag={tag} event={event} props={}", class, e.name, loc, ps.len());
+                        if std::env::var_os("DXTOOL_PROPS").is_some() {
+                            for p in &ps {
+                                if !matches!(p.name.as_str(), "Level" | "Region" | "Brush" | "Location" | "Tag" | "Event" | "OldLocation") {
+                                    println!("    {}[{}] = {:?}", p.name, p.index, p.value);
+                                }
+                            }
+                        }
                         shown += 1;
                     }
                     Err(_) => failed += 1,
@@ -186,12 +193,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // dxtool defaults <System dir> <Class>
             let dir = args.get(1).ok_or("usage: dxtool defaults <System dir> <Class>")?;
             let class = args.get(2).ok_or("usage: dxtool defaults <System dir> <Class>")?;
+            // DXTOOL_EXTRA="TNMGUI,TNM": extra code packages (a mod's) beside the game's.
+            if let Ok(x) = std::env::var("DXTOOL_EXTRA") {
+                let v: Vec<&str> = x.split(',').filter(|s| !s.is_empty()).collect();
+                unreal_pkg::classes::set_extra_packages(&v);
+            }
             let mut db = unreal_pkg::classes::ClassDb::open(Path::new(dir));
             let d = db.defaults(class);
             if d.is_empty() {
                 return Err(format!("class {class} not found or has no defaults").into());
             }
-            for p in d {
+            for p in d.iter() {
                 if p.index > 0 {
                     println!("{}[{}] = {:?}", p.name, p.index, p.value);
                 } else {

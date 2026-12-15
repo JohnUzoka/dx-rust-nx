@@ -203,12 +203,13 @@ impl CollisionWorld for SwimWorld<'_> {
 
 /// The fluid friction of the water zone at `p`, if it is one.
 pub fn water_at(level: &Level, p: DVec3) -> Option<f64> {
-    level
-        .zone_water
-        .get(level.collision.zone_at(p).max(0) as usize)
-        .copied()
-        .flatten()
-        .map(|f| f as f64)
+    let z = level.collision.zone_at(p).max(0) as usize;
+    // (The Nameless Mod's WaterToggleZone floods and drains its zone.)
+    match crate::zones::water_override(level, z) {
+        Some(false) => None,
+        Some(true) => Some(level.zone_water.get(z).copied().flatten().unwrap_or(1.2) as f64),
+        None => level.zone_water.get(z).copied().flatten().map(|f| f as f64),
+    }
 }
 
 /// Enhancement Smooth Animation (setting SmoothAnimation, ours): longer, eased blends between sequences for the
@@ -269,7 +270,10 @@ pub fn smooth_turn_system(
             None => (now, now),
         };
         // (A half turn or more at once is a teleport / respawn: no swing.)
-        let next = if shown.angle_between(target) > 2.6 { target } else { shown.slerp(target, k) };
+        // (Within a hair it lands on the target: a slerp toward it never gets there exactly, and every write marks
+        // the pawn and its parts changed.)
+        let gap = shown.angle_between(target);
+        let next = if gap > 2.6 || gap < 1.0e-3 { target } else { shown.slerp(target, k) };
         if next != now {
             tf.rotation = next;
         }

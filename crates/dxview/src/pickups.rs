@@ -35,6 +35,49 @@ pub struct PickupItem {
     pub props: std::sync::Arc<Vec<Property>>,
 }
 
+/// Loose items to take out of the zones with these Tags (a script's sewer flush), and what was taken:
+/// (class, amount - credits, ammo rounds, copies, or a weapon's loaded rounds).
+static FLUSH_ASK: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static FLUSHED: std::sync::Mutex<Option<Vec<(String, i32)>>> = std::sync::Mutex::new(None);
+
+pub fn flush_zones(tags: &[&str]) {
+    if let Ok(mut q) = FLUSH_ASK.lock() {
+        q.extend(tags.iter().map(|t| t.to_string()));
+    }
+}
+
+/// The result of the last flush (once).
+pub fn take_flushed() -> Option<Vec<(String, i32)>> {
+    FLUSHED.lock().ok().and_then(|mut f| f.take())
+}
+
+pub fn flush_system(
+    mut commands: Commands,
+    level: Res<crate::LevelRes>,
+    items: Query<(Entity, &PickupItem, &GlobalTransform)>,
+) {
+    let ask: Vec<String> = FLUSH_ASK.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+    if ask.is_empty() {
+        return;
+    }
+    let lvl = &level.0;
+    let mut got = Vec::new();
+    for (e, it, gt) in &items {
+        let u = dx_level::bevy_to_ue(gt.translation().to_array());
+        let tag = crate::zones::zone_tag(lvl, DVec3::new(u[0] as f64, u[1] as f64, u[2] as f64));
+        if !ask.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
+            continue;
+        }
+        let p = &it.props;
+        let n = i(p, "numCredits").or_else(|| i(p, "AmmoAmount")).or_else(|| i(p, "NumCopies")).or_else(|| i(p, "PickupAmmoCount")).unwrap_or(1).max(1);
+        got.push((it.class.clone(), n));
+        commands.entity(e).despawn();
+    }
+    if let Ok(mut f) = FLUSHED.lock() {
+        *f = Some(got);
+    }
+}
+
 fn s(p: &[Property], n: &str) -> String {
     match find(p, n) {
         Some(Value::Str(v)) => v.clone(),
@@ -72,7 +115,7 @@ pub fn item_def(class: &str, p: &[Property]) -> ItemDef {
             max_copies: if matches!(find(p, "bCanHaveMultipleCopies"), Some(Value::Bool(true))) {
                 match i(p, "maxCopies") {
                     // GMDX Combat Medic's Bag: PerkValue (5) more medkits and bio cells.
-                    Some(n) if n > 0 && matches!(class, "MedKit" | "BioelectricCell") => {
+                    Some(n) if n > 0 && matches!(crate::tnmitems::canon(class), "MedKit" | "BioelectricCell") => {
                         n as u32 + crate::perks::value_if("PerkCombatMedicsBag").unwrap_or(0.0) as u32
                     }
                     Some(n) if n > 0 => n as u32,
@@ -83,6 +126,12 @@ pub fn item_def(class: &str, p: &[Property]) -> ItemDef {
             },
         }
     };
+    let mut inv_size = (i(p, "invSlotsX").unwrap_or(1).max(1) as u32, i(p, "invSlotsY").unwrap_or(1).max(1) as u32);
+    let mut large_icon = path(p, "largeIcon");
+    let mut large_w = i(p, "largeIconWidth").unwrap_or(42).max(1) as u32;
+    // The Nameless Mod's Legendary Shrunken: one column narrower.
+    let default_w = inv_size.0;
+    crate::legendary::shrink(class, &mut inv_size, &mut large_icon, &mut large_w, path(p, "Icon").as_deref(), default_w);
     ItemDef {
         class: class.to_string(),
         name: s(p, "ItemName"),
@@ -98,13 +147,10 @@ pub fn item_def(class: &str, p: &[Property]) -> ItemDef {
         belt_name: s(p, "beltDescription"),
         icon: path(p, "Icon"),
         kind,
-        inv_size: (
-            i(p, "invSlotsX").unwrap_or(1).max(1) as u32,
-            i(p, "invSlotsY").unwrap_or(1).max(1) as u32,
-        ),
-        large_icon: path(p, "largeIcon"),
+        inv_size,
+        large_icon,
         large_size: (
-            i(p, "largeIconWidth").unwrap_or(42).max(1) as u32,
+            large_w,
             i(p, "largeIconHeight").unwrap_or(37).max(1) as u32,
         ),
         description: s(p, "Description"),
@@ -124,11 +170,8 @@ pub fn starting_inventory(root: &std::path::Path) -> PlayerInventory {
                 .collect()
         })
         .unwrap_or_default();
-    let base = [
-        "WeaponPistol",
-        "WeaponProd",
-        "MedKit",
-    ];
+    // The Nameless Mod's Trestkon.ResetPlayer gives none of JC's kit (his key ring and fists only).
+    let base: &[&str] = if crate::tnmmode::active() { &[] } else { &["WeaponPistol", "WeaponProd", "MedKit"] };
     for class in base.iter().map(|s| s.to_string()).chain(extra) {
         let class = class.as_str();
         let d = db.defaults(class);
@@ -138,7 +181,7 @@ pub fn starting_inventory(root: &std::path::Path) -> PlayerInventory {
         }
     }
     // ResetPlayer: Credits = Default.Credits (JCDentonMale: 500).
-    inv.credits = match unreal_pkg::props::find(&db.defaults("JCDentonMale"), "Credits") {
+    inv.credits = match unreal_pkg::props::find(&db.defaults(crate::tnmmode::player_class()), "Credits") {
         Some(Value::Int(n)) => (*n).max(0) as u32,
         _ => 500,
     };
@@ -236,6 +279,32 @@ struct FrobCx<'a> {
 fn frob_mate(cx: &mut FrobCx, id: u8) {
     let Some((name, health, dead)) = crate::netplay::mate(id) else { return };
     let has = cx.inv.0.items.iter().any(|i| i.def.class == "MedKit");
+    // Modern (killphrase.rs): his whole phrase known, Use says it to his face.
+    if crate::killphrase::can_speak(id) && crate::netplay::mate_down(id).is_none_or(|(_, ours)| !ours) {
+        crate::killphrase::speak(id);
+        return;
+    }
+    // Downed (downed.rs): a teammate's medkit revives; a rival's multitool interrogates.
+    if let Some((true, ours)) = crate::netplay::mate_down(id) {
+        let msg = if ours {
+            if has {
+                cx.inv.0.use_one("MedKit");
+                crate::netplay::revive_player(id);
+                crate::sound::play_player("DeusExSounds.Generic.MedicalHiss", 1.0, 256.0);
+                format!("You got {name} back on his feet.")
+            } else {
+                format!("You need a medkit to revive {name}.")
+            }
+        } else if cx.inv.0.items.iter().any(|i| i.def.class == "Multitool") {
+            crate::downed::begin_interrogation(id, cx.player.body.location);
+            format!("Interrogating {name}...")
+        } else {
+            format!("{name} is down: finish him, or bring a multitool to make him talk.")
+        };
+        cx.hud.text = msg;
+        cx.hud.time_left = 2.0;
+        return;
+    }
     let msg = if dead {
         format!("{name} is down.")
     } else if health >= 100 {
@@ -243,7 +312,9 @@ fn frob_mate(cx: &mut FrobCx, id: u8) {
     } else if !has {
         format!("You need a medkit to heal {name}.")
     } else {
-        let n = (30.0 * crate::abilities::skill("SkillMedicine")).floor();
+        // Modern deathmatch: the Medic's Field Surgeon heals twice as much.
+        let surgeon = if crate::dmchar::class_perk() == "medic" { 2.0 } else { 1.0 };
+        let n = (30.0 * crate::abilities::skill("SkillMedicine") * surgeon).floor();
         cx.inv.0.use_one("MedKit");
         crate::netplay::heal_player(id, n);
         crate::sound::play_player("DeusExSounds.Generic.MedicalHiss", 1.0, 256.0);
@@ -310,7 +381,10 @@ pub fn frob_system(
         .as_ref()
         .and_then(|h| ["lockpick", "multitool", "nanokeyring"].into_iter().find(|t| h.stats.class.eq_ignore_ascii_case(t)));
     let left_tool = tool.is_some() && mouse.just_pressed(MouseButton::Left);
-    let wants = mouse.just_pressed(MouseButton::Right) || req.0 || left_tool;
+    // The Nameless Mod: a punch presses the button or switch it lands on (WeaponFists.ProcessTraceHit).
+    let fist_press = crate::trestkon::take_fist_press();
+    let wants = mouse.just_pressed(MouseButton::Right) || req.0 || left_tool || fist_press;
+    let punch_only = fist_press && !mouse.just_pressed(MouseButton::Right) && !req.0 && !left_tool;
     let only_tool = left_tool && !mouse.just_pressed(MouseButton::Right) && !req.0;
     req.0 = false;
     // Carrying a body (POVCorpse in hand), ParseRightClick still frobs a door or a device it points at; anything
@@ -334,6 +408,15 @@ pub fn frob_system(
 
     let best = nearest_target(level, &blockers, &mv, ray, &items, &bodies, &grenades);
     let best = narrow_target(best, level, &blockers, &hacking, ray, tool, only_tool, with_body);
+    // A test run's "frob this device" (loader GOTO "secs;<Actor>;frob"): as if the player looked at it.
+    let best = FORCE_DEVICE.lock().ok().and_then(|mut f| f.take()).map(|b| (Target::Device(b), 0.0)).or(best);
+    if punch_only {
+        let presses = matches!(best, Some((Target::Device(b), _))
+            if blockers.list.get(b).and_then(|c| level.actors.get(c.actor)).is_some_and(|a| crate::trestkon::punch_presses(&a.class)));
+        if !presses {
+            return;
+        }
+    }
     let mut cx = FrobCx {
         level,
         player: &player,
@@ -522,7 +605,9 @@ fn nearest_target(
             continue;
         }
         let r = npc.params.radius * 2.0;
-        let c = deco.body.location - DVec3::new(0.0, 0.0, npc.params.height - 10.0);
+        // From the body's own collision: a dropped body flies and lands as a flat carcass (half height 7), so the
+        // standing pawn's height put the frob cylinder under the floor and a body could only be picked up once (#72).
+        let c = deco.body.location - DVec3::new(0.0, 0.0, deco.body.height - 10.0);
         if let Some(t) = ray_cylinder(eye, end, c, r, 14.0) {
             if t <= wall + 0.01 && best.as_ref().is_none_or(|(_, f)| t < *f) {
                 best = Some((Target::Body(e), t));
@@ -609,6 +694,10 @@ fn frob_mover(cx: &mut FrobCx, idx: usize, picking: &mut ResMut<movers::Picking>
         "FROB mover {} ({})",
         level.movers[idx].name, level.movers[idx].tag
     );
+    // Modern (lockdown.rs): a multitool forces a door a lockdown sealed.
+    if crate::lockdown::try_override(idx, weapons.held.as_ref().is_some_and(|h| h.stats.class == "Multitool"), hud) {
+        return;
+    }
     // DeusExMover.Frob with the NanoKey ring in hand: a door that takes a key it has toggles its lock (and
     // every mover with the same Tag).
     // ParseRightClick is DoFrob(Self, None): only a left click works the door with what's in hand.
@@ -736,6 +825,17 @@ fn frob_item(cx: &mut FrobCx, e: Entity, items: &FrobItems, net_items: &Query<&c
         }
     }
     let (class, props) = (it.class.clone(), it.props.clone());
+    // The Nameless Mod's item refusal (Trestkon.HandleItemPickup).
+    if crate::tnmmode::active() {
+        let name = match find(&cx.assets.classes.defaults(&class), "ItemName") {
+            Some(Value::Str(n)) => n.clone(),
+            _ => class.clone(),
+        };
+        if let Some(msg) = crate::tnmmode::refuse_pickup(e, &class, &name) {
+            crate::classic_hud::client_message(&msg);
+            return;
+        }
+    }
     if take_pickup(&mut cx.inv, &mut cx.hud, &mut cx.assets, &mut cx.weapons.floor_use, &class, &props) {
         commands.entity(e).despawn();
         if let Some(id) = net {
@@ -745,6 +845,10 @@ fn frob_item(cx: &mut FrobCx, e: Entity, items: &FrobItems, net_items: &Query<&c
 }
 
 /// Pick up an item (class with its properties): into the inventory, onto the key ring, or used where it lies.
+fn hud_no_room(msg: &str, def: &imsim_core::inventory::ItemDef) -> bool {
+    msg.starts_with(&imsim_core::inventory::no_room(def))
+}
+
 /// False when it stays where it is (no room).
 fn take_pickup(
     inv: &mut PlayerInventory,
@@ -754,6 +858,8 @@ fn take_pickup(
     class: &str,
     props: &[Property],
 ) -> bool {
+    // Framing (framing.rs): a weapon stays registered to its owner.
+    crate::framing::picked_up(class, props);
     // AugmentationCannister: what it holds (AddAugs) is kept with it for the medical bot.
     if class == "AugmentationCannister" {
         let aug = |k: u32| {
@@ -809,6 +915,16 @@ fn take_pickup(
         inv.0.pick_up(&def, copies)
     };
     let Some(msg) = got else { return false };
+    // The Nameless Mod: a weapon a script took off the player goes back in its old belt slot
+    // (tnmHUDObjectBelt.AddObjectToBelt with TNMWeapon.lastBeltPos).
+    // uc: tnmHUDObjectBelt.AddObjectToBelt
+    if let Some(slot) = i(props, "lastBeltPos").filter(|&n| n > 0).map(|n| n as usize) {
+        if slot < inv.0.belt_slots() {
+            if let Some(idx) = inv.0.items.iter().rposition(|x| x.def.class == class) {
+                inv.0.belt_assign(idx, slot);
+            }
+        }
+    }
     let after = inv.0.items.len()
         + inv.0.credits as usize
         + inv.0.ammo.iter().map(|x| x.1 as usize).sum::<usize>()
@@ -820,13 +936,17 @@ fn take_pickup(
     } else {
         msg
     };
+    if hud_no_room(&msg, &def) && crate::classtree::is_a(class, "WeaponFireStaff") {
+        crate::tnmach::firestaff_no_room();
+    }
     hud.text = msg;
     hud.time_left = 3.0;
     if after != before {
         true
     } else if copies == 1
         && setting!("FloorConsumables") > 0.5
-        && matches!(class, "MedKit" | "BioelectricCell" | "Candybar" | "Sodacan" | "SoyFood" | "Liquor40oz" | "WineBottle" | "Cigarettes")
+        && (matches!(crate::tnmitems::canon(class), "MedKit" | "BioelectricCell" | "Candybar" | "Sodacan" | "SoyFood" | "Liquor40oz" | "WineBottle" | "Cigarettes")
+            || (crate::tnmmode::active() && matches!(class, "Beans" | "KetchupBar" | "PlasticCoffee" | "PlasticCoffeeDecaf")))
     {
         // Ours: no room for it, so use it where it lies.
         *floor_use = Some(class.to_string());
@@ -859,6 +979,10 @@ fn frob_body(
         ((*seed >> 33) as u32) % 4
     };
     let mut msgs: Vec<String> = Vec::new();
+    // Modern (uniforms.rs): Use on a knocked-out guard takes his uniform first.
+    if crate::uniforms::try_take(npc.actor, &level.actors[npc.actor].class, npc.knocked_out, hud) {
+        return;
+    }
     // Multiplayer: bodies are everyone's - a joiner's search is the host's to resolve (net_give_system shows what
     // he found); nobody else finds it again.
     if npc.net.is_some() && crate::netplay::is_client() {
@@ -893,6 +1017,11 @@ fn frob_body(
             v.set_if_neq(Visibility::Hidden);
         }
         cx.weapons.want_corpse = Some(e);
+        let bind = match find(&level.actors[npc.actor].props, "BindName") {
+            Some(Value::Str(b)) if !b.is_empty() => b.clone(),
+            _ => crate::ai::actor_tag(&level.actors[npc.actor]).to_string(),
+        };
+        crate::carry::set_carried_bind(&bind);
         println!("CARRY body {}", level.actors[npc.actor].name);
         return;
     }
@@ -968,6 +1097,10 @@ fn give_loot(
                 crate::classic_hud::client_message(&m);
             }
             let owned = inv.0.items.iter().any(|x| x.def.class == class);
+            if crate::legendary::on() {
+                let from = crate::legendary::pawn_weapon(owner_class, &class);
+                crate::legendary::acquire(&mut assets.classes, &class, crate::legendary::mission(), from);
+            }
             if let Some(m) = give_weapon(&mut inv.0, &class, &d, rounds, assets) {
                 msgs.push(m);
             }
@@ -1045,7 +1178,7 @@ pub fn net_give_system(
         if env_on!("DXVIEW_NETLOG") {
             println!("NETITEM granted {}", it.class);
         }
-        let mut props = assets.classes.defaults(&it.class);
+        let mut props = assets.classes.defaults(&it.class).to_vec();
         for x in crate::netplay::game_props(&it.extra) {
             props.retain(|p| !(p.name.eq_ignore_ascii_case(&x.name) && p.index == x.index));
             props.push(x);
@@ -1124,6 +1257,94 @@ fn frob_grenade(cx: &mut FrobCx, e: Entity, grenades: &mut FrobGrenades, command
     }
 }
 
+/// TNMInformationDevices.Frob and its subclasses' additions: the page turns, the notetag note, the image; papers
+/// that clear themselves away afterwards (POPaper, NWPaper, tnmDataCubeDisposable: destroyed, so their window goes
+/// at once); the source-code cube's flag and infolink (SourceCodeCube.Frob).
+fn frob_tnm_readable(cx: &mut FrobCx, b: usize, info: &mut ResMut<crate::info::InfoDisplay>) {
+    use unreal_pkg::props::Value;
+    let blockers = cx.blockers;
+    let actor = blockers.list[b].actor;
+    let a = &cx.level.actors[actor];
+    let assets = &mut cx.assets;
+    let defaults = assets.classes.defaults(&a.class);
+    // Placed values first, then the class's.
+    let get = |k: &str| find(&a.props, k).or_else(|| find(&defaults, k)).cloned();
+    let str_p = |k: &str, d: &str| match get(k) {
+        Some(Value::Str(v)) => v,
+        _ => d.to_string(),
+    };
+    let mut tags: Vec<String> = Vec::new();
+    for p in a.props.iter().filter(|p| p.name.eq_ignore_ascii_case("textTag")) {
+        if let Value::Name(n) = &p.value {
+            let i = p.index as usize;
+            if tags.len() <= i {
+                tags.resize(i + 1, String::new());
+            }
+            if n != "None" {
+                tags[i] = n.clone();
+            }
+        }
+    }
+    let pages = match get("numberofpages") {
+        Some(Value::Int(n)) => n,
+        _ => 1,
+    };
+    let note_tag = match get("notetag") {
+        Some(Value::Name(n)) if n != "None" => n,
+        _ => String::new(),
+    };
+    let is = |c: &str| crate::classtree::is_a(&a.class, c);
+    let source_cube = is("SourceCodeCube");
+    let alt = matches!(get("bAltTags"), Some(Value::Bool(true))) || source_cube;
+    let package = str_p("TextPackage", "tnmText");
+    let no_text = str_p("msgNoText", "There's nothing interesting to read");
+    let image_label = str_p("ImageLabel", "[Image: %s]");
+    let added = str_p("AddedToDatavaultLabel", "Image %s added to DataVault");
+    let next = str_p("nextpagetext", "next >");
+    let prev = str_p("prevpagetext", "< back");
+    let total = str_p("totalpagetext", "%d / %d");
+    let image = match get("imageClass") {
+        Some(Value::Path(p)) => p.rsplit('.').next().map(|c| {
+            let d = assets.classes.defaults(c);
+            let desc = match find(&d, "imageDescription") {
+                Some(Value::Str(v)) => v.clone(),
+                _ => c.to_string(),
+            };
+            (c.to_string(), desc)
+        }),
+        _ => None,
+    };
+    let system = assets.lib.system_dir().to_path_buf();
+    let r = crate::info::TnmReadable {
+        package: &package,
+        tags: &tags,
+        pages,
+        alt_prefix: alt.then_some("SourceCube_"),
+        note_tag: &note_tag,
+        page_texts: (&next, &prev, &total),
+    };
+    match info.frob_tnm(&system, &r, b, image.as_ref().map(|(c, d)| (c.as_str(), d.as_str())), (&image_label, &added)) {
+        crate::info::Frobbed::Opened(Some(v)) => crate::consys::add_vault_note(&v),
+        crate::info::Frobbed::NoText => crate::classic_hud::client_message(&no_text),
+        _ => {}
+    }
+    if source_cube {
+        // SourceCodeCube.Frob: a flag and an infolink, done by the mission script side.
+        crate::missions::game_event("#SourceCodeCubeFrob");
+    }
+    if is("POPaper") || is("NWPaper") || is("tnmDataCubeDisposable") {
+        // Destroyed() takes the window down with it.
+        info.open = None;
+        crate::scriptworld::mark_hidden(actor, true);
+        crate::scriptworld::push(crate::scriptworld::ActorReq::Destroy(crate::scriptworld::ActorSel::tag(&format!(
+            "#actor{actor}"
+        ))));
+    }
+}
+
+/// A device to frob on the next use request whatever the player looks at (test runs).
+pub static FORCE_DEVICE: std::sync::Mutex<Option<usize>> = std::sync::Mutex::new(None);
+
 /// Frobbing a device: Augmentique outfit boxes, computers and ATMs (log in), readables (InformationDevices.Frob),
 /// fixtures, then buttons / keypads / hackables (devices::frob_device).
 fn frob_device(
@@ -1140,6 +1361,46 @@ fn frob_device(
         .as_deref()
         .filter(|t| cx.only_tool && (*t == "Multitool" || *t == "Lockpick"));
     println!("FROB device {} ({})", a.name, a.class);
+    // The Nameless Mod's easter eggs (EasterEgg.Frob): recorded, 50 skill points, gone.
+    if crate::tnmeggs::is_egg(&a.class) {
+        let msg = crate::tnmeggs::frob(&a.props);
+        crate::classic_hud::client_message(&msg);
+        let actor = blockers.list[b].actor;
+        crate::scriptworld::mark_hidden(actor, true);
+        crate::scriptworld::push(crate::scriptworld::ActorReq::Destroy(crate::scriptworld::ActorSel::tag(&format!(
+            "#actor{actor}"
+        ))));
+        return;
+    }
+    // The Nameless Mod's music CDs (CollectableCD.Frob): their songs unlocked for the music player, the CD gone.
+    if crate::tnmmode::active() && crate::classtree::is_a(&a.class, "CollectableCD") {
+        let props = a.props.clone();
+        crate::jukebox::frob_cd(&mut cx.assets, &props);
+        let actor = blockers.list[b].actor;
+        crate::scriptworld::mark_hidden(actor, true);
+        crate::scriptworld::push(crate::scriptworld::ActorReq::Destroy(crate::scriptworld::ActorSel::tag(&format!("#actor{actor}"))));
+        return;
+    }
+    // The Nameless Mod's accessory boxes and coat bags: the look is unlocked for the new-game screen, for good.
+    if crate::tnmlook::is_accessory(&a.class) {
+        let kind = match find(&a.props, "AccessoryType") {
+            Some(Value::Byte(k)) => *k,
+            _ => 0,
+        };
+        crate::tnmlook::unlock_accessory(&a.class, kind);
+        if let Some(Value::Str(m)) = a.props.iter().find(|p| p.name.eq_ignore_ascii_case("aquisitionmsg") && p.index == kind as u32).map(|p| &p.value) {
+            crate::classic_hud::client_message(m);
+        }
+        let actor = blockers.list[b].actor;
+        crate::scriptworld::mark_hidden(actor, true);
+        crate::scriptworld::push(crate::scriptworld::ActorReq::Destroy(crate::scriptworld::ActorSel::tag(&format!("#actor{actor}"))));
+        return;
+    }
+    // The Nameless Mod's powerups (QuadDamage / RingofShadows.Frob).
+    if crate::tnmpower::is_powerup(&a.class) {
+        crate::tnmpower::take(cx.level, blockers.list[b].actor);
+        return;
+    }
     // Augmentique's outfit boxes (OutfitSpawner.Frob -> SpawnerPickup, then the box goes).
     if crate::augmentique::is_spawner(&a.class) {
         if let Some(msg) = crate::augmentique::spawner_pickup(&a.props) {
@@ -1157,15 +1418,30 @@ fn frob_device(
         crate::sound::play("DeusExSounds.Generic.WeaponPickup", at, 0.5 + crate::sound::frand() * 0.25, 256.0, 0.95 + crate::sound::frand() * 0.1);
         return;
     }
+    // Modern (overwatch.rs): a security computer is an Overwatch seat.
+    let multitool = cx.weapons.held.as_ref().is_some_and(|h| h.stats.class == "Multitool");
+    if crate::overwatch::intercept(blockers.list[b].actor, &a.class, multitool, &mut cx.hud) {
+        return;
+    }
     // Computers and ATMs log you in (Computers.Frob / ATM.Frob).
     if crate::computers::is_terminal(&a.class) {
         crate::computers::frob(blockers.list[b].actor);
+        return;
+    }
+    // The Nameless Mod's readables (TNMInformationDevices.Frob: books, magazines, datacubes, papers).
+    if unreal_pkg::tnm::active().is_some() && crate::classtree::is_a(&a.class, "TNMInformationDevices") {
+        frob_tnm_readable(cx, b, info);
         return;
     }
     // Datacubes and other readables show their text (InformationDevices.Frob).
     if crate::classtree::is_a(&a.class, "InformationDevices") || find(&a.props, "textTag").is_some() {
         let assets = &mut cx.assets;
         let tag = crate::devices::name_prop(&a.props, "textTag");
+        // Modern (killphrase.rs): the match's own datacubes.
+        if let Some(text) = crate::killphrase::cube_text(&tag) {
+            info.show_text(b, &text);
+            return;
+        }
         let str_p = |k: &str, d: &str| match find(&a.props, k) {
             Some(unreal_pkg::props::Value::Str(v)) => v.clone(),
             _ => d.to_string(),
@@ -1208,6 +1484,23 @@ fn frob_device(
         crate::fixtures::frob(b);
         crate::netplay::frob_fixture(blockers.list[b].actor);
     }
+    if tool.is_none() && crate::devices::is_reader(&a.class) {
+        let d = cx.assets.classes.defaults("Trestkon");
+        let t = |n: &str| match find(&d, n) {
+            Some(unreal_pkg::props::Value::Str(v)) => v.clone(),
+            _ => String::new(),
+        };
+        let texts = [
+            t("querypurchasewindowtitle"),
+            t("querypurchasewindowtext"),
+            t("purchasedmessage"),
+            t("notpurchasedmessage"),
+            t("cantpurchasemessage"),
+        ];
+        let alarm_off = crate::tnmach::shop_alarm_off();
+        crate::devices::frob_reader(b, &a.props, texts, alarm_off, hacking, events);
+        return;
+    }
     if let Some(msg) =
         crate::devices::frob_device(b, &a.props, &a.class, tool, hacking, events)
     {
@@ -1241,6 +1534,10 @@ pub fn give_weapon(
     rounds: u32,
     assets: &mut crate::weapons::RuntimeAssets,
 ) -> Option<String> {
+    // (Legendary: the class's roll first, so Shrunken already sizes the item.)
+    if crate::legendary::on() {
+        crate::legendary::acquire(&mut assets.classes, class, crate::legendary::mission(), None);
+    }
     let ammo = match find(p, "AmmoName") {
         Some(Value::Path(a)) if !a.ends_with("AmmoNone") => {
             Some(a.rsplit('.').next().unwrap_or("").to_string())
@@ -1435,6 +1732,9 @@ pub fn device_like(a: &dx_level::actors::ActorInfo) -> bool {
         && (crate::devices::is_hackable(p)
             || crate::fixtures::is_fixture(&a.class)
             || crate::augmentique::is_spawner(&a.class)
+            || crate::tnmpower::is_powerup(&a.class)
+            || crate::tnmlook::is_accessory(&a.class)
+            || (crate::tnmmode::active() && crate::classtree::is_a(&a.class, "CollectableCD"))
             || a.class.eq_ignore_ascii_case("ammocrate")
             || crate::computers::is_terminal(&a.class)
             || !crate::devices::name_prop(p, "Event").is_empty()

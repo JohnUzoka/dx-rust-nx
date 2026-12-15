@@ -91,7 +91,42 @@ pub fn player_ignored() -> bool {
 }
 
 pub fn is_terminal(class: &str) -> bool {
-    matches!(class, "ComputerSecurity" | "ComputerPersonal" | "ComputerPublic" | "ATM")
+    base_class(class).is_some() || is_vending(class) || crate::tnmpuzzle::machine(class).is_some()
+}
+
+/// The Nameless Mod's vending machines (TNMVendingMachine and its drink / food / PS20 kinds).
+pub fn is_vending(class: &str) -> bool {
+    unreal_pkg::tnm::active().is_some() && crate::classtree::is_a(class, "TNMVendingMachine")
+}
+
+/// The original terminal a class plays as: ComputerSecurity, ComputerPersonal, ComputerPublic or ATM - itself, a
+/// subclass, or one of The Nameless Mod's tnmComputers by the NetworkTerminal it opens (tnmNetworkTerminalSecurity /
+/// Public / Personal). Its vending machines, arcade and puzzle machines aren't terminals.
+pub fn base_class(class: &str) -> Option<&'static str> {
+    const BASES: [&str; 4] = ["ComputerSecurity", "ComputerPersonal", "ComputerPublic", "ATM"];
+    if let Some(b) = BASES.iter().find(|b| **b == class) {
+        return Some(b);
+    }
+    static CACHE: std::sync::Mutex<Option<HashMap<String, Option<&'static str>>>> = std::sync::Mutex::new(None);
+    if let Ok(mut g) = CACHE.lock() {
+        if let Some(v) = g.get_or_insert_with(HashMap::new).get(class) {
+            return *v;
+        }
+        let is = |c: &str| crate::classtree::is_a(class, c);
+        let mut v = BASES.iter().copied().find(|b| is(b));
+        if v.is_none() && unreal_pkg::tnm::active().is_some() {
+            if is("MyComputerSecurity") {
+                v = Some("ComputerSecurity");
+            } else if is("tnmComputerPublic") {
+                v = Some("ComputerPublic");
+            } else if is("tnmComputerPersonal") || is("TNMMonitor_FS") || is("TNMLaptopOpen") {
+                v = Some("ComputerPersonal");
+            }
+        }
+        g.as_mut().unwrap().insert(class.to_string(), v);
+        return v;
+    }
+    None
 }
 
 /// Computers.Frob / ATM.Frob for a level actor (handled next frame).
@@ -116,6 +151,10 @@ enum Kind {
     Personal,
     Public,
     Atm,
+    /// The Nameless Mod's vending machines (TNMVendingMachine: a product list, bought with credits).
+    Vending,
+    /// The Nameless Mod's puzzle machines (tnmpuzzle.rs): the terminal opens straight on the puzzle.
+    Puzzle,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -169,7 +208,9 @@ struct CompData {
     specials: Vec<SpecialOption>,
     node: Node,
     text_package: String,
-    bulletin_tag: String,
+    /// The Nameless Mod (tnmComputers.AttachedPrinter): a printer is attached - emails can be printed.
+    printer: bool,
+    bulletin_tags: Vec<String>,
     lockout_delay: f32,
     msg_locked_out: String,
     locked_out: bool,
@@ -181,6 +222,13 @@ struct CompData {
     alarm: Option<usize>,
     /// ATM.bSuckedDryByHack.
     sucked_dry: bool,
+    /// TNMVendingMachine: Products (class, cost), numUses left, bAcceptABIVouchers, Description (the title).
+    products: Vec<(String, i32)>,
+    vend_uses: i32,
+    vend_vouchers: bool,
+    vend_title: String,
+    /// The Nameless Mod's ATMs: the accounts are the game-wide ones (TNM_ACCOUNTS).
+    shared_accounts: bool,
 }
 
 fn fstr(r: &mut Reader) -> String {
@@ -223,10 +271,12 @@ fn pfloat(p: &[Property], n: &str, d: f32) -> f32 {
 }
 
 /// NodeInfo[ComputerNode] from the Computers class defaults (texture refs resolve in DeusEx.u).
-fn node_of(p: &[Property], assets: &mut RuntimeAssets) -> Node {
-    let node_i = pfloat(p, "ComputerNode", 0.0) as u32;
+fn node_of(class: &str, p: &[Property], assets: &mut RuntimeAssets) -> Node {
+    // The Nameless Mod's tnmComputers carry their own node list (NodeInfo) and pick from it by ComputerNodeNEW.
+    let tnm = unreal_pkg::tnm::active().is_some() && crate::classtree::is_a(class, "tnmComputers");
+    let node_i = if tnm { pfloat(p, "ComputerNodeNEW", 0.0) } else { pfloat(p, "ComputerNode", 0.0) } as u32;
     let mut node = Node::default();
-    let d = assets.classes.defaults("Computers");
+    let d = if tnm { p.to_vec() } else { assets.classes.defaults("Computers").to_vec() };
     if let Some((_, b)) = structs(&d, "NodeInfo").into_iter().find(|x| x.0 == node_i) {
         let mut r = Reader::new(b, 0);
         node.name = fstr(&mut r);
@@ -234,8 +284,22 @@ fn node_of(p: &[Property], assets: &mut RuntimeAssets) -> Node {
         node.address = fstr(&mut r);
         let t = r.compact_index().unwrap_or(0);
         if t != 0 {
-            if let Some(pkg) = assets.classes.packages.get("deusex") {
-                node.texture = pkg.object_path(t);
+            // The logo reference counts in the package whose defaults hold the list: the class's own, else the
+            // nearest ancestor's.
+            let pkgs: Vec<String> = if tnm {
+                let chain = assets.classes.ancestry(class);
+                chain.iter().filter_map(|c| assets.classes.package_of(c)).collect()
+            } else {
+                vec!["deusex".to_string()]
+            };
+            for pk in pkgs {
+                if let Some(pkg) = assets.classes.packages.get(&pk) {
+                    let path = pkg.object_path(t);
+                    if path.contains('.') {
+                        node.texture = path;
+                        break;
+                    }
+                }
             }
         }
     }
@@ -245,10 +309,10 @@ fn node_of(p: &[Property], assets: &mut RuntimeAssets) -> Node {
 /// A terminal's network node: its name and logo texture (diegetic.rs standby screens).
 pub fn node_name_logo(lvl: &dx_level::Level, actor: usize, assets: &mut RuntimeAssets) -> (String, String) {
     let Some(a) = lvl.actors.get(actor) else { return Default::default() };
-    if a.class == "ATM" {
+    if base_class(&a.class) == Some("ATM") {
         return (String::new(), String::new());
     }
-    let n = node_of(&a.props, assets);
+    let n = node_of(&a.class, &a.props, assets);
     (n.name, n.texture)
 }
 
@@ -256,7 +320,10 @@ impl CompData {
     fn load(lvl: &dx_level::Level, actor: usize, assets: &mut RuntimeAssets) -> CompData {
         let a = &lvl.actors[actor];
         let p = &a.props;
-        let kind = match a.class.as_str() {
+        let puzzle = crate::tnmpuzzle::machine(&a.class).is_some();
+        let kind = match base_class(&a.class).unwrap_or(if is_vending(&a.class) { "Vending" } else if puzzle { "Puzzle" } else { "ATM" }) {
+            "Vending" => Kind::Vending,
+            "Puzzle" => Kind::Puzzle,
             "ComputerSecurity" => Kind::Security,
             "ComputerPersonal" => Kind::Personal,
             "ComputerPublic" => Kind::Public,
@@ -312,8 +379,20 @@ impl CompData {
             }
         }
         // NodeInfo[ComputerNode] from the Computers class defaults (texture refs resolve in DeusEx.u).
-        let node = if kind != Kind::Atm { node_of(p, assets) } else { Node::default() };
-        CompData {
+        let node = if kind != Kind::Atm { node_of(&a.class, p, assets) } else { Node::default() };
+        // The Nameless Mod's ATMs use the game-wide accounts instead of their own list.
+        let shared = kind == Kind::Atm && unreal_pkg::tnm::active().is_some() && crate::classtree::is_a(&a.class, "tnmATM");
+        if shared {
+            let map = lvl
+                .level_info()
+                .and_then(|i| match find(&i.props, "mapName") {
+                    Some(Value::Str(m)) => Some(m.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            accounts = tnm_accounts(assets, &map);
+        }
+        let mut d = CompData {
             kind,
             pos: DVec3::new(loc[0] as f64, loc[1] as f64, loc[2] as f64),
             users,
@@ -322,7 +401,30 @@ impl CompData {
             specials,
             node,
             text_package: pstr(p, "TextPackage", "DeusExText"),
-            bulletin_tag: pstr(p, "bulletinTag", ""),
+            printer: crate::tnmmode::active() && !crate::devices::name_prop(p, "AttachedPrinter").is_empty(),
+            bulletin_tags: {
+                // bulletinTags[0..10] up to the first empty one (tnmComputerPublic), else the original's bulletinTag.
+                let mut v: Vec<(u32, String)> = p
+                    .iter()
+                    .filter(|x| x.name.eq_ignore_ascii_case("bulletinTags"))
+                    .filter_map(|x| match &x.value {
+                        Value::Name(n) if n != "None" && !n.is_empty() => Some((x.index, n.clone())),
+                        _ => None,
+                    })
+                    .collect();
+                v.sort();
+                let mut tags = Vec::new();
+                for (i, (k, n)) in v.into_iter().enumerate() {
+                    if k as usize != i {
+                        break;
+                    }
+                    tags.push(n);
+                }
+                if tags.is_empty() {
+                    tags.push(pstr(p, "bulletinTag", ""));
+                }
+                tags
+            },
             lockout_delay: pfloat(p, "lockoutDelay", 30.0),
             msg_locked_out: pstr(p, "msgLockedOut", "Terminal is locked out for %d more seconds"),
             locked_out: false,
@@ -332,7 +434,35 @@ impl CompData {
             alarm_timeout: pfloat(p, "alarmTimeout", 30.0) as f64,
             alarm: None,
             sucked_dry: false,
-        }
+            products: {
+                // Products[0..11] up to the first empty one (HUDVendingMachineWindow.init).
+                let mut v: Vec<(u32, String, i32)> = p
+                    .iter()
+                    .filter(|x| x.name.eq_ignore_ascii_case("Products"))
+                    .filter_map(|x| match &x.value {
+                        Value::Item(c, cost) if c != "None" && !c.is_empty() => {
+                            Some((x.index, c.rsplit('.').next().unwrap_or(c).to_string(), *cost))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                v.sort();
+                let mut out = Vec::new();
+                for (i, (k, c, cost)) in v.into_iter().enumerate() {
+                    if k as usize != i {
+                        break;
+                    }
+                    out.push((c, cost));
+                }
+                out
+            },
+            vend_uses: pfloat(p, "numUses", 10.0) as i32,
+            vend_vouchers: matches!(find(p, "bAcceptABIVouchers"), Some(Value::Bool(true))),
+            vend_title: pstr(p, "Description", ""),
+            shared_accounts: false,
+        };
+        d.shared_accounts = shared;
+        d
     }
 
     /// Computers.NumUsers / ATM.NumUsers.
@@ -369,9 +499,157 @@ impl CompData {
     }
 }
 
+// ------------------------------------------------------------------------------------------------ TNM ATMs
+
+/// The Nameless Mod's ATMs share one set of bank accounts for the whole game (tnmATMAccountManager, a travelling
+/// actor the player owns): what's taken from an account at one machine is gone at every other, in every map.
+static TNM_ACCOUNTS: Mutex<Option<Vec<Account>>> = Mutex::new(None);
+
+/// The accounts Trestkon.CreateATMAccountManager starts the game with: read from the player's own copy of the mod
+/// (the assignments in that function's script text; the training map has its own single account).
+fn tnm_starting_accounts(assets: &mut RuntimeAssets, training: bool) -> Vec<Account> {
+    accounts_from(assets, "function CreateATMAccountManager", training)
+}
+
+/// The UserList assignments in one of Trestkon's functions (CreateATMAccountManager, or the ResetATMs cheat).
+fn accounts_from(assets: &mut RuntimeAssets, func: &str, training: bool) -> Vec<Account> {
+    let Some(src) = assets.classes.script_text("Trestkon") else { return Vec::new() };
+    let Some(start) = src.find(func) else { return Vec::new() };
+    let body = &src[start..];
+    let body = &body[..body.find("\nfunction ").or_else(|| body[1..].find("function ").map(|i| i + 1)).unwrap_or(body.len())];
+    // The training branch is the block after the first test of the training map's name; the rest is the game's.
+    let lower = body.to_ascii_lowercase();
+    let train_at = lower.find("25_tnmtraining");
+    let else_at = train_at.and_then(|t| lower[t..].find("else").map(|e| t + e));
+    let part = match (training, train_at, else_at) {
+        (true, Some(t), Some(e)) => &body[t..e],
+        (false, _, Some(e)) => &body[e..],
+        _ => body,
+    };
+    let mut out: Vec<Account> = Vec::new();
+    for stmt in part.split(';') {
+        let st = stmt.trim();
+        let lo = st.to_ascii_lowercase();
+        let Some(i) = lo.find("userlist[") else { continue };
+        let rest = &st[i + 9..];
+        let Some(close) = rest.find(']') else { continue };
+        let Ok(idx) = rest[..close].trim().parse::<usize>() else { continue };
+        let Some(eq) = rest.find('=') else { continue };
+        let field = rest[close + 1..eq].trim().trim_start_matches('.').to_ascii_lowercase();
+        let val = rest[eq + 1..].trim().trim_matches('"').to_string();
+        if idx >= 9 {
+            continue;
+        }
+        if out.len() <= idx {
+            out.resize(idx + 1, Account::default());
+        }
+        match field.as_str() {
+            "accountnumber" => out[idx].number = val,
+            "pin" => out[idx].pin = val,
+            "balance" => out[idx].balance = val.parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+    out.retain(|a| !a.number.is_empty());
+    out
+}
+
+fn tnm_accounts(assets: &mut RuntimeAssets, map: &str) -> Vec<Account> {
+    let mut g = TNM_ACCOUNTS.lock().unwrap_or_else(|e| e.into_inner());
+    if g.is_none() {
+        let mut v = tnm_starting_accounts(assets, map.to_ascii_lowercase().starts_with("25_tnmtraining"));
+        if let Ok(mut q) = TNM_ACCOUNT_ADDS.lock() {
+            for (i, n) in q.drain(..) {
+                if let Some(a) = v.get_mut(i) {
+                    a.balance += n;
+                }
+            }
+        }
+        println!("TNM ATM accounts: {} (total c{})", v.len(), v.iter().map(|a| a.balance).sum::<i32>());
+        *g = Some(v);
+    }
+    g.clone().unwrap_or_default()
+}
+
+/// Credits added to shared accounts by index (a mission script topping them up before the manager was made in
+/// this session's memory: applied when it is).
+static TNM_ACCOUNT_ADDS: Mutex<Vec<(usize, i32)>> = Mutex::new(Vec::new());
+
+/// UserList[i].balance += n on the game-wide accounts.
+pub fn tnm_accounts_add(adds: &[(usize, i32)]) {
+    let mut g = TNM_ACCOUNTS.lock().unwrap_or_else(|e| e.into_inner());
+    match g.as_mut() {
+        Some(v) => {
+            for &(i, n) in adds {
+                if let Some(a) = v.get_mut(i) {
+                    a.balance += n;
+                }
+            }
+        }
+        None => {
+            if let Ok(mut q) = TNM_ACCOUNT_ADDS.lock() {
+                q.extend_from_slice(adds);
+            }
+        }
+    }
+}
+
+/// Trestkon.ResetATMs (a cheat): the accounts as that function sets them.
+// uc: Trestkon.ResetATMs
+pub fn tnm_accounts_cheat_reset(assets: &mut RuntimeAssets) {
+    let v = accounts_from(assets, "exec function ResetATMs", false);
+    if !v.is_empty() {
+        if let Ok(mut g) = TNM_ACCOUNTS.lock() {
+            *g = Some(v);
+        }
+    }
+}
+
+/// A new game (and the intro, where the original destroys the manager): the accounts start over.
+pub fn tnm_accounts_reset() {
+    if let Ok(mut q) = TNM_ACCOUNT_ADDS.lock() {
+        q.clear();
+    }
+    if let Ok(mut g) = TNM_ACCOUNTS.lock() {
+        *g = None;
+    }
+}
+
+/// The shared accounts for the save (empty when not made yet).
+pub fn tnm_accounts_save() -> Vec<(String, String, i32)> {
+    TNM_ACCOUNTS
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|v| v.into_iter().map(|a| (a.number, a.pin, a.balance)).collect())
+        .unwrap_or_default()
+}
+
+pub fn tnm_accounts_restore(v: &[(String, String, i32)]) {
+    if let Ok(mut g) = TNM_ACCOUNTS.lock() {
+        *g = if v.is_empty() {
+            None
+        } else {
+            Some(v.iter().map(|(n, p, b)| Account { number: n.clone(), pin: p.clone(), balance: *b }).collect())
+        };
+    }
+}
+
 /// ATM.ModBalance with bSync: take credits from the account, and from the same account (number and PIN) on
 /// every other ATM in the map; hacked (-1), every account is zeroed.
 fn mod_balance(data: &mut HashMap<usize, CompData>, actor: usize, i: i32, n: i32) {
+    mod_balance_map(data, actor, i, n);
+    // The Nameless Mod's shared accounts: what this machine now shows is what every machine shows.
+    if let Some(d) = data.get(&actor) {
+        if d.shared_accounts {
+            if let Ok(mut g) = TNM_ACCOUNTS.lock() {
+                *g = Some(d.accounts.clone());
+            }
+        }
+    }
+}
+
+fn mod_balance_map(data: &mut HashMap<usize, CompData>, actor: usize, i: i32, n: i32) {
     let Some(d) = data.get_mut(&actor) else { return };
     if i < 0 {
         for a in &mut d.accounts {
@@ -534,7 +812,19 @@ enum Btn {
     Close,
     /// GMDX Data Recovery: "Save To Datavault" (and its greyed "Saved To Datavault").
     SaveEmail,
+    /// The Nameless Mod's Print (an attached Printer).
+    Print,
     SavedEmail,
+    /// The Nameless Mod's vending machines.
+    Purchase,
+    /// The Nameless Mod's Applications button (tnmComputerScreenEmail / SpecialOptions, bHasGames).
+    Games,
+    /// Pong / Tetris: Start (T).
+    Start,
+    /// The packet puzzle: Reset Packets (R), Exit (X), Switch.
+    Reset,
+    Exit,
+    Switch,
 }
 
 /// Widgets the mouse can press.
@@ -556,6 +846,9 @@ enum Wid {
     ScrollDown(u8),
     ScrollTrack(u8),
     SpecialOpt(usize),
+    /// tnmComputerScreenGames' buttons, and LightsOutWindow's 36 lights.
+    Game(usize),
+    Light(usize),
     HackWin,
     HackBtn,
     AcctWin,
@@ -626,6 +919,192 @@ enum Screen {
     Atm { acct: Edit, pin: Edit, err: String },
     Withdraw { amount: Edit, info: String, instr: String, modifier: f32, disabled_t: Option<f32> },
     Disabled,
+    Vending(Vend),
+    /// tnmComputerScreenGames: (button label, the screen it opens).
+    Games(Vec<(String, &'static str)>),
+    /// LightsOutWindow: the 6 x 6 lights, on or off.
+    LightsOut([bool; 36]),
+    /// Pong, Breakout, Tetris (tnmpc.rs).
+    Game(Box<crate::tnmpc::Game>),
+}
+
+/// tnmComputerScreenGames: the game kinds (TNM2DGameType 1..14) and the screens they open.
+const TNM_GAME_ACTIONS: [&str; 14] =
+    ["PONG", "TETRIS", "BREAKOUT", "LIGHTSOUT", "TEXTGAME", "REALIRC", "FAKEIRC", "DXIGAME", "DXEGAME", "ABIGAME", "HTML", "RUSHHOUR", "WHOIS", "IDLE"];
+
+/// The games of ours (the rest of the mod's computer games aren't ported yet: their buttons stay greyed).
+fn tnm_game_ported(action: &str) -> bool {
+    matches!(action, "LIGHTSOUT" | "PONG" | "TETRIS" | "BREAKOUT" | "RUSHHOUR" | "TEXTGAME" | "HTML" | "WHOIS" | "IDLE")
+        || crate::tnmconsole::is_console(action)
+}
+
+/// tnmComputers: the games[] it offers (none unless bHasGames).
+fn tnm_games(lvl: &dx_level::Level, actor: usize) -> Vec<u8> {
+    let Some(a) = lvl.actors.get(actor) else { return Vec::new() };
+    if !crate::tnmmode::active() || !matches!(unreal_pkg::props::find(&a.props, "bHasGames"), Some(Value::Bool(true))) {
+        return Vec::new();
+    }
+    let mut g: Vec<(u32, u8)> = a
+        .props
+        .iter()
+        .filter(|p| p.name.eq_ignore_ascii_case("games"))
+        .filter_map(|p| match p.value {
+            Value::Byte(b) if b > 0 => Some((p.index, b)),
+            _ => None,
+        })
+        .collect();
+    g.sort();
+    // The list stops at the first empty slot (games[i] != 0).
+    let mut out = Vec::new();
+    for (k, (i, b)) in g.into_iter().enumerate() {
+        if i as usize != k || out.len() == 5 {
+            break;
+        }
+        out.push(b);
+    }
+    out
+}
+
+/// LightsOutWindow.ToggleSurrounding: the light and its four neighbours flip.
+fn lights_toggle(on: &mut [bool; 36], i: usize) {
+    let (row, col) = ((i / 6) as i32, (i % 6) as i32);
+    for (r, c) in [(row, col), (row - 1, col), (row + 1, col), (row, col - 1), (row, col + 1)] {
+        if (0..6).contains(&r) && (0..6).contains(&c) {
+            on[(r * 6 + c) as usize] ^= true;
+        }
+    }
+}
+
+/// LightsOutWindow.Generate: 4-9 presses on cells that aren't next to another chosen one, from all dark - always
+/// solvable.
+fn lights_generate(seed: &mut u64) -> [bool; 36] {
+    let mut rnd = |n: u64| {
+        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (*seed >> 33) % n
+    };
+    let mut choices = [0i8; 36];
+    let mut left = 4 + rnd(6);
+    let mut guard = 0;
+    while left > 0 && guard < 10_000 {
+        guard += 1;
+        let (row, col) = (rnd(6) as i32, rnd(6) as i32);
+        let i = (row * 6 + col) as usize;
+        if choices[i] == 0 {
+            choices[i] = 1;
+            for (r, c) in [(row - 1, col), (row + 1, col), (row, col - 1), (row, col + 1)] {
+                if (0..6).contains(&r) && (0..6).contains(&c) {
+                    choices[(r * 6 + c) as usize] = -1;
+                }
+            }
+            left -= 1;
+        }
+    }
+    let mut on = [false; 36];
+    for i in 0..36 {
+        if choices[i] == 1 {
+            lights_toggle(&mut on, i);
+        }
+    }
+    on
+}
+
+/// HUDVendingMachineWindow: the product picked (CurrentSelection), the two scroll areas and the status message
+/// (StatusMessage: shown in the status line until `status_until` on the terminal clock).
+struct Vend {
+    sel: usize,
+    list_scroll: i32,
+    body_scroll: i32,
+    status: String,
+    status_until: f32,
+    /// What the window shows of each product, the player's credits and vouchers (refreshed after a purchase).
+    rows: Vec<VendRow>,
+    credits: u32,
+    vouchers: i32,
+}
+
+struct VendRow {
+    name: String,
+    /// "c150" or FREE.
+    cost: String,
+    desc: String,
+    icon: String,
+    /// "Owned:" / "Viable:" and its value.
+    owned_label: String,
+    owned: String,
+}
+
+/// Fill the vending window's rows from the machine and the player's inventory.
+fn refresh_vend(v: &mut Vend, actor: usize, wx: &mut Wx) {
+    let w = "HUDVendingMachineWindow";
+    let (products, takes) = {
+        let d = wx.data.get(&actor).unwrap();
+        (d.products.clone(), d.vend_vouchers)
+    };
+    v.vouchers = if takes { vouchers(wx.flags) - VOUCHERS_SPENT.load(Ordering::Relaxed) } else { 0 };
+    v.credits = wx.inv.0.credits;
+    let free = txt(wx.hud, wx.assets, w, "strFree", "FREE");
+    v.rows = products
+        .iter()
+        .map(|(class, cost)| {
+            let name = vend_name(class, wx.hud, wx.assets);
+            let d = wx.hud.defaults(wx.assets, class).to_vec();
+            let desc = match find(&d, "Description") {
+                Some(Value::Str(t)) => t.clone(),
+                _ => String::new(),
+            };
+            let icon = match find(&d, "Icon") {
+                Some(Value::Path(t)) if t != "None" => t.clone(),
+                _ => String::new(),
+            };
+            let (key, owned) = vend_owned(class, wx.inv, wx.hud, wx.assets);
+            let owned_label = txt(wx.hud, wx.assets, w, key, if key == "strViable" { "Viable:" } else { "Owned:" });
+            let cost = if v.vouchers > 0 { free.clone() } else { format!("c{cost}") };
+            VendRow { name, cost, desc, icon, owned_label, owned }
+        })
+        .collect();
+    if v.sel >= v.rows.len() {
+        v.sel = 0;
+    }
+}
+
+/// The vending window (HUDVendingMachineWindow.CreateControls' layout): credits (and vouchers) at the top left, the
+/// product list with prices, and for the product picked its name, price, what the player has of it, the machine's
+/// stock line, its icon and its description.
+fn draw_vending(u: &mut Ui<Wid>, v: &mut Vend, wx: &Dv, actor: usize, dx: i32, dy: i32, g: &Geo) {
+    let w = "HUDVendingMachineWindow";
+    let f = u.f;
+    let fsm = f.small.clone();
+    let fh = f.headers.clone();
+    let credits = txt(u.hud, u.assets, w, "strCredits", "Credits: c%i").replacen("%i", &v.credits.to_string(), 1);
+    u.text(&fh, dx + 15, dy + 5, 140, 13, HAlign::Left, VAlign::Top, m_col(8), &credits);
+    if v.vouchers > 0 {
+        let s = txt(u.hud, u.assets, w, "strVouchers", "Vouchers: %i").replacen("%i", &v.vouchers.to_string(), 1);
+        u.text(&fh, dx + 157, dy + 5, 140, 13, HAlign::Left, VAlign::Top, m_col(8), &s);
+    }
+    let rows: Vec<Vec<String>> = v.rows.iter().map(|r| vec![r.name.clone(), r.cost.clone()]).collect();
+    list(u, L_LIST, (dx + 54, dy + 29, 340, 350), &[230, 100], &rows, Some(v.sel), &mut v.list_scroll, false);
+    let Some(r) = v.rows.get(v.sel) else { return };
+    let labels = [
+        txt(u.hud, u.assets, w, "strName", "Name:"),
+        txt(u.hud, u.assets, w, "strCost", "Cost:"),
+        r.owned_label.clone(),
+        txt(u.hud, u.assets, w, "strBuys", "Sells:"),
+    ];
+    let uses = wx.data.get(&actor).map_or(0, |d| d.vend_uses);
+    let values = [r.name.clone(), r.cost.clone(), r.owned.clone(), uses.max(0).to_string()];
+    for (k, (l, val)) in labels.iter().zip(values.iter()).enumerate() {
+        let y = dy + 26 + 14 * k as i32;
+        u.text(&fh, dx + 418, y, 60, 13, HAlign::Left, VAlign::Top, m_col(8), l);
+        u.text(&fsm, dx + 478, y, 200, 13, HAlign::Left, VAlign::Top, m_col(8), val);
+    }
+    if !r.icon.is_empty() {
+        if let Some(tx) = u.hud.tex(u.assets, &r.icon) {
+            u.c.texture(dx + 688, dy + 26, tx.w as i32, tx.h as i32, 0, 0, &tx, Style::Masked, WHITE);
+        }
+    }
+    let desc = r.desc.clone();
+    text_area(u, L_BODY, (dx + 413, dy + 88, 335, 290), &desc, false, &mut v.body_scroll);
+    let _ = g;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -638,6 +1117,10 @@ enum Which {
     Atm,
     Withdraw,
     Disabled,
+    Vending,
+    Games,
+    LightsOut,
+    Game(&'static str),
 }
 
 /// ComputerScreenHack: the ICE Breaker.
@@ -687,6 +1170,11 @@ struct Term {
     user_idx: i32,
     /// Window position once dragged by its title bar (bWindowDragged).
     win_pos: Option<(i32, i32)>,
+    /// The Nameless Mod: the games this computer offers (tnmComputers.games, when bHasGames).
+    games: Vec<u8>,
+    /// The Nameless Mod's password cracker (tnmComputerScreenPasswordCracker): each account's password as far as
+    /// the ICE breaker shows it, and the one last shown.
+    crack: Option<([String; 8], String)>,
     drag: Option<(i32, i32)>,
     pressed: Option<Wid>,
     pressed_right: Option<Wid>,
@@ -698,6 +1186,8 @@ struct Term {
     exit: bool,
     /// Where the computer window was drawn (screen UI units) and its size.
     comp_rect: Rect,
+    /// Where the open game's client area was last drawn (canvas units), for its mouse.
+    game_origin: (i32, i32),
 }
 
 /// The world a terminal acts on.
@@ -714,6 +1204,7 @@ struct Wx<'a> {
     texts: &'a mut Texts,
     now: f64,
     mission: u8,
+    flags: &'a imsim_core::flags::FlagBase,
 }
 
 fn txt(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str, key: &str, d: &str) -> String {
@@ -750,6 +1241,10 @@ impl Term {
 
     /// NetworkTerminal.HackDetected.
     fn hack_detected(&mut self, wx: &mut Wx, damage_only: bool) {
+        // tnmNetworkTerminalAIPuzzle.HackDetected: nothing happens.
+        if self.kind == Kind::Puzzle {
+            return;
+        }
         let now = wx.now;
         let d = self.d(wx);
         d.locked_out = true;
@@ -764,6 +1259,16 @@ impl Term {
     /// NetworkTerminal.ComputerHacked.
     fn computer_hacked(&mut self, wx: &mut Wx) {
         self.hacked = true;
+        // tnmNetworkTerminalAIPuzzle.ComputerHacked: the puzzle counts as solved and the ICE Breaker goes.
+        if self.kind == Kind::Puzzle {
+            if let Some(Screen::Game(g)) = self.screen.as_mut() {
+                if let crate::tnmpc::Game::Packets(p) = &mut **g {
+                    p.hack_solve();
+                }
+            }
+            self.hack = None;
+            return;
+        }
         self.user_idx = 0;
         if self.kind != Kind::Atm {
             self.user = self.d(wx).user_name(0);
@@ -795,6 +1300,11 @@ impl Term {
             Kind::Public => Which::Bulletins,
             _ => Which::Login,
         };
+        // The puzzle machines only have their puzzle: leaving it leaves the machine.
+        if self.kind == Kind::Puzzle {
+            self.exit = true;
+            return;
+        }
         let next = match (self.kind, action) {
             (_, "LOGOUT") if self.kind == Kind::Public => {
                 self.exit = true;
@@ -815,6 +1325,14 @@ impl Term {
             (Kind::Security | Kind::Personal, "SPECIAL") => Some(Which::Special),
             (Kind::Atm, "LOGIN") => Some(Which::Withdraw),
             (Kind::Atm, "ATMDISABLED") => Some(Which::Disabled),
+            (_, "GAMES") => Some(Which::Games),
+            (_, "LIGHTSOUT") => Some(Which::LightsOut),
+            (_, "PONG") => Some(Which::Game("PONG")),
+            (_, "TETRIS") => Some(Which::Game("TETRIS")),
+            (_, "BREAKOUT") => Some(Which::Game("BREAKOUT")),
+            (_, "RUSHHOUR") => Some(Which::Game("RUSHHOUR")),
+            (_, "TEXTGAME") => Some(Which::Game("TEXTGAME")),
+            (_, a) if tnm_game_ported(a) => TNM_GAME_ACTIONS.iter().find(|x| **x == a).map(|x| Which::Game(x)),
             _ => None,
         };
         if let Some(w) = next {
@@ -885,6 +1403,81 @@ impl Term {
                 self.close_hack(wx);
                 Screen::Disabled
             }
+            Which::Vending => {
+                self.focus = Some(Wid::Row(L_LIST, 0));
+                let mut v = Vend {
+                    sel: 0,
+                    list_scroll: 0,
+                    body_scroll: 0,
+                    status: String::new(),
+                    status_until: 0.0,
+                    rows: Vec::new(),
+                    credits: 0,
+                    vouchers: 0,
+                };
+                refresh_vend(&mut v, self.actor, wx);
+                Screen::Vending(v)
+            }
+            Which::Games => {
+                let d = wx.assets.classes.defaults("tnmComputerScreenGames");
+                let name = |n: usize| {
+                    d.iter()
+                        .find(|p| p.name.eq_ignore_ascii_case("gameNames") && p.index == n as u32)
+                        .and_then(|p| match &p.value {
+                            Value::Str(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_default()
+                };
+                let list = self
+                    .games
+                    .iter()
+                    .filter_map(|&g| TNM_GAME_ACTIONS.get(g as usize - 1).map(|a| (name(g as usize - 1), *a)))
+                    .collect();
+                Screen::Games(list)
+            }
+            Which::LightsOut => {
+                let mut seed = (wx.now * 1000.0) as u64 ^ self.actor as u64;
+                Screen::LightsOut(lights_generate(&mut seed))
+            }
+            Which::Game(a) => {
+                let seed = (wx.now * 1000.0) as u64 ^ (self.actor as u64).wrapping_mul(0x9E37_79B9);
+                // tnmComputers.defaultWebPage: the page this machine's browser opens on.
+                let home = wx.lvl.actors.get(self.actor).and_then(|a| match unreal_pkg::props::find(&a.props, "defaultWebPage") {
+                    Some(Value::Path(p)) => Some(p.rsplit('.').next().unwrap_or(p).to_string()),
+                    _ => None,
+                });
+                crate::tnmweb::set_home(home);
+                let g = if a == "APGPUZZLE" {
+                    let before = wx.flags.get_bool("APG_Solved").then(|| match wx.flags.get("APG_ButtonCount") {
+                        Some(imsim_core::flags::FlagValue::Int(n)) => (*n).max(0) as u32,
+                        _ => 0,
+                    });
+                    Some(crate::tnmpc::Game::Apg(Box::new(crate::tnmpuzzle::Apg::new(wx.assets, seed, before))))
+                } else if a == "AIPUZZLE" {
+                    let p = crate::tnmpc::Packets::story(wx.assets, 0, seed);
+                    let (layout, store) = crate::tnmpuzzle::layout(wx.lvl, self.actor, wx.flags, p.layouts(), seed);
+                    if let Some(f) = store {
+                        crate::tnmconsole::push(crate::tnmconsole::Effect::Int(f, layout as i32));
+                    }
+                    Some(crate::tnmpc::Game::Packets(Box::new(crate::tnmpc::Packets::story(wx.assets, layout, seed))))
+                } else if crate::tnmconsole::is_console(a) {
+                    let cx = crate::tnmconsole::Ctx {
+                        user: self.user.clone(),
+                        flags: wx.flags,
+                        level: wx.lvl.name.trim_end_matches(".dx").to_string(),
+                        terminal: wx.lvl.actors.get(self.actor).map(|x| x.name.clone()).unwrap_or_default(),
+                    };
+                    crate::tnmconsole::note_world(wx.flags, wx.lvl);
+                    crate::tnmconsole::Console::new(a, wx.assets, seed, &cx).map(|c| crate::tnmpc::Game::Console(Box::new(c)))
+                } else {
+                    crate::tnmpc::Game::new(a, wx.assets, seed)
+                };
+                match g {
+                    Some(g) => Screen::Game(Box::new(g)),
+                    None => return,
+                }
+            }
             Which::Special => {
                 let user = self.user.clone();
                 let opts = self
@@ -944,8 +1537,15 @@ impl Term {
             }
             Which::Bulletins => {
                 let special = self.specials_available(wx, false);
-                let (pkg, tag) = { let d = self.d(wx); (d.text_package.clone(), d.bulletin_tag.clone()) };
-                let docs = wx.texts.get(wx.assets, &pkg, &tag).map(|p| p.files).unwrap_or_default();
+                let (pkg, tags) = { let d = self.d(wx); (d.text_package.clone(), d.bulletin_tags.clone()) };
+                // The Nameless Mod's public terminals list several bulletin texts (bulletinTags), each item shown
+                // only while the mission script's DisplayNews allows it.
+                let mut docs = Vec::new();
+                for tag in &tags {
+                    if let Some(p) = wx.texts.get(wx.assets, &pkg, tag) {
+                        docs.extend(p.files.into_iter().filter(|f| crate::missions::display_news(wx.mission, &f.name, wx.flags)));
+                    }
+                }
                 let mut m = Mail {
                     order: (0..docs.len()).collect(),
                     docs,
@@ -958,7 +1558,9 @@ impl Term {
                     body_scroll: 0,
                     special,
                 };
-                if tag.is_empty() {
+                // (The Nameless Mod's screen also says so when every bulletin is filtered out.)
+                let none = tags.iter().all(|t| t.is_empty()) || (unreal_pkg::tnm::active().is_some() && m.docs.is_empty());
+                if none {
                     m.body = txt(wx.hud, wx.assets, "ComputerScreenBulletins", "NoBulletinsTodayText", "No Bulletins Today!");
                     m.center = true;
                 } else if !m.docs.is_empty() {
@@ -987,6 +1589,14 @@ impl Term {
             self.user_idx = i as i32;
             if self.skill < access {
                 self.skill = access;
+            }
+            // The password cracker's login: the hack is over (ProcessLogin: bHacking / bHacked cleared).
+            if self.crack.take().is_some() {
+                if let Some(h) = self.hack.as_mut() {
+                    h.hacking = false;
+                    h.ticking = false;
+                }
+                self.hacked = false;
             }
             self.close_screen("LOGIN", wx);
         } else {
@@ -1048,6 +1658,95 @@ impl Term {
     }
 
     /// ComputerScreenATMWithdraw.WithdrawCredits.
+    /// HUDVendingMachineWindow.AttemptPurchase: pay (or spend an ABI voucher), drop the product out of the slot
+    /// (TNMVendingMachine.SpawnProduct) and say so in the status line.
+    fn purchase(&mut self, wx: &mut Wx) {
+        let w = "HUDVendingMachineWindow";
+        let actor = self.actor;
+        let clock = self.clock;
+        let Some(Screen::Vending(v)) = self.screen.as_ref() else { return };
+        let sel = v.sel;
+        let (product, uses, takes_vouchers) = {
+            let d = wx.data.get(&actor).unwrap();
+            (d.products.get(sel).cloned(), d.vend_uses, d.vend_vouchers)
+        };
+        let vouchers_left = vouchers(wx.flags) - VOUCHERS_SPENT.load(Ordering::Relaxed);
+        let free = takes_vouchers && vouchers_left > 0;
+        let msg = match product {
+            None => txt(wx.hud, wx.assets, w, "strNoProduct", "Nothing to dispense."),
+            Some((class, cost)) if (wx.inv.0.credits as i64 >= cost as i64 || free) && uses > 0 => {
+                let name = match find(wx.hud.defaults(wx.assets, &class), "ItemName") {
+                    Some(Value::Str(n)) => n.clone(),
+                    _ => class.clone(),
+                };
+                let paid = if free {
+                    VOUCHERS_SPENT.fetch_add(1, Ordering::Relaxed);
+                    0
+                } else {
+                    wx.inv.0.credits -= cost.max(0) as u32;
+                    cost
+                };
+                crate::tnmach::unlock("achVending");
+                let mut m = txt(wx.hud, wx.assets, w, "strBoughtProduct", "%s bought for c%i.")
+                    .replacen("%s", &name, 1)
+                    .replacen("%i", &paid.to_string(), 1);
+                if free && vouchers_left == 1 {
+                    m = txt(wx.hud, wx.assets, w, "strVoucherUsed", "No vouchers left.");
+                }
+                self.dispense(&class, wx);
+                m
+            }
+            Some(_) if uses <= 0 => txt(wx.hud, wx.assets, w, "strNoStock", "Out of stock."),
+            Some((class, cost)) => {
+                let name = match find(wx.hud.defaults(wx.assets, &class), "ItemName") {
+                    Some(Value::Str(n)) => n.clone(),
+                    _ => class.clone(),
+                };
+                let need = cost as i64 - wx.inv.0.credits as i64;
+                txt(wx.hud, wx.assets, w, "strNoCredits", "c%i for %s: %i credits short.")
+                    .replacen("%i", &cost.to_string(), 1)
+                    .replacen("%s", &name, 1)
+                    .replacen("%i", &need.to_string(), 1)
+            }
+        };
+        if let Some(Screen::Vending(v)) = self.screen.as_mut() {
+            v.status = msg;
+            v.status_until = clock + 3.0;
+            refresh_vend(v, actor, wx);
+        }
+    }
+
+    /// TNMVendingMachine.SpawnProduct: the coin sound, the product out of the slot (in front, or to the left for
+    /// the PS20 machine) at Vector(Rotation) x 100, and one use fewer.
+    fn dispense(&mut self, class: &str, wx: &mut Wx) {
+        let a = &wx.lvl.actors[self.actor];
+        let l = a.location();
+        let pos = DVec3::new(l[0] as f64, l[1] as f64, l[2] as f64);
+        let yaw = match find(&a.props, "Rotation") {
+            Some(Value::Rotator(r)) => r[1] as f64 / 65536.0 * std::f64::consts::TAU,
+            _ => 0.0,
+        };
+        let f = |n: &str, d: f64| match find(&a.props, n) {
+            Some(Value::Float(v)) => *v as f64,
+            _ => d,
+        };
+        let (radius, height) = (f("CollisionRadius", 30.0), f("CollisionHeight", 50.0));
+        let fwd = DVec3::new(yaw.cos(), yaw.sin(), 0.0);
+        let right = DVec3::new(-yaw.sin(), yaw.cos(), 0.0);
+        let at = if crate::classtree::is_a(&a.class, "PS20VendingMachine") {
+            pos + fwd * (radius * 0.5) - right * (0.75 * radius) - DVec3::new(0.0, 0.0, height * 0.7)
+        } else {
+            pos + fwd * (radius * 0.8) - DVec3::new(0.0, 0.0, height * 0.7)
+        };
+        crate::sound::play("DeusExSounds.Generic.VendingCoin", pos, 1.0, 512.0, 1.0);
+        if let Ok(mut q) = DISPENSED.lock() {
+            q.push((class.to_string(), at, fwd * 100.0));
+        }
+        if let Some(d) = wx.data.get_mut(&self.actor) {
+            d.vend_uses -= 1;
+        }
+    }
+
     fn withdraw(&mut self, wx: &mut Wx) {
         let Some(Screen::Withdraw { amount, modifier, .. }) = self.screen.as_ref() else { return };
         let n = atoi(&amount.get());
@@ -1080,6 +1779,10 @@ impl Term {
             }
         }
         self.focus = Some(Wid::Edit(0));
+        // tnmComputerScreenATMWithdraw: drawing on Trestkon's own account.
+        if crate::tnmmode::active() && !self.hacked && self.user_idx == 0 {
+            crate::tnmach::unlock("achATM");
+        }
     }
 
     /// ActivateSpecialOption.
@@ -1144,6 +1847,13 @@ fn select_doc(m: &mut Mail, row: usize, pkg: &str, wx: &mut Wx) {
     m.body = wx.texts.get(wx.assets, pkg, &m.docs[i].name).map(|p| p.body).unwrap_or_default();
     m.center = false;
     m.body_scroll = 0;
+    // tnmComputerScreenBulletins: the news of a cult or Sol's man killed.
+    if crate::tnmmode::active() {
+        let name = &m.docs[i].name;
+        if (17..=23).any(|n| name.eq_ignore_ascii_case(&format!("Bulletin{n}"))) {
+            crate::tnmach::unlock("achNews");
+        }
+    }
 }
 
 /// The mover indices with a tag.
@@ -1204,6 +1914,10 @@ fn geo(t: &Term, d: &CompData, hud: &mut ClassicHud, assets: &mut RuntimeAssets)
             g.textures = vec!["ComputerLogonBackground_1", "ComputerLogonBackground_2"];
             g.status = Some((131, 10, 21));
             g.buttons = vec![(Btn::Cancel, true, true), (Btn::Login, true, !user.text.is_empty() && !pass.text.is_empty())];
+            // The Nameless Mod's password cracker: room under the login for the accounts and the cracked password.
+            if t.crack.is_some() {
+                g.ch += 24 + 20 * d.users.len().min(8).div_ceil(2) as i32;
+            }
         }
         Some(Screen::Email(m)) | Some(Screen::Bulletins(m)) => {
             let email = matches!(t.screen, Some(Screen::Email(_)));
@@ -1230,6 +1944,70 @@ fn geo(t: &Term, d: &CompData, hud: &mut ClassicHud, assets: &mut RuntimeAssets)
                 g.buttons.push((Btn::Special, false, true));
                 g.left_edge = true;
             }
+            // The Nameless Mod (tnmComputerScreenEmail.AddPrinterButton / Print): the attached Printer prints the
+            // email as a sheet whose reading adds it to the DataVault. Ours: the note is added at once.
+            if email && d.printer && m.sel.is_some() && !m.body.trim().is_empty() {
+                g.buttons.push((Btn::Print, false, !crate::consys::has_vault_note(&m.body)));
+                g.left_edge = true;
+            }
+            if email && !t.games.is_empty() {
+                g.buttons.push((Btn::Games, false, true));
+                g.left_edge = true;
+            }
+        }
+        Some(Screen::Games(list)) => {
+            g.class = "tnmComputerScreenGames";
+            g.title = txt(hud, assets, g.class, "Title", "Applications");
+            let n = list.len() as i32;
+            g.cw = 331;
+            g.ch = 12 + 30 * n + 75;
+            g.textures = vec![
+                "ComputerSpecialOptionsBackgroundTop_1",
+                "ComputerSpecialOptionsBackgroundTop_2",
+                "ComputerSpecialOptionsBackgroundMiddle_1",
+                "ComputerSpecialOptionsBackgroundMiddle_2",
+                "ComputerSpecialOptionsBackgroundBottom_1",
+                "ComputerSpecialOptionsBackgroundBottom_2",
+            ];
+            g.scale = Some((12, 30, 75, n));
+            g.status = Some((50 + 12 + 30 * n, 10, 21));
+            g.buttons = vec![(Btn::Logout, true, true), (Btn::Return, true, true)];
+        }
+        Some(Screen::LightsOut(_)) => {
+            g.class = "LightsOutWindow";
+            g.title = txt(hud, assets, g.class, "Title", "Lights Out");
+            g.cw = 6 * 78 - 2;
+            g.ch = 6 * 78 - 2;
+            g.buttons = vec![(Btn::Logout, true, true), (Btn::Return, true, true)];
+        }
+        Some(Screen::Game(gm)) => {
+            g.class = gm.class();
+            g.title = txt(hud, assets, g.class, "Title", "") + &gm.title_suffix();
+            // AIPuzzleWindow.CreateTitleWindow: the Citadel's consoles have their own title.
+            if gm.is_story() && crate::tnmpuzzle::alt_title() {
+                g.title = txt(hud, assets, g.class, "AltTitle", &g.title.clone());
+            }
+            (g.cw, g.ch) = gm.client_size();
+            g.buttons = if gm.is_story() {
+                let live = !gm.packets_solved();
+                vec![(Btn::Reset, true, live), (Btn::Exit, true, live)]
+            } else if matches!(**gm, crate::tnmpc::Game::Apg(_)) {
+                vec![(Btn::Exit, true, true)]
+            } else if gm.is_packets() {
+                let live = !gm.packets_solved();
+                vec![(Btn::Reset, true, live), (Btn::Exit, true, live), (Btn::Switch, false, true)]
+            } else if gm.busy() {
+                Vec::new()
+            } else {
+                vec![(Btn::Logout, true, true), (Btn::Return, true, true)]
+            };
+            if gm.is_packets() {
+                g.left_edge = true;
+            }
+            if gm.has_start() {
+                g.buttons.push((Btn::Start, false, true));
+                g.left_edge = true;
+            }
         }
         Some(Screen::Special(sp)) => {
             g.class = "ComputerScreenSpecialOptions";
@@ -1250,6 +2028,10 @@ fn geo(t: &Term, d: &CompData, hud: &mut ClassicHud, assets: &mut RuntimeAssets)
             g.buttons = vec![(Btn::Logout, true, true)];
             if sp.ret.is_some() {
                 g.buttons.push((Btn::Return, false, true));
+                g.left_edge = true;
+            }
+            if !t.games.is_empty() {
+                g.buttons.push((Btn::Games, false, true));
                 g.left_edge = true;
             }
         }
@@ -1288,6 +2070,16 @@ fn geo(t: &Term, d: &CompData, hud: &mut ClassicHud, assets: &mut RuntimeAssets)
             let bal = d.balance(i, *modifier);
             g.buttons = vec![(Btn::Withdraw, true, !amount.text.is_empty() && bal > 0), (Btn::Close, true, true)];
         }
+        Some(Screen::Vending(_)) => {
+            g.class = "HUDVendingMachineWindow";
+            g.title = if d.vend_title.is_empty() { txt(hud, assets, g.class, "Title", "Vending Machine") } else { d.vend_title.clone() };
+            g.cw = 768;
+            g.ch = 412;
+            g.cols = 3;
+            g.textures = vend_textures(hud, assets);
+            g.status = Some((412 - 13 - 6, 18, 21));
+            g.buttons = vec![(Btn::Close, true, true), (Btn::Purchase, true, !d.products.is_empty())];
+        }
         Some(Screen::Disabled) => {
             g.class = "ComputerScreenATMDisabled";
             g.title = txt(hud, assets, g.class, "Title", "PageNet Global Banking System");
@@ -1301,6 +2093,104 @@ fn geo(t: &Term, d: &CompData, hud: &mut ClassicHud, assets: &mut RuntimeAssets)
         None => {}
     }
     g
+}
+
+/// HUDVendingMachineWindow's client art (clientTextures, three across, two down).
+fn vend_textures(hud: &mut ClassicHud, assets: &mut RuntimeAssets) -> Vec<&'static str> {
+    static TEX: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    TEX.get_or_init(|| {
+        let d = hud.defaults(assets, "HUDVendingMachineWindow");
+        let mut v: Vec<(u32, String)> = d
+            .iter()
+            .filter(|p| p.name.eq_ignore_ascii_case("clientTextures"))
+            .filter_map(|p| match &p.value {
+                Value::Path(t) if t != "None" => Some((p.index, t.clone())),
+                _ => None,
+            })
+            .collect();
+        v.sort();
+        v.into_iter().map(|(_, t)| &*Box::leak(t.into_boxed_str())).collect()
+    })
+    .clone()
+}
+
+/// ABI_VoucherUses: free purchases at the machines that take them (Mission 23).
+fn vouchers(fl: &imsim_core::flags::FlagBase) -> i32 {
+    match fl.get("ABI_VoucherUses") {
+        Some(imsim_core::flags::FlagValue::Int(n)) => *n,
+        _ => 0,
+    }
+}
+
+/// Vouchers spent at a machine this frame (applied to the flags by computer_system).
+static VOUCHERS_SPENT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+/// Products dispensed: (class, where, velocity), thrown into the world by computer_system.
+static DISPENSED: Mutex<Vec<(String, DVec3, DVec3)>> = Mutex::new(Vec::new());
+
+/// HUDVendingMachineWindow.GetName: the product's ItemName, with a few long names shortened (LAM, EMP grenade,
+/// decaf coffee, and weapon mods reduced to what's in their brackets + "Mod").
+fn vend_name(class: &str, hud: &mut ClassicHud, assets: &mut RuntimeAssets) -> String {
+    let w = "HUDVendingMachineWindow";
+    let is = |c: &str| crate::classtree::is_a(class, c);
+    if is("WeaponLAM") || is("WeaponTNMLAM") {
+        return txt(hud, assets, w, "strShortLAM", "LAM");
+    }
+    if is("WeaponEMPGrenade") || is("WeaponTNMEMPGrenade") {
+        return txt(hud, assets, w, "strShortEMP", "EMP Grenade");
+    }
+    if is("PlasticCoffeeDecaf") {
+        return txt(hud, assets, w, "strShortCoffee", "Decaf Coffee");
+    }
+    let name = match find(hud.defaults(assets, class), "ItemName") {
+        Some(Value::Str(n)) => n.clone(),
+        _ => class.to_string(),
+    };
+    if is("WeaponMod") {
+        if let (Some(a), Some(b)) = (name.find('('), name.rfind(')')) {
+            if b > a {
+                return format!("{} {}", &name[a + 1..b], txt(hud, assets, w, "strMod", "Mod"));
+            }
+        }
+    }
+    name
+}
+
+/// What the player already has of a product (HUDVendingMachineWindow.ListSelectionChanged): ammo as amount / max,
+/// stacking pickups as copies / max, weapons as their ammo, anything else as a count. (label key, text)
+fn vend_owned(class: &str, inv: &PlayerInventory, hud: &mut ClassicHud, assets: &mut RuntimeAssets) -> (&'static str, String) {
+    let d = hud.defaults(assets, class).to_vec();
+    let int = |d: &[Property], k: &str| match find(d, k) {
+        Some(Value::Int(n)) => *n,
+        _ => 0,
+    };
+    let ammo_of = |c: &str| inv.0.ammo.iter().find(|(a, _)| a.eq_ignore_ascii_case(c)).map_or(0, |(_, n)| *n);
+    let is = |c: &str| crate::classtree::is_a(class, c);
+    if is("Ammo") {
+        return ("strQuant", format!("{}/{}", ammo_of(class), int(&d, "MaxAmmo")));
+    }
+    if is("WeaponMod") {
+        // Viable: weapons carried that could still take it (counted by the game's own rules in weapons.rs).
+        return ("strViable", "?".into());
+    }
+    if is("DeusExWeapon") {
+        if let Some(Value::Path(a)) = find(&d, "AmmoName") {
+            let a = a.rsplit('.').next().unwrap_or(a).to_string();
+            if !a.eq_ignore_ascii_case("AmmoNone") {
+                let ad = hud.defaults(assets, &a).to_vec();
+                // Grenades and other weapons that are their own ammo count that ammo.
+                if matches!(find(&ad, "PickupViewMesh"), Some(Value::Path(m)) if m.ends_with("TestBox")) {
+                    return ("strQuant", format!("{}/{}", ammo_of(&a), int(&ad, "MaxAmmo")));
+                }
+            }
+        }
+    }
+    let have: u32 = inv.0.items.iter().filter(|i| i.def.class.eq_ignore_ascii_case(class)).map(|i| i.count.max(1)).sum();
+    let max = int(&d, "MaxCopies");
+    if is("DeusExPickup") && max > 1 {
+        ("strQuant", format!("{have}/{max}"))
+    } else {
+        ("strQuant", have.to_string())
+    }
 }
 
 fn btn_label(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str, b: Btn, kind: Kind) -> String {
@@ -1320,6 +2210,13 @@ fn btn_label(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str, b: B
         Btn::Close => txt(hud, assets, class, "ButtonLabelClose", "|&Close"),
         Btn::SaveEmail => "Save To Datavault".into(),
         Btn::SavedEmail => "Saved To Datavault".into(),
+        Btn::Print => txt(hud, assets, "tnmComputerScreenEmail", "strPrint", "|&Print"),
+        Btn::Purchase => txt(hud, assets, class, "ButtonLabelPurchase", "|&Purchase"),
+        Btn::Games => txt(hud, assets, "tnmComputerScreenEmail", "ButtonLabelApplications", "|&Applications"),
+        Btn::Start => txt(hud, assets, class, "ButtonLabelStart", "S|&tart"),
+        Btn::Reset => txt(hud, assets, class, "strReset", "|&Reset"),
+        Btn::Exit => txt(hud, assets, class, "ButtonLabelExit", "E|&xit"),
+        Btn::Switch => txt(hud, assets, class, "strSwitch", "Switch"),
     }
 }
 
@@ -1381,7 +2278,14 @@ fn draw_comp(u: &mut Ui<Wid>, t: &mut Term, wx: &Dv, g: &Geo) {
         None => {
             for (i, name) in g.textures.iter().enumerate() {
                 let (col, row) = (i as i32 % g.cols, i as i32 / g.cols);
-                u.icon(name, cx + col * 256, cy + row * 256, Style::Translucent, m_col(0));
+                if name.contains('.') {
+                    // A full path (The Nameless Mod's own window art).
+                    if let Some(tx) = u.hud.tex(u.assets, name) {
+                        u.c.texture(cx + col * 256, cy + row * 256, tx.w as i32, tx.h as i32, 0, 0, &tx, Style::Translucent, m_col(0));
+                    }
+                } else {
+                    u.icon(name, cx + col * 256, cy + row * 256, Style::Translucent, m_col(0));
+                }
             }
         }
     }
@@ -1424,6 +2328,9 @@ fn draw_comp(u: &mut Ui<Wid>, t: &mut Term, wx: &Dv, g: &Geo) {
         let s = match t.screen {
             Some(Screen::Atm { .. }) | Some(Screen::Withdraw { .. }) | Some(Screen::Disabled) => {
                 txt(u.hud, u.assets, g.class, "StatusText", "")
+            }
+            Some(Screen::Vending(ref v)) => {
+                if t.clock < v.status_until { v.status.clone() } else { String::new() }
             }
             _ => {
                 let func = txt(u.hud, u.assets, g.class, "ComputerNodeFunctionLabel", "");
@@ -1472,6 +2379,21 @@ fn draw_screen(u: &mut Ui<Wid>, t: &mut Term, wx: &Dv, g: &Geo, dx: i32, dy: i32
                     u.text(&fsm, dx + 105, y, 160, 12, HAlign::Left, VAlign::Center, m_col(8), "Tab: log in from notes");
                 }
             }
+            // tnmComputerScreenPasswordCracker: a button for every account, and what the cracker has of its
+            // password ("Crack" label and the starred text).
+            if let Some((_, last)) = t.crack.as_ref() {
+                let names: Vec<String> = wx.data.get(&actor).map(|d| d.users.iter().take(8).map(|x| x.name.clone()).collect()).unwrap_or_default();
+                let rows = names.len().div_ceil(2) as i32;
+                let top = dy + g.ch - (24 + 20 * rows);
+                u.c.fill(dx, top, g.cw, 24 + 20 * rows, Style::Normal, [0, 0, 0]);
+                let cl = txt(u.hud, u.assets, "tnmComputerScreenPasswordCracker", "CrackLabel", "Crack");
+                u.text(&ft, dx + 10, top + 4, 90, ft.height, HAlign::Left, VAlign::Top, m_col(8), &cl);
+                u.text(&ft, dx + 105, top + 4, 230, ft.height, HAlign::Left, VAlign::Top, m_col(3), last);
+                for (k, n) in names.iter().enumerate() {
+                    let (col, row) = ((k % 2) as i32, (k / 2) as i32);
+                    action_button(u, Wid::Light(k), dx + 10 + col * 165, top + 22 + row * 20, 160, n, true);
+                }
+            }
         }
         Some(Screen::Atm { acct, pin, err }) => {
             let al = txt(u.hud, u.assets, g.class, "AccountLabel", "Account #:");
@@ -1503,6 +2425,50 @@ fn draw_screen(u: &mut Ui<Wid>, t: &mut Term, wx: &Dv, g: &Geo, dx: i32, dy: i32
         Some(Screen::Disabled) => {
             let info = txt(u.hud, u.assets, g.class, "LoginInfoText", "");
             u.wrapped(&ft, dx + 10, dy + 12, 377, 122, HAlign::Center, VAlign::Center, m_col(8), &info);
+        }
+        Some(Screen::Games(list)) => {
+            for (k, (label, action)) in list.iter().enumerate() {
+                action_button(u, Wid::Game(k), dx + 25, dy + 17 + 30 * k as i32, 273, label, tnm_game_ported(action));
+            }
+        }
+        Some(Screen::Game(gm)) => {
+            u.c.fill(dx, dy, g.cw, g.ch, Style::Normal, [0, 0, 0]);
+            gm.draw(u, dx, dy);
+            t.game_origin = (dx, dy);
+        }
+        Some(Screen::LightsOut(on)) => {
+            // LightsOutButton: texFocused stretched (texNormal while pressed), tinted colOn / colOff from the menu
+            // theme (button text normal brightened until it reads, button text disabled dimmed / lifted).
+            let d = u.assets.classes.defaults("LightsOutButton");
+            let tex_of = |k: &str| match unreal_pkg::props::find(&d, k) {
+                Some(Value::Path(p)) => p.clone(),
+                _ => String::new(),
+            };
+            let (tn, tf) = (tex_of("texNormal"), tex_of("texFocused"));
+            let mut c_on = m_col(8).map(|c| c as i32);
+            while c_on.iter().sum::<i32>() < 128 {
+                c_on = c_on.map(|c| (c * 2 + 8).min(255));
+            }
+            let mut c_off = m_col(12).map(|c| c as i32);
+            if c_off.iter().sum::<i32>() > 96 {
+                c_off = c_off.map(|c| (c as f32 * 0.35) as i32);
+            }
+            if c_off.iter().sum::<i32>() < 64 {
+                c_off = c_off.map(|c| (c + 16).min(255));
+            }
+            let (c_on, c_off) = (c_on.map(|c| c as u8), c_off.map(|c| c as u8));
+            u.c.fill(dx, dy, g.cw, g.ch, Style::Normal, [0, 0, 0]);
+            for i in 0..36 {
+                let (x, y) = (dx + (i % 6) as i32 * 78, dy + (i / 6) as i32 * 78);
+                let pressed = t.pressed == Some(Wid::Light(i));
+                let path = if pressed { &tn } else { &tf };
+                let col = if on[i] { c_on } else { c_off };
+                match (!path.is_empty()).then(|| u.hud.tex(u.assets, path)).flatten() {
+                    Some(tx) => u.c.texture_stretched(x, y, 76, 76, (0, 0, 128, 128), &tx, Style::Normal, col),
+                    None => u.c.fill(x, y, 76, 76, Style::Normal, col),
+                }
+                u.hit(Wid::Light(i), (x, y, 76, 76), true);
+            }
         }
         Some(Screen::Special(sp)) => {
             for (k, (si, enabled)) in sp.opts.iter().enumerate() {
@@ -1550,6 +2516,7 @@ fn draw_screen(u: &mut Ui<Wid>, t: &mut Term, wx: &Dv, g: &Geo, dx: i32, dy: i32
         Some(Screen::Security(sc)) => {
             draw_security(u, sc, wx, actor, dx, dy, g, kind);
         }
+        Some(Screen::Vending(v)) => draw_vending(u, v, wx, actor, dx, dy, g),
         None => {}
     }
 }
@@ -1758,6 +2725,7 @@ fn draw_accounts(u: &mut Ui<Wid>, a: &mut Accounts, users: &[String], current: &
 fn tick_hack(t: &mut Term, wx: &mut Wx, dt: f32, fill: &str) {
     let last = wx.data.get(&t.actor).map_or(-9999.0, |d| d.last_hack_time);
     let hacked = t.hacked;
+    let cracking = t.crack.is_some();
     let Some(h) = t.hack.as_mut() else { return };
     if !h.hacking && !hacked {
         let diff = (wx.now - last) as f32;
@@ -1807,7 +2775,8 @@ fn tick_hack(t: &mut Term, wx: &mut Wx, dt: f32, fill: &str) {
         }
         if h.hack_t < 0.0 {
             h.hacking = false;
-            finish = true;
+            // With the password cracker up the ICE breaker gets no further: the password has to be typed in.
+            finish = !cracking;
         }
     }
     if h.detected {
@@ -1883,11 +2852,104 @@ fn activate(t: &mut Term, w: Wid, right: bool, wx: &mut Wx) {
                     }
                 }
                 Btn::SavedEmail => {}
+                Btn::Print => {
+                    if let Some(Screen::Email(m)) = t.screen.as_ref() {
+                        crate::consys::add_vault_note(&m.body);
+                    }
+                }
                 Btn::Return => t.close_screen("RETURN", wx),
                 Btn::Withdraw => t.withdraw(wx),
+                Btn::Purchase => t.purchase(wx),
+                Btn::Games => t.close_screen("GAMES", wx),
+                Btn::Start => {
+                    if let Some(Screen::Game(gm)) = t.screen.as_mut() {
+                        gm.start();
+                    }
+                }
+                Btn::Reset => {
+                    if let Some(Screen::Game(gm)) = t.screen.as_mut() {
+                        gm.reset();
+                    }
+                }
+                Btn::Switch => {
+                    if let Some(Screen::Game(gm)) = t.screen.as_mut() {
+                        gm.switch();
+                    }
+                }
+                Btn::Exit => t.close_screen("EXIT", wx),
                 Btn::Close => {
                     let a = if matches!(t.screen, Some(Screen::Withdraw { .. })) { "LOGOUT" } else { "EXIT" };
                     t.close_screen(a, wx);
+                }
+            }
+        }
+        Wid::Game(k) => {
+            sound("Menu_Press");
+            if let Some(Screen::Games(list)) = t.screen.as_ref() {
+                if let Some(&(_, a)) = list.get(k).filter(|g| tnm_game_ported(g.1)) {
+                    t.close_screen(a, wx);
+                }
+            }
+        }
+        Wid::Light(i) if t.crack.is_some() => {
+            // tnmComputerScreenPasswordCracker.UpdatePassword: the account's name goes in, and its password shows
+            // with part of it starred out - less the better the hacker (a third at Advanced, a quarter at Master,
+            // half below).
+            // uc: tnmComputerScreenPasswordCracker.UpdatePassword, tnmComputerScreenPasswordCracker.CensorCode
+            sound("Menu_Press");
+            let (name, pass) = wx.data.get(&t.actor).and_then(|d| d.users.get(i).map(|u| (u.name.clone(), u.password.clone()))).unwrap_or_default();
+            let level = match t.skill {
+                2 | 3 => t.skill as usize + 1,
+                _ => 2,
+            };
+            let mut seed = ((wx.now * 1000.0) as u64 ^ (t.actor as u64 + 1).wrapping_mul(0x9E37_79B9)) | 1;
+            if let Some((shown, last)) = t.crack.as_mut() {
+                if let Some(slot) = shown.get_mut(i) {
+                    if slot.is_empty() {
+                        let mut chars: Vec<char> = pass.chars().collect();
+                        let mut left = (chars.len() / level).min(chars.len());
+                        let mut guard = 0;
+                        while left > 0 && guard < 64 {
+                            guard += 1;
+                            for c in chars.iter_mut() {
+                                if *c != '*' && left > 0 {
+                                    seed ^= seed << 13;
+                                    seed ^= seed >> 7;
+                                    seed ^= seed << 17;
+                                    if seed & 1 == 0 {
+                                        *c = '*';
+                                        left -= 1;
+                                    }
+                                }
+                            }
+                        }
+                        *slot = chars.into_iter().collect();
+                    }
+                    *last = slot.clone();
+                }
+            }
+            if let Some(Screen::Login { user, .. }) = t.screen.as_mut() {
+                user.text = name.chars().collect();
+                user.cur = user.text.len();
+                user.anchor = user.cur;
+            }
+            t.focus = Some(Wid::Edit(1));
+        }
+        Wid::Light(i) => {
+            sound("Menu_Press");
+            let won = if let Some(Screen::LightsOut(on)) = t.screen.as_mut() {
+                lights_toggle(on, i);
+                on.iter().all(|l| !l)
+            } else {
+                false
+            };
+            // Victory: GameHighScoreLightsOut + 1, achLightsOut, a new board.
+            if won {
+                crate::tnmach::unlock("achLightsOut");
+                crate::tnmgames::add("LightsOut", 1);
+                let mut seed = (wx.now * 1000.0) as u64 ^ (t.actor as u64).wrapping_mul(31);
+                if let Some(Screen::LightsOut(on)) = t.screen.as_mut() {
+                    *on = lights_generate(&mut seed);
                 }
             }
         }
@@ -1901,6 +2963,16 @@ fn activate(t: &mut Term, w: Wid, right: bool, wx: &mut Wx) {
             if done {
                 t.computer_hacked(wx);
             } else if let Some(h) = t.hack.as_mut() {
+                // The Nameless Mod (tnmComputerScreenHack): with password cracking on - or on the two Greasel
+                // Pit machines always - the hack only opens the cracker on the login screen.
+                // uc: tnmComputerScreenHack.ButtonActivated
+                if crate::tnmmode::active() && matches!(t.screen, Some(Screen::Login { .. })) {
+                    let first = wx.data.get(&t.actor).and_then(|d| d.users.first().map(|u| u.password.clone())).unwrap_or_default();
+                    let always = first.eq_ignore_ascii_case("GreaselPleasureDome") || first.eq_ignore_ascii_case("GreenGreasyGreasels");
+                    if always || crate::tnmmode::option("bPasswordCracking") {
+                        t.crack = Some((Default::default(), String::new()));
+                    }
+                }
                 // StartHack.
                 h.hacking = true;
                 h.ticking = true;
@@ -2194,6 +3266,7 @@ struct CompCx<'a> {
     events: Mut<'a, GameEvents>,
     inv: Mut<'a, PlayerInventory>,
     ph: Mut<'a, PlayerHealth>,
+    flags: &'a imsim_core::flags::FlagBase,
     dt: f32,
     now: f64,
     mission: u8,
@@ -2215,6 +3288,7 @@ macro_rules! wx {
             texts: &mut $cx.st.texts,
             now: $cx.now,
             mission: $cx.mission,
+            flags: $cx.flags,
         }
     };
 }
@@ -2276,7 +3350,13 @@ pub fn computer_system(
         ResMut<GameEvents>,
         Res<Blockers>,
     ),
-    (player, mut inv, mut ph): (Res<Player>, ResMut<PlayerInventory>, ResMut<PlayerHealth>),
+    (player, mut inv, mut ph, mut flags, mut throws): (
+        Res<Player>,
+        ResMut<PlayerInventory>,
+        ResMut<PlayerHealth>,
+        ResMut<crate::ai::GameFlags>,
+        ResMut<crate::destruct::ItemThrows>,
+    ),
     mut layer_nodes: Query<(&mut bevy::ui::Node, &mut Visibility, &MaterialNode<HudLayer>), (Without<ImageNode>, Without<Backdrop>)>,
     mut feed_nodes: Query<(&mut bevy::ui::Node, &mut Visibility, &mut ImageNode), (Without<MaterialNode<HudLayer>>, Without<Backdrop>)>,
     mut backdrop: Query<&mut Visibility, (With<Backdrop>, Without<ImageNode>, Without<MaterialNode<HudLayer>>)>,
@@ -2295,6 +3375,50 @@ pub fn computer_system(
             .map(|a| pfloat(&a.props, "MissionNumber", 0.0) as u8)
             .unwrap_or(0)
     });
+    // Vending machines (last frame): vouchers spent and products dropped out of their slots.
+    let spent = VOUCHERS_SPENT.swap(0, Ordering::Relaxed);
+    if spent > 0 {
+        let left = (vouchers(&flags.0) - spent).max(0);
+        flags.0.set("ABI_VoucherUses", imsim_core::flags::FlagValue::Int(left), 25);
+    }
+    for (class, at, vel) in DISPENSED.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default() {
+        println!("VENDING dispensed {class}");
+        throws.0.push((class, at, vel, None, Vec::new()));
+    }
+    crate::tnmconsole::note_credits(inv.0.credits as i64);
+    // What the TNM consoles asked for (tnmconsole.rs).
+    for e in crate::tnmconsole::take_effects() {
+        use crate::tnmconsole::Effect;
+        println!("CONSOLE {e:?}");
+        match e {
+            Effect::Flag(n, v) => flags.0.set(&n, imsim_core::flags::FlagValue::Bool(v), 0),
+            Effect::Int(n, v) => flags.0.set(&n, imsim_core::flags::FlagValue::Int(v), 0),
+            Effect::SetFlag(n, v) => flags.0.set(&n, v, 0),
+            Effect::NameFlag(n, v) => flags.0.set(&n, imsim_core::flags::FlagValue::Name(v), 0),
+            Effect::Event(t) => events.0.push((t, true)),
+            Effect::Achievement(a) => crate::tnmach::unlock(&a),
+            Effect::Credits(n) => inv.0.credits = (inv.0.credits as i64 + n).clamp(0, u32::MAX as i64) as u32,
+            Effect::Look(l) => crate::tnmlook::restore(l),
+            Effect::Summon { class, at_tag, legendary } => {
+                let Some(a) = lvl.actors.iter().find(|a| matches!(unreal_pkg::props::find(&a.props, "Tag"), Some(Value::Name(n)) if n.eq_ignore_ascii_case(&at_tag))) else { continue };
+                let l = a.location();
+                let at = bevy::math::DVec3::new(l[0] as f64, l[1] as f64, l[2] as f64);
+                if assets.classes.ancestry(&class).iter().any(|c| c.eq_ignore_ascii_case("ScriptedPawn")) {
+                    // SetupSummonee: it stands.
+                    let yaw = match unreal_pkg::props::find(&a.props, "Rotation") {
+                        Some(Value::Rotator(r)) => r[1],
+                        _ => 0,
+                    };
+                    crate::missions::queue_pawn(&class, at, yaw, vec![unreal_pkg::props::Property { name: "Orders".into(), index: 0, value: Value::Name("Standing".into()) }]);
+                } else {
+                    if legendary {
+                        crate::legendary::preroll(&mut assets.classes, &class, crate::legendary::mission(), 1.5);
+                    }
+                    throws.0.push((class, at, bevy::math::DVec3::ZERO, None, Vec::new()));
+                }
+            }
+        }
+    }
     let mut cx = CompCx {
         window: *window,
         cursor_opts: cursor_opts.reborrow(),
@@ -2311,6 +3435,7 @@ pub fn computer_system(
         events: events.reborrow(),
         inv: inv.reborrow(),
         ph: ph.reborrow(),
+        flags: &flags.0,
         dt,
         now,
         mission,
@@ -2413,7 +3538,17 @@ fn open_frobbed(cx: &mut CompCx) {
     // ---- frob
     let frobbed = FROB.lock().ok().and_then(|mut f| f.take());
     if let Some(actor) = frobbed {
-        if cx.st.term.is_none() && !cx.ph.dead && !crate::inventory_screen::screen_open() && actor < lvl.actors.len() {
+        // The Nameless Mod's broken ATMs (tnmATM.bOutOfOrder) only say so.
+        let broken = actor < lvl.actors.len()
+            && unreal_pkg::tnm::active().is_some()
+            && matches!(find(&lvl.actors[actor].props, "bOutOfOrder"), Some(Value::Bool(true)));
+        let gate = if actor < lvl.actors.len() { crate::tnmpuzzle::frob_gate(lvl, actor, cx.flags, &mut cx.assets) } else { None };
+        if broken {
+            let msg = pstr(&lvl.actors[actor].props, "outOfOrderMsg", "Out of order.");
+            crate::classic_hud::client_message(&msg);
+        } else if let Some(msg) = gate {
+            crate::classic_hud::client_message(&msg);
+        } else if cx.st.term.is_none() && !cx.ph.dead && !crate::inventory_screen::screen_open() && actor < lvl.actors.len() {
             first_load(cx.st, lvl, actor, &mut cx.assets);
             let d = cx.st.data.get_mut(&actor).unwrap();
             let skill_value = crate::abilities::skill("SkillComputer").max(0.01);
@@ -2430,7 +3565,14 @@ fn open_frobbed(cx: &mut CompCx) {
             if !d.locked_out {
                 let kind = d.kind;
                 let skill = crate::abilities::skill_level("SkillComputer") as i32;
-                let uses_hack = kind != Kind::Public;
+                // AIPuzzleWindow.SetNetworkTerminal: the packet consoles take the ICE Breaker from Advanced on (the
+                // generator panel never).
+                let ai_puzzle = crate::tnmpuzzle::machine(&lvl.actors[actor].class) == Some(crate::tnmpuzzle::Machine::Ai);
+                let uses_hack = match kind {
+                    Kind::Public | Kind::Vending => false,
+                    Kind::Puzzle => ai_puzzle && skill >= 2,
+                    _ => true,
+                };
                 let mut detection = 15.0f32;
                 let mut hack = None;
                 if skill > 0 && uses_hack {
@@ -2474,6 +3616,8 @@ fn open_frobbed(cx: &mut CompCx) {
                     user: String::new(),
                     user_idx: 0,
                     win_pos: None,
+                    games: Vec::new(),
+                    crack: None,
                     drag: None,
                     pressed: None,
                     pressed_right: None,
@@ -2484,13 +3628,21 @@ fn open_frobbed(cx: &mut CompCx) {
                     clock: 0.0,
                     exit: false,
                     comp_rect: (0, 0, 0, 0),
+                    game_origin: (0, 0),
                 };
                 let mut wx = wx!(cx);
+                t.games = tnm_games(wx.lvl, actor);
                 let first = match kind {
+                    Kind::Vending => Which::Vending,
                     Kind::Atm => Which::Atm,
                     Kind::Public => Which::Bulletins,
+                    Kind::Puzzle => match crate::tnmpuzzle::machine(&lvl.actors[actor].class) {
+                        Some(crate::tnmpuzzle::Machine::Apg) => Which::Game("APGPUZZLE"),
+                        _ => Which::Game("AIPUZZLE"),
+                    },
                     _ => Which::Login,
                 };
+                crate::tnmpuzzle::set_map(&lvl.name);
                 t.show(first, &mut wx);
                 cx.st.term = Some(t);
                 cx.st.grabbed_before = cx.cursor_opts.grab_mode != bevy::window::CursorGrabMode::None;
@@ -2567,25 +3719,92 @@ fn term_frame(cx: &mut CompCx, fr: &CompFrame, wheel: &mut MessageReader<MouseWh
         // Diegetic: stepping away (diegetic.rs asks; or right click off a choice, or a walk key while not typing).
         let mut leave = crate::diegetic::take_leave();
         if fr.dg.is_some_and(|v| v.mouse.is_some()) {
-            let typing = matches!(t.focus, Some(Wid::Edit(_)));
+            let typing = matches!(t.focus, Some(Wid::Edit(_))) || matches!(t.screen, Some(Screen::Game(_)));
             let walk = !typing
                 && [KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD, KeyCode::ArrowUp, KeyCode::ArrowDown]
                     .iter()
                     .any(|k| binds.keys.just_pressed(*k));
             let over_choice = t.hits.iter().rev().find(|(_, r, _)| crate::inventory_screen::inside(fr.mouse, *r)).is_some_and(|h| matches!(h.0, Wid::Choice(_)));
             let right = binds.buttons.just_pressed(MouseButton::Right) && !over_choice;
-            leave |= walk || right;
+            leave |= (walk || right) && !crate::persona::notes_light_recent();
         }
         if leave {
             t.close_screen("EXIT", &mut wx);
         }
+        // The Nameless Mod: F2 (not while typing) opens the light notes screen over the terminal, which then has the
+        // keys and mouse until it closes (tnmNetworkTerminal.VirtualKeyPressed, TNMPersonaScreenNotesLight).
+        // uc: tnmNetworkTerminal.VirtualKeyPressed
+        if crate::tnmmode::active() && binds.keys.just_pressed(KeyCode::F2) && !matches!(t.focus, Some(Wid::Edit(_))) && !crate::persona::notes_light() {
+            crate::persona::set_notes_light(true);
+            crate::inventory_screen::request_open(crate::persona::SCREEN_GOALS);
+        }
+        let notes_up = crate::persona::notes_light_recent();
         // ---- input (hits from the last frame)
         let hover = t.hits.iter().rev().find(|(_, r, _)| crate::inventory_screen::inside(fr.mouse, *r)).map(|(w, _, e)| (*w, *e));
-        term_mouse(t, &mut wx, binds, fr, hover, dt);
-        term_wheel(t, wheel, hover.map(|h| h.0));
-        term_keys(t, &mut wx, binds);
+        let wheel_lines = if notes_up {
+            Default::default()
+        } else {
+            term_mouse(t, &mut wx, binds, fr, hover, dt);
+            let n = term_wheel(t, wheel, hover.map(|h| h.0));
+            term_keys(t, &mut wx, binds);
+            n
+        };
         // ---- ticking
         tick_hack(t, &mut wx, dt, &fr.fill);
+        let origin = (t.comp_rect.0 + t.game_origin.0, t.comp_rect.1 + t.game_origin.1);
+        let finished = if let Some(Screen::Game(gm)) = t.screen.as_mut() {
+            let chars: Vec<char> = binds.typed.iter().filter_map(|(_, s)| s.as_ref()).flat_map(|s| s.chars()).collect();
+            let ptr = crate::tnmpc::Pointer {
+                pos: Some((fr.mouse.0 - origin.0, fr.mouse.1 - origin.1)),
+                down: binds.buttons.pressed(MouseButton::Left),
+                pressed: binds.buttons.just_pressed(MouseButton::Left),
+                wheel: wheel_lines,
+            };
+            gm.tick_web(wx.assets, &binds.keys, ptr);
+            if matches!(**gm, crate::tnmpc::Game::Console(_)) {
+                crate::tnmconsole::note_world(wx.flags, wx.lvl);
+                let cx = crate::tnmconsole::Ctx {
+                    user: t.user.clone(),
+                    flags: wx.flags,
+                    level: wx.lvl.name.trim_end_matches(".dx").to_string(),
+                    terminal: wx.lvl.actors.get(t.actor).map(|x| x.name.clone()).unwrap_or_default(),
+                };
+                gm.tick_console(dt, &binds.keys, &chars, ptr, &cx);
+            }
+            gm.tick(dt, &binds.keys, &chars, ptr) == crate::tnmpc::Outcome::Finished
+        } else {
+            false
+        };
+        // AIPuzzleWindow.PuzzleFinished closes to "STATIC", which the Applications terminal has no screen for: back
+        // to the list.
+        if finished && t.kind == Kind::Puzzle {
+            // APGPuzzleWindow.SolvePuzzle / tnmNetworkTerminalAIPuzzle's static: the machine is done.
+            let (pushes, hacked) = match t.screen.as_ref() {
+                Some(Screen::Game(g)) => match &**g {
+                    crate::tnmpc::Game::Apg(a) => (a.pushes_done, false),
+                    crate::tnmpc::Game::Packets(p) => (0, p.hacked),
+                    _ => (0, false),
+                },
+                _ => (0, false),
+            };
+            for e in crate::tnmpuzzle::solved(wx.lvl, t.actor, wx.assets, pushes, hacked) {
+                crate::tnmconsole::push(crate::tnmconsole::Effect::Event(e));
+            }
+            if crate::tnmpuzzle::machine(&wx.lvl.actors[t.actor].class) == Some(crate::tnmpuzzle::Machine::Ai) {
+                crate::tnmach::unlock("achAIPuzzle");
+            }
+            t.exit = true;
+        } else if finished {
+            t.close_screen("GAMES", &mut wx);
+        }
+        // The generator panel's flags (APG_Solved, APG_ButtonCount).
+        if let Some(Screen::Game(g)) = t.screen.as_mut() {
+            if let crate::tnmpc::Game::Apg(a) = &mut **g {
+                for (n, v) in a.flags_out.drain(..) {
+                    crate::tnmconsole::push(crate::tnmconsole::Effect::SetFlag(n, v));
+                }
+            }
+        }
         let mut go_disabled = false;
         if let Some(Screen::Withdraw { disabled_t: Some(dtl), .. }) = t.screen.as_mut() {
             *dtl -= dt;
@@ -2614,6 +3833,20 @@ fn comp_test(t: &mut Term, wx: &mut Wx) {
             user.text = u.chars().collect();
             pass.text = p.chars().collect();
             activate(t, Wid::Btn(Btn::Login), false, wx);
+        } else if let Some(Screen::Vending(v)) = t.screen.as_mut() {
+            // "vend;<row>;n": pick that product and buy it n times a second apart.
+            let row: usize = parts.get(1).and_then(|n| n.parse().ok()).unwrap_or(0);
+            let want: u32 = parts.get(2).and_then(|n| n.parse().ok()).unwrap_or(1);
+            static BOUGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let done = BOUGHT.load(std::sync::atomic::Ordering::Relaxed);
+            v.sel = row.min(v.rows.len().saturating_sub(1));
+            if done < want && t.clock > 1.0 + done as f32 {
+                BOUGHT.store(done + 1, std::sync::atomic::Ordering::Relaxed);
+                t.purchase(wx);
+                if let Some(Screen::Vending(v)) = t.screen.as_ref() {
+                    println!("COMPTEST vend row {row}: {:?} credits {}", v.status, v.credits);
+                }
+            }
         } else if let Some(Screen::Security(sc)) = t.screen.as_ref() {
             let want: u32 = parts.get(2).and_then(|n| n.parse().ok()).unwrap_or(4);
             static DONE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -2680,12 +3913,24 @@ fn term_mouse(t: &mut Term, wx: &mut Wx, binds: &Bindings, fr: &CompFrame, hover
                             }
                         } else {
                             let pkg = wx.data.get(&t.actor).unwrap().text_package.clone();
+                            let mut buy = false;
                             match t.screen.as_mut() {
                                 Some(Screen::Email(m)) | Some(Screen::Bulletins(m))
                                     if m.sel != Some(r) => {
                                         select_doc(m, r, &pkg, wx);
                                     }
+                                Some(Screen::Vending(v)) => {
+                                    if v.sel != r {
+                                        v.sel = r;
+                                        v.body_scroll = 0;
+                                    } else if double {
+                                        buy = true;
+                                    }
+                                }
                                 _ => {}
+                            }
+                            if buy {
+                                t.purchase(wx);
                             }
                             t.focus = Some(Wid::Row(L_LIST, r));
                         }
@@ -2778,7 +4023,7 @@ fn term_mouse(t: &mut Term, wx: &mut Wx, binds: &Bindings, fr: &CompFrame, hover
 }
 
 /// Wheel: scroll what's under the mouse.
-fn term_wheel(t: &mut Term, wheel: &mut MessageReader<MouseWheel>, hover_w: Option<Wid>) {
+fn term_wheel(t: &mut Term, wheel: &mut MessageReader<MouseWheel>, hover_w: Option<Wid>) -> f32 {
     // Wheel: scroll what's under the mouse.
     let lines: f32 = wheel
         .read()
@@ -2796,6 +4041,7 @@ fn term_wheel(t: &mut Term, wheel: &mut MessageReader<MouseWheel>, hover_w: Opti
             add_scroll(t, id, px);
         }
     }
+    lines
 }
 
 /// Typed keys (VirtualKeyPressed): Escape, Return logs in / withdraws, Tab fills from notes or swaps fields, the
@@ -3323,6 +4569,7 @@ fn scroll_of(t: &mut Term, id: u8) -> Option<&mut i32> {
     }
     match t.screen.as_mut() {
         Some(Screen::Email(m)) | Some(Screen::Bulletins(m)) => Some(if id == L_LIST { &mut m.list_scroll } else { &mut m.body_scroll }),
+        Some(Screen::Vending(v)) => Some(if id == L_LIST { &mut v.list_scroll } else { &mut v.body_scroll }),
         _ => None,
     }
 }
@@ -3405,7 +4652,8 @@ mod tests {
             specials: vec![],
             node: Node::default(),
             text_package: String::new(),
-            bulletin_tag: String::new(),
+            printer: false,
+            bulletin_tags: Vec::new(),
             lockout_delay: 60.0,
             msg_locked_out: String::new(),
             locked_out: false,
@@ -3415,6 +4663,11 @@ mod tests {
             alarm_timeout: 30.0,
             alarm: None,
             sucked_dry: false,
+            products: Vec::new(),
+            vend_uses: 0,
+            vend_vouchers: false,
+            vend_title: String::new(),
+            shared_accounts: false,
         };
         let mut data = HashMap::new();
         data.insert(1, mk("230023", 200));
@@ -3453,7 +4706,7 @@ mod tests {
             fixed: get(&mut hud, &mut assets, "FontFixedWidthSmall"),
         };
         let mut sec = Security::default();
-        let mut movers = Movers { rt: vec![], entities: vec![], parts: vec![] };
+        let mut movers = Movers { prev: vec![], rt: vec![], entities: vec![], parts: vec![] };
         let mut inv = PlayerInventory::default();
         let mut ph = PlayerHealth::default();
         let mut events = GameEvents::default();
@@ -3513,8 +4766,12 @@ mod tests {
                 clock: 0.0,
                 exit: false,
                 comp_rect: (0, 0, 0, 0),
+                game_origin: (0, 0),
+                games: Vec::new(),
+                crack: None,
             };
             {
+                let flags = imsim_core::flags::FlagBase::default();
                 let mut wx = Wx {
                     data: &mut data,
                     sec: &mut sec,
@@ -3528,6 +4785,7 @@ mod tests {
                     texts: &mut texts,
                     now: 10.0,
                     mission: 1,
+                    flags: &flags,
                 };
                 t.show(which, &mut wx);
                 if let Some(Screen::Login { user, .. }) = t.screen.as_mut() {

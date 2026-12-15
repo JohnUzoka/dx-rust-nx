@@ -1,5 +1,442 @@
 # Changelog
 
+## v0.14.0
+
+The highlights since v0.13.1 (the detailed notes for each day follow):
+- **The Nameless Mod**: play the whole mod in DX RUST from your own install (the launcher's Game row, or Settings >
+  Mods). Its missions, conversations and ogg soundtrack, Trestkon's fists and augmentations, legendary weapons,
+  difficulty levels with Nightmare respawns, the terminal games (Pong, Breakout, Tetris, the packet puzzle, text
+  adventures, the idle clicker, IRC and the in-game web), its own menus, cheats, music player, notes screens and
+  achievements.
+- **Modern multiplayer mechanics** (deathmatch): a living level with guards and heat, loadouts and progression,
+  downed / revive / interrogation, light and sound as cover, name-tag colours and calling cards, and five new room
+  switches: uniforms, the overwatch seat, sector lockdowns, framing and killphrases.
+- **Mod manager**: install mods straight from their downloads (zip, 7z and installer programs) in Settings > Mods
+  or the launcher.
+- **Android**: Snapdragon phones get Modern mode, every enhancement and mods; Mali phones take a simpler drawing
+  path. **Arm Linux** builds for boards and handhelds.
+- **Diegetic terminals** sit exactly on the personal computer's own middle panel.
+- Ragdolls with muscle tone, riding movers, swimming fixes, steadier frame times and a much faster Classic / Modern
+  switch, controllers through SDL3, RecompLauncher support, run logs and a portable mode.
+
+### Diegetic terminals fitted to the model (November 24)
+- The live terminal and the standby screen now sit exactly on the personal computer's own middle panel. The
+  model's three panels share their corners, and were joined into one wide flat screen that cut through the two
+  angled side panels; they are now told apart by plane. The original holographic side panels stay lit beside the
+  working screen, and only glass that would be in front of the picture is hidden while it's in use.
+
+### Android and Arm (November 24)
+- Snapdragon (Adreno) phones now get Modern mode, every enhancement and mods (Settings > Mods, the Tab switch,
+  Modern multiplayer rooms). Mod downloads are found in the phone's Download folder, and Get It opens the browser.
+  Other phones keep the Classic game.
+- The GPU is checked before anything else starts, so the look and the mods are decided from it.
+- Mali: Immortalis GPUs (Mali's newer name) now take the simple drawing path too, and so do Mali GPUs on Arm Linux
+  boards and handhelds (Panfrost / Panthor drivers).
+- Arm Linux builds: `DXR_ARCH=aarch64 tools/release/build_linux.sh` makes `dxrust-linux-arm64.tar.gz`, built on
+  GitHub's Arm runner by the release workflow (`arm64`) and the Release Builder's new Arm Linux row.
+- README: the Classic / Modern switch in motion.
+
+### Menus (November 24)
+- Message boxes drawn over another menu (Multiplayer's "could not reach online services", confirmations) get a
+  solid dark backing when menus are translucent, so the menu below no longer shows through their text.
+- The Multiplayer screen's "Deathmatch Character" button is now "DM Character" (the long label ran past the button).
+
+### Multiplayer: Modern mechanics (November 24)
+Five new switches on Match Settings > Mechanics... for Modern rooms (all on but Killphrases):
+- Uniforms: Use on a knocked-out guard takes his uniform. The level's staff take you for one of them and rivals see
+  a guard. Running, showing a weapon near guards, or a restricted room makes them suspicious, then blows the
+  cover. A rival who looks straight at you from close in, or has Vision running, sees who you are. Lasts two and a
+  half minutes, four for the Infiltrator.
+- Overwatch: every security computer is a seat. Its console shows every camera of the level live (switch them on as
+  yours), the turrets, the doors nearby (lock or unlock), and the rivals the cameras see right now: send the guards
+  after one. Your body stays in the room: a hit throws you out, and a rival's multitool or an EMP blast cuts the
+  seat's power.
+- Lockdowns: from a seat, seal a sector. Its doors shut and lock and its gas, steam, fire or electrified water runs
+  for half a minute, then a cooldown. A multitool forces a sealed door; a hazmat suit takes most of the hazard.
+- Framing: weapons are registered to their owners and a dying player drops his. Guards who find a body blame the
+  owner of a gun lying beside it, else whoever did it; a gun lying about on its own makes its owner suspicious.
+- Killphrases: every player has a three-word phrase, new each life. Its words hide in datacubes, intercepted
+  messages at the security computers and interrogations. Know all three and say them to his face: he dies.
+- Silent takedowns: a guard taken down at once, with no other guard or camera watching, raises no alarm.
+- Restricted rooms on all five maps (the security rooms): the HUD says when you're in one.
+- The counter table: every power has an answer (Vision and goggles see cloaked rivals, an EMP shuts down a hacked
+  turret for 20 seconds, and the rest above), kept in the data file.
+
+### The Nameless Mod: its own menus, music player, notes and HUD details (November 24)
+- Menus: the mod's main menu (its title, buttons and version line; in a game the first button goes back to the
+  title screen), its Settings menu and the screens behind it - Options (with IRC Settings), Display, Sound and
+  Controls with the mod's own art and choices (soundtrack, mouse sensitivity in its 0.1-10 steps, item refusal,
+  IRC messages), and the TNM Settings, Item Refusal and Cheats lists, each switch with its description. The
+  Load and Save screens use the mod's art and wider date column, put the difficulty in front of a new save's
+  name and follow the Use EU Timestamps option. Saving is off where the mod forbids it (after certain story
+  events, in the stealth course, during an infolink unless Allow Saves During Infolinks is on).
+- Cheats: the cheat list runs the mod's cheats - invisibility, god mode, flying and walking, PlayersOnly, the
+  upside-down view, nobody seeing you, every pawn hating or loving you, MassBan, firewalls for all, the "bruh"
+  sounds, burning or killing what you look at, opening the door you look at, a summoned ghand, all keys, items,
+  images, credits and weapons, EquipMe's kit, reset ATMs, shrinking the world, and more. A few that only open
+  the original's developer windows say they aren't in this port.
+- The music player: the Jukebox accessory (once you've finished the game) and the PlayMusicWindow cheat open
+  the mod's music player - play, skip back or forward five seconds, restart, pause, CD names, and set any song
+  as the map's ambient, combat, conversation or death music. Music CDs found in the world unlock songs for it,
+  kept across games.
+- Notes: a fullscreen button on the Goals screen shows only the notes (and back), and F2 at a computer opens
+  the notes over the terminal.
+- HUD: the Moonlight Blade with its bolts on shows the bio cells left on the ammo display; the belt shows the
+  two-mode pistols' mode, the blade's charge, the mod's grenades and mines counted, and a Legendary weapon's
+  name in its attributes' colour; the Enlarged Belt option gives 12 slots (wheel to reach the last two), and a
+  weapon a script took away goes back to its old slot; infolinks type at the mod's slower speed; things that
+  aren't people bark under their item name; medical and repair bot screens close when the bot dies.
+
+### The Nameless Mod: story leftovers, puzzle machines, invasions (November 24)
+- Weather: the mod's maps now rain and snow where they say - each PrecipitationZone's own rate, radius, wind
+  and sound, snowflakes drifting in its snow zones (with crunching footsteps), and rain or snow seen past the
+  windows of sheltered rooms along the map's node lines. In a cut scene it falls round the camera, so the
+  arrival at the ABI complex snows. A sky box set to turn (the space station's) turns.
+- Day two: AJ changes his clothes when he takes Kevo's body (and keeps them), Sol's bar is burnt out, the other
+  bank customers have been paid, and the Citadel's maze picks its exits and shakes once the lava rises -
+  breaking loose wall segments, swinging what hangs, knocking barrels and dropping rock and lava from above.
+- Day three: the underground music runs backwards when the story says so.
+- Day four: the station's TVs show a live census, the solar fins tilt back and forth, Trestkon is set alight for
+  his cut scene, the welcome voice plays, the Narcissus error box ends the game, and New Game Plus starts over
+  keeping the ABI shop's vouchers and accessories.
+- Puzzle machines: the generator control panel (flip generators until all five run, then Solve - three presses
+  is the perfect solve) and the AI packet consoles in the Citadel and on the station (their own layout, the
+  ICE Breaker from Advanced hacking on, static as the console shuts down, its screen changing once solved).
+  They stay solved in saves.
+- Invasions: once an ending has been reached, and with the Invasions option on, the maps' invasion triggers may
+  summon a hostile rogue that shadows you with a random loadout and look; the warning names it, and taking it
+  down is worth 50 skill points.
+- Inventory: the fists and accessories windows - pick a glove kind you have the skill for, and see the passes,
+  disk, ID card, USB stick, vouchers, binoculars and poster tube you carry.
+- Notes: a search box over the notes list; the Black ICE goal is hidden in DXI.
+- Keypads: Shift+3 / Shift+8 (and ' and the keypad's *) press # and *, Backspace takes a digit back, the
+  Alternative Keypad option lays the digits out like a calculator, the Keycode Manager types a code it finds in
+  your notes, and the pad closes when you die or leave the map.
+- Music: the second ambient track once a map's story flag is set, and the alternative soundtrack option.
+- The compass points at the space station's north marker.
+- Fix: the compass kept the first map's north on later maps.
+
+### The Nameless Mod: the rest of the port (November 23)
+- Legendary mode: weapons roll for attributes the first time they are met (the class's own chance and list, read
+  from the mod), enemies' weapons too - a pawn with a legendary weapon aims steadier and takes less, and its
+  weapon keeps its attributes when you take it from the body. The attributes change the weapon's numbers (rapid,
+  long, precise, enlarged clip, lubricated, docile, wild, silenced, zoomed, directed, tracking, lightened,
+  environmental, panicked), its hits (lucky, desperate, armour-piercing, puncturing, the sworn-enemy doubles,
+  blinding, paralyzing, embiggening, venomous, frying, crazed, immolative, pinpoint, leeching, energized,
+  explosive, dismantling, assassin's, valiant, ruthless, focused), its projectiles (swift, intense, penetrative,
+  double-barreled), and you (fleeting, quaking, luminous, resourceful). The inventory shows the weapon's title and
+  what each attribute does.
+- One-off weapons: the Moonlight Blade's bolts (Change Ammo; a bio cell a swing), both pistols at once, laser
+  beams, the Gibinator's blast in front of the muzzle, and mines, trip bombs and the black box only ever go on a
+  wall.
+- Enemies' augmentations: cloak (always, when hurt, or in a fight), healing when hurt, speed and combat strength.
+  Nightmare mode: enemies that leave a body get up again 25 seconds later unless it was blown apart or carried off.
+- World: zones with their own gravity and the triggers that change it, water that can be switched on and off,
+  fans that spin up and down and blow the air of their shaft about (and kill at speed), floors that break under
+  you, screens that swap or cycle pictures, two computers playing Pong on a wall screen, moth swarms, forum guests
+  wandering in, and maps with several skies (each zone shows its own).
+- The in-game web: all 146 pages load - each page's own layout code is read from the mod and run once as a data
+  loader, so text, pictures and links sit where the mod puts them; back and forward, scrolling, and each
+  terminal's own start page. The user database (WHOIS) is in too.
+- The password cracker: with password cracking on (and always on the two Greasel Pit machines) a hack only shows
+  each account's password with part of it starred out - less the better your hacking - and you type the rest.
+- New game: the mod's portraits and its Coat, Eyewear, Vest and Boots buttons; the accessory boxes and coat bags
+  hidden in the maps unlock more for good. What a look means in meshes and textures is read from the mod.
+- The mod's settings (auto-saving, paranoid reload, password and keycode managers, epilepsy reduction and the
+  rest) and its item refusal list are in Settings > Enhancements under "The Nameless Mod" and "Item Refusal".
+- The terminals' text programs: the GSI command line with its little file system (cd, dir, read, del, echo,
+  help, the access levels of the three accounts, and the admin's thread delete that ends the second day's job),
+  the editing archive that summons one item a day (its weapons always legendary) and the ABI assembly line that
+  makes the gun the third day's event hands out; the scripted Narcissus chat (its conversation is read from the
+  mod) and a real IRC client (the mod's server and channel, nicknames, /me, /msg, /join, the CTCP answers for your
+  game records); and the idle game, The Idle Mod (targets, loot, selling, weapons and their mods, lockpicks and
+  passwords, quests, places and bosses - its tables are read from the mod; progress is kept between games). Its
+  windows share one terminal window here instead of spreading over the whole screen.
+- The accessory shop page sells and puts on its coats, eyewear and vests (with the mod's yes / no boxes and
+  prices), and the trivia page asks its thirty questions and keeps score.
+- The last Legendary attributes: incendiary shots leave fires burning where they land, irritating and gaseous
+  explosions leave tear or poison gas, messy weapons blow apart what they kill, faithful weapons level up every ten
+  kills (steadier, and at five a cone), and shrunken weapons take one column less in the inventory.
+- Advanced track movers (their own time for every key) and track movers that loop while triggered. No shipped map
+  uses them, so they have not been seen in play.
+- The new-game screen shows the chosen look in 3D, turning, over the portrait.
+
+### The Nameless Mod: weapons, items, creatures and world (November 23)
+- Its weapons and items behave as theirs: the mod's own copies of Deus Ex weapons and consumables answer to the
+  original rules, plus the mod's differences - taser slugs, sabot slugs fire one projectile, weapons that need air,
+  the hide-a-gun and the fire extinguisher are gone once empty, the rifle's hip-fire penalty, the mod's standing
+  accuracy and shot bloom, the Dai Katana hurts its user, beans, ketchup, coffee, red bio cells, the gas mask,
+  Duo Damage and the Loller Skates.
+- Its damage rules for people and robots: stun gloves, tasers, the fat rifle (people swell and burst), the
+  Gibinator, the temporal weapon (people fade out), rice bags to a bare head, helmets, the mod's backstab and stun
+  multipliers, firewall programs hurt by EMP, augmented enemies' shields and bioenergy, aliens and the mod's own
+  Karkians, Grays, Greasels and rats treated as the creatures they are, more bosses that blow up when killed.
+- Napalm and concussion glops stick where they land and go off on their fuse.
+- World: decal spawners, lava spitters, the laser turret, tranquilizer trip mines (a beam that poisons who crosses
+  it), track movers, barricades, knockable doors, credit readers (pay or bypass), the mod's keypads, medical and
+  repair bots, guard points, its own particle generators, triggerable teleporters and path triggers, and eight more
+  trigger classes (shouted conversations, loud noises, notes, cut-scene sound and shake, weapon detectors, turret
+  switches).
+- Conversations: "how many did you kill" checks read the maps' body counts as the mod does (they were always
+  false), cycling replies play in order, a finished conversation fires its "_Stopped" triggers, goals can be
+  updated, the player's credits show while choosing, infolinks use the mod's own speakers and portraits.
+- Terminals with a printer attached can print an email (it goes to the DataVault).
+
+### Ragdolls, mods, menu (November 22)
+- Ragdolls fall like people instead of loose capsules (ideas from Euphoria-style active ragdolls): every joint has
+  muscles that hold the pose the body was hit in and let go over a fraction of a second (knees first, then the arms,
+  the trunk and neck last), so a body crumples instead of flailing. Each joint's relative spin is damped, more as the
+  body settles, so limbs no longer whirl or buzz on the floor.
+- Anatomical joint ranges: the shoulder, hip, spine and neck cones are centred on the limb's real range (hips flex far
+  forward and barely back, arms can't swing far behind the back, the neck nods more than it tips back) instead of on
+  whatever pose the body died in, with tighter twist limits - no more corkscrewed thighs and arms.
+- Real segment masses (trunk heavy, hands and feet light) and a raised spin inertia along thin limbs (they spun about
+  their own length), and 10 solver substeps instead of 6.
+- Lay D Denton is no longer turned on by other mods (GitHub #71): a copy of her package in another mod's folder (or
+  the old launcher's generic Mod Folder line pointing at another mod) made the game treat her as installed, which
+  broke Augmentique's JC. Mods' code packages now load only when that mod is on, the Mod Assets scan only takes Lay D
+  Denton from a folder of her own, and Augmentique only looks in her package when she is on.
+- The main menu's background is always the game's own title map, also with Lay D Denton on.
+- HUD: a conversation / InfoLink window coming back on screen always redraws at once (it could show its last
+  picture from earlier for a frame or two - a possible cause of a face flashing up between conversation lines).
+
+### Riding movers (November 22)
+- Standing on a moving platform carries you with it (GitHub #73): the Liberty Island forklift used to push its
+  collision up into JC, so he sank through the forks unless he kept jumping. A player whose floor was a mover that
+  moved this frame is moved (and turned) with it, as Unreal's based actors are.
+
+### Steadier frame times (November 22)
+- Guards switching weapons no longer rebuild their gun model: the one put away is kept hidden and shown again
+  (it was a 5-7 ms hitch every few seconds in fights), and at most 3 new gun models are built a frame.
+- The HUD's big CPU-drawn windows (InfoLink, conversation boxes, info, log) take turns: one redraws a frame, the
+  others show last frame's picture for up to 2 frames (several at once made 10 ms spikes).
+- Rain: the drawn-roof map is built when the map loads, not when rain first starts (a 15 ms hitch mid-play), and the
+  sky-height cache works out at most 48 new cells a batch.
+- JC's conversation puppet keeps his animated mesh between conversations (a ~20 ms hitch at each start).
+
+### Classic / Modern switch (November 22)
+- The switch no longer waits on pipelines that never compile (a shader that never loads keeps Bevy's pipeline queued
+  for ever): those count as stuck after 2.5 s and are logged by name. Before, the loading screen and the frozen frame
+  each ran out their caps (6 s + 8 s) on the PC.
+- After the in-place reload the switch waits for the loading screen's settle, then runs 0.6 s of game time under the
+  frozen frame (shadow lights, halos, people, fog in place) and wipes once 4 frames in a row are calm; cap ~4.5 s.
+- Grass still growing and weapon view models still warming hold the frozen frame; shadow lights and light halos jump
+  straight to their state under it (no fade-in after the wipe). Trees and the skyline aren't rebuilt on the old map
+  while the new one loads.
+- Bevy compiles every render pipeline on the async compute pool, which had one thread: the ~80 pipelines Modern
+  needs compiled one after another. It now has 2-4 threads (a quarter of the hardware threads).
+- REMASTER log lines carry the time of each step; the profiler prints pipelines made / compiling / stuck.
+
+### Performance pass (November 22)
+- **The whole level now shares one lightmap slot on the GPU.** Bevy gave every lit piece of the level its own
+  lightmap slot even though they all read the same lightmap, four to a group, and rebuilt a binding for every group in
+  every render pass every frame - thousands of allocations a frame on the render thread, and level pieces in
+  different groups could never be drawn together. A small patch to Bevy (`vendor/bevy_pbr`, marked as modified) shares
+  the slot: Liberty Island's opaque world went from 31 draw batches to 5, about 78 draw calls a frame to about 35.
+- Measured on a Ryzen 5 3600 + RTX 3050 (Classic, 1080p, every mod, Lean Rendering on, before the lightmap change):
+  6.3 ms a frame (158 fps), 99% of frames under 7.9 ms. Bevy's sync points cost nothing measurable there.
+- Conversations no longer copy every speaker's state each frame to aim the camera.
+- **Pawns standing still cost less.** Every pawn rewrote its position every frame, even standing still, so Bevy treated
+  it, its gun and every part of its model as changed (moved again and sent to the renderer again). Pawns now write
+  only when they move (on Liberty Island most of them patrol, so there it saves little; quiet places gain more).
+  Resting pawns also skip the walking physics (a collision sweep and a floor check against the level, every blocker
+  and every mover) and check the floor every quarter second instead, or at once when a mover starts moving.
+- **Static Batching**, a new setting on by default (*Settings > Display > Advanced* and *Enhancements >
+  Performance*): decorations that stay put and share a texture are drawn as one mesh per part of the map (it was part
+  of Lean Rendering, which also changes how dynamic lights look). Anything that moves, breaks, is relit or casts a
+  real-time shadow is taken out of its batch at once (a part given shadow layers used to be drawn twice).
+- **Lean Updates is on by default**: it only leaves out work that changes nothing on screen (redrawing windows that
+  haven't changed, posing birds and rats nobody sees). Settings files written before get it switched on once.
+- The dynamic light pool, the crosshair's accuracy brackets and the inventory cursor no longer rewrite their lights /
+  UI nodes every frame (a changed UI node runs Bevy's whole UI layout again); smoothly turning pawns settle exactly.
+- The Nameless Mod's own systems are skipped by Bevy outright while playing Deus Ex.
+- A class's settings (its default properties with the mods' changes) are worked out once and then shared, instead of
+  being copied and searched for again each time - about 40 places that run every frame asked for them.
+- Profiling: the profiler (DXVIEW_PROF) now reports how each schedule is built (systems and the sync points where every
+  worker thread waits) and how many UI nodes, lights, visibilities and transforms change a frame;
+  `PROFILE_OPT.bat` measures Liberty Island with and without Bevy's automatic sync points.
+- Removed 14 functions nothing called any more.
+
+### Mod manager with installer support
+*Settings > Mods* lists every mod DX RUST supports, with its authors and a *Get It* button that opens the mod's own
+page. Save the download in your Downloads folder and press *Install*: DX RUST unpacks zip and 7z archives and the
+7-Zip / zip self-extracting `.exe` installers itself (pure Rust, on Windows, Linux, the Steam Deck and macOS) into its
+own Mods folder and switches the mod on - no Windows PC needed to run an installer and copy files over. *Turn
+On / Off*, *Remove* and a restart prompt complete it. The launcher's Mods page gained *Install Download...* for a file
+you pick. RAR archives and Inno Setup / NSIS / MSI installers are recognised and you're told how to unpack them.
+
+### The Nameless Mod mode
+The launcher's new **Game** row plays The Nameless Mod (Off Topic Productions) from your own copy of it: its maps,
+characters, decorations and items, both halves of its conversations with their speech, and its Ogg soundtrack
+(ambient, combat, conversation and death tracks). Trestkon starts in his apartment; saves are kept apart.
+*Settings > Mods* switches between Deus Ex and The Nameless Mod in game (*Play It* / *Play Deus Ex*, then a restart),
+and installing it there offers to start it straight away.
+
+Its gameplay is being rewritten piece by piece. Done so far: enemies and items appear or not by the difficulty you
+picked, as in the mod; characters, bodies and datacubes it keeps out of the world wait until the story brings them in;
+its own trigger classes and its elevators work; and the mission scripts of the whole story, written anew for DX RUST:
+Mission 20 and 22 (both days in Forum City - who is where after each choice, sealed and opened doors, private
+messages from your contacts, goals closed when the person behind a job is taken out, rewards, the hostage crisis and
+the kidnapping in the slums, the air-traffic-control landing, the cult jobs, Firewall Alpha's four-phase fight in the
+registration office with its reinforcements, the UC constructions including the quad rocket launcher, the Citadel's
+lava), Mission 21 (DXI), Mission 23 (the ABI complex: the archive's code, the rescue jobs, being captured in the
+ruins, the mirror-Trestkon fight), Mission 24 (the space station: holograms, Kylie and Deus Diablo, the respawning
+GameSpy firewalls and their switched loyalties, the airlocks, the station shaking apart) and Mission 25 (the training
+course, the endings and the epilogue with their forced conversations). Guards noticing you clear the mod's "not
+seen" flags. A new game opens with the mod's own intro and its scripted camera sequences, the Forum City sewers flush
+what's lying in them, airless zones (the space station's decompressed hallway, until the air pumps come on) leave
+you holding your breath, and the arena's Quad Damage (x4 damage) and Ring of Shadows (unseen) powerups last 30
+seconds. The endings show their closing quotes, the slow-motion scene slows the game and its sounds, and the
+story ends on the mod's own credits (its banner, its credits text and its credits track, read from your copy).
+Its books, magazines, newspapers, notebooks, datacubes and papers can be read: frobbing one turns to its next page
+(with the page count and hints under the text, and bold titles), adds its note to the DataVault the first time, and
+papers that clear themselves away go once read. Its personal, public and security terminals, laptops and monitors
+open as their Deus Ex counterparts with The Nameless Mod's own network names and logos, and the public terminals
+list Forum City's news bulletins as the story makes them true. Its vending machines and shop counters open their
+product list with prices, descriptions, what you already have and the stock left, take your credits (or the ABI
+vouchers in Mission 23) and drop the product out of the slot. Its ATMs share one set of bank accounts across the
+whole game and the broken ones say they're out of order. Easter eggs are recorded for good and give 50 skill
+points. Books pick one of their four covers.
+Trestkon's own systems: his skills and augmentations are The Nameless Mod's own sets (each maps onto the Deus Ex
+rule it builds on, and Swimming is better from the start); his bare fists are always with him - a left click with
+empty hands raises them, and the four kinds of glove found in Forum City (spiked, shock, stun and ban) are worn by
+Change Ammo once his Fists skill allows: spiked hits harder and draws blood, shock gloves knock robots out as an EMP
+blow, stun gloves stun for a few seconds, ban gloves remove whoever they hit; a punch presses buttons and switches.
+Chemicals and a wine bottle make a Molotov with enough Demolition. Every credit earned counts for the subway-pass way
+out of Mission 20, and a new game hands him the downtown map, his locker key and his bank PIN. The Radish Adventure
+bonus level plays as the mod's side-scroller: seen from the side, left and right to run, up to jump, held on the
+course's line round its corners, with lives, two health radishes and immunity after a hit, radishes to collect (a
+life every hundred), its moving platforms and its own HUD; dying costs a life and restarts the level, and saving is
+off while it runs.
+In the Radish Adventure the enemies are held on the course's line too, the level's loose weapons and ammo hover
+and spin, unlit, a weapon fired shows its name and rounds left (and is gone once a weapon with a clip runs dry),
+and Trestkon is drawn as a blue outline through anything that hides him from the camera.
+Also now: the ABI base's cinematic Cerberus guns and the SAM site, the warp-zone mazes, the fades in the ending
+scenes, the combat and stealth bonus missions (timer, par and the invader banner), the ban effect (ban gloves and
+the endings' scripted bans fade a pawn out in a scorch mark and smoke; the PDX ending's ScaraKing loops his shocked
+pose), dragging chemicals onto a wine bottle in the inventory to make a Molotov, and visible breath in the cold
+ABI maps (people breathe out small puffs; Trestkon too in conversations there). AugBot takes over the nearest robot
+the mod marks dominatable within its reach and lets you drive it with the movement keys while you stand still;
+AugAimbot looks for a hostile target in sight (every second, down to every 0.2 s at its top level), turns your view onto it, crouches for small
+targets, fires, reloads, switches ammo or (from level 4) weapons and uses medkits and bioelectric cells, with its
+red "tracking" label and dotted line on the HUD. The mod's achievements are earned and kept across games, with its
+own Achievements screen (by category, sortable, descriptions, hidden ones until earned) on the main menu's
+Achievements button. Computers with games get the Applications button and the game list. Playable on them: Lights
+Out, Pong (against the computer, which works out where the ball will meet its side), Breakout (the mod's own levels,
+passcodes, powerups and scoreboard), Tetris (its pieces, ghost piece, next piece and speed levels), the AI packet
+puzzle (slide the packets until the key one reaches the exit; Reset and Switch layout) and The Nameless Text
+Adventure. Records are kept as in the mod, and the bonus computer room's TV shows your best Tetris, Pong, Breakout
+and Lights Out results. Pieces of these games that exist in the mod only as code (Breakout's levels, the Tetris
+pieces, the puzzle layouts) are read from your copy at start, never shipped. A hovering robot under AugBot now flies
+up and down as well (Jump / Crouch).
+The mod's difficulty menu replaces Deus Ex's: Harmless, Challenging, Painful and Punishing each set how hard you're
+hit, how tough its people are, and which of a map's enemies and items appear, as in the mod; Custom opens its custom
+difficulty screen (player health, NPC health, item and NPC amounts, Legendary and Nightmare - those two need 16
+easter eggs found); Extras opens the bonus modes (computer room, stealth and combat missions with their own
+difficulty menus, the Radish Adventure), each unlocked by the easter eggs you've found. Nightmare makes the mod's
+people run faster, fire twice as fast and aim better.
+Not yet: the fake and real IRC, the in-game web pages, the WHOIS lookup, the DXI / DXE / ABI file-system games and
+the clicker game (their buttons stay greyed), the packet puzzle as the AI core's story device, Legendary's weapon
+attributes and Nightmare's respawning enemies, and the mod's options, new-game and persona screens (Deus Ex's are
+used).
+
+### Fix: thrown bodies could only be picked up once (#72)
+A body you'd thrown down couldn't be picked up or searched again (in training, the knocked-out trooper put down on
+the floor could never be got back onto the med bed). The body now stays in reach wherever it lands.
+
+### Fix: Augmentique outfits with missing pieces (#71)
+An outfit texture DX RUST can't draw no longer leaves a hole in JC's outfit: the search goes on to the game's own
+skin of that name, as the mod's own lookup does when a texture isn't there. Any texture still missing is named once
+in the run log.
+
+### Run logs, portable mode and data folders
+Every run writes a log to a `logs` folder (the newest ten are kept), and a crash leaves its own `crash-<time>.log`
+beside them - attach them to a bug report. Where your settings, saves and logs live: beside the game when that folder
+can be written to, otherwise in `%LOCALAPPDATA%\DX RUST` (Windows), `~/Library/Application Support/DX RUST` (macOS)
+or `~/.local/share/dx-rust` (Linux). An empty `portable.txt` beside the game (beside `DX RUST.app` on a Mac) keeps
+everything next to it.
+
+### Controllers through SDL3
+Controllers are read through SDL3 when it's there (the Windows release ships `SDL3.dll`; Linux and the Steam Deck
+use the system's), which knows far more pads by name; without it the old controller code reads them. A DualSense
+stays with DX RUST's own code for its adaptive triggers, speaker and haptics. The setting *PadBackend* = 1 goes back to
+the old code.
+
+### RecompLauncher support
+DX RUST can be added to RecompLauncher: `recomplauncher.json` describes the game folder, how to start it
+(`--game <folder>`), its settings file and a page of display settings, and ships in every release package. The game
+answers RecompLauncher's Big Picture and controller hints, and exits with a clear message (code 2) when the folder it's
+given isn't Deus Ex. Unlocks are reported to RecompLauncher's achievements (Recomp Achievements: all 50, with
+points; loading a save or using the debug menu's cheats is reported too, as its rules ask), it shows where you are,
+and its setup can check your Deus Ex files first (`--prepare`: every package opened, a damaged or missing one named).
+Release files are now named `dxrust-windows-x64.zip`, `dxrust-linux-x64.tar.gz`,
+`dxrust-macos-arm64.zip` and `dxrust-android-arm64.apk`.
+
+### Multiplayer: downed, revive and interrogation (Modern deathmatch)
+In a Modern deathmatch a blow from a non-lethal weapon - the prod, the baton, pepper spray, gas, tranquilizer darts -
+that would kill leaves a player down instead: on the floor, weapon away, for 30 seconds, then he comes round with a
+little health. A teammate's medkit gets him up at once; any hit finishes him (and the finisher gets the kill); a
+rival who uses a multitool on him for four seconds makes him talk, and every other rival shows on the interrogator's
+screen for 15 seconds. Downing a rival counts as a takedown. A new Match Settings choice, Downed State, turns it off.
+
+### Multiplayer: light and sound as cover (Modern deathmatch)
+A rival standing in the dark no longer gives himself away through the HUD: his name tag stays off and the crosshair
+doesn't turn red on him until you could make him out by the same light rule the guards use (thermoptic camo hides him
+outright; anyone brushing past is seen). A new Match Settings choice, Sound Radar, shows rivals' gunfire and running
+footsteps as marks round the crosshair pointing where they came from; crouching, walking, quiet feet and silenced or
+melee weapons stay off it.
+
+### Multiplayer: name-tag colours and calling cards (Modern deathmatch)
+Deathmatch characters earn name-tag colours and calling cards from their record - kills, takedowns, wins, matches
+played, teammates healed and credits earned - and pick them on the character screen. Others see your name tag in your
+colour (Team Deathmatch keeps the team colours); the player you take down sees your card, and everyone does when you
+win the match. Twelve cards, all our own designs.
+
+### Weapon mods show on the weapon
+A silencer, scope or laser sight fitted to a weapon now shows on it, in your hands and in other players' hands, as
+simple parts sized to each gun (the laser's lens lights while it's on). With the Visible Attachments mod installed its
+own modelled parts are used instead; HDTP's weapon models aren't fitted yet.
+
+### Multiplayer: the living level (Modern deathmatch)
+In a Modern deathmatch the level's own security is a third side. Cameras, turrets and guards are neutral to every
+player until one of them gives a reason: shooting where staff can hear, a camera seeing a drawn weapon, being
+seen with a lockpick or multitool, or hurting staff. Each player has his own heat: suspicious, then wanted, and
+only a wanted player is hunted; out of sight the heat drains away. Becoming wanted raises the alarm: a news line
+for everyone and a mark on everyone's screen where he was seen. Hacking a camera or turret (or switching it at a
+security computer) makes it yours and your team's for two minutes: your turret shoots your rivals, your camera
+marks them for you. On Full, guards walk the patrol routes the multiplayer maps already have. A new Match
+Settings choice, Level Activity (Off / Light / Full), sets how much of this is on; deaths to security don't
+cost a point. Shown on screen: "SECURITY: SUSPICIOUS" or "WANTED" under the compass.
+
+### Multiplayer: loadouts and progression (Modern deathmatch)
+Modern deathmatch characters now earn credits for kills, non-lethal takedowns, assists, hacks, heals, matches
+and wins, with this match's breakdown on the results screen. Deathmatch Character > Loadouts... builds loadouts
+on a points budget everyone shares: up to three weapons, items, skill levels above Trained, up to three
+augmentations, and weapon mods. Start from one of six classes - Infiltrator, Netrunner, Enforcer, Medic,
+Saboteur, Marksman - each with a signature perk. Credits unlock the strongest weapons and augmentations; kills
+with a weapon unlock its mods. A new Match Settings choice, Loadouts, can lift the budget for private rooms.
+
+### Swimming: breath at the surface
+Swimming against a wall, a dock edge or a ceiling no longer pulls you under: each bump stepped the swimmer down a full
+step height instead of only the height it had stepped up, so near structures JC sank in short jerks while the view
+stayed above the water, and the breath bar kept running down. The "head under water" test now also uses the same
+eye height the camera sits on.
+
+### Multiplayer: leaving a deathmatch goes back to the title
+Leaving a deathmatch or team deathmatch room (Leave Multiplayer) now ends the match for you and returns to the main
+menu on the title screen, for the host too. Before, the host stayed on the arena map, playing it alone as a single
+player game. Leaving a co-op room is unchanged: the host keeps playing his own campaign, joiners go back to the title.
+
+### Android: a simpler drawing path on Mali phones
+A Mali phone closed when Training or a new game loaded its first map. On Mali GPUs the game now draws without
+GPU-driven indirect draws or GPU culling, poses characters on the CPU instead of in a vertex shader, and saves without
+the load screen's thumbnail picture (no read-back of the screen). Other phones are unchanged.
+
+### Android: more detail in startup.log
+Loading a map now writes each step (requested, read, built, first frame, settled) with the app's memory use and the
+phone's free memory to `Android/data/com.dxrust.game/files/startup.log`, to track down a crash on some Mali phones
+when starting Training or a new game.
+
 ## v0.13.1
 
 Android hotfix.

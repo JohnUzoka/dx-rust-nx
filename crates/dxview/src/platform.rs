@@ -3,7 +3,12 @@
 
 /// The clipboard's text, if any.
 pub fn clipboard_get() -> Option<String> {
-    #[cfg(not(target_os = "android"))]
+    // The Switch has no clipboard service (arboard has no Horizon backend).
+    #[cfg(target_os = "horizon")]
+    {
+        None
+    }
+    #[cfg(not(any(target_os = "android", target_os = "horizon")))]
     {
         arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok()
     }
@@ -15,7 +20,12 @@ pub fn clipboard_get() -> Option<String> {
 
 /// Put text on the clipboard.
 pub fn clipboard_set(text: &str) -> Result<(), String> {
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "horizon")]
+    {
+        let _ = text;
+        Err("no clipboard on the Switch".into())
+    }
+    #[cfg(not(any(target_os = "android", target_os = "horizon")))]
     {
         let mut c = arboard::Clipboard::new().map_err(|e| e.to_string())?;
         c.set_text(text.to_string()).map_err(|e| e.to_string())
@@ -26,9 +36,27 @@ pub fn clipboard_set(text: &str) -> Result<(), String> {
     }
 }
 
-/// Running on Android (phones and tablets): Classic only, touch controls, the game folder found on the device.
+/// Running on Android (phones and tablets): touch controls, the game folder found on the device.
 pub const fn android() -> bool {
     cfg!(target_os = "android")
+}
+
+/// The Classic game only, without mods: Android phones whose GPU isn't a Snapdragon (Adreno) one - Mali and the
+/// rest (gpuinit::modern_capable).
+pub fn classic_only() -> bool {
+    android() && !crate::gpuinit::modern_capable()
+}
+
+/// Open a web page in the system's browser.
+pub fn open_url(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        crate::android::open_url(url)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        modkit::catalog::open_page(url)
+    }
 }
 
 static BACKGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -66,6 +94,22 @@ pub fn note(msg: &str) {
     if let Ok(mut f) = f {
         let _ = writeln!(f, "{t:8.2} {msg}");
     }
+}
+
+/// `note` plus the process's memory and what the phone has left (Linux /proc), so a report shows whether a step
+/// ran the phone out of memory (Android kills the app without a word then).
+pub fn note_mem(msg: &str) {
+    if !android() {
+        return;
+    }
+    let field = |file: &str, key: &str| -> Option<u64> {
+        let s = std::fs::read_to_string(file).ok()?;
+        let l = s.lines().find(|l| l.starts_with(key))?;
+        l[key.len()..].split_whitespace().next()?.parse::<u64>().ok()
+    };
+    let rss = field("/proc/self/status", "VmRSS:").unwrap_or(0) / 1024;
+    let avail = field("/proc/meminfo", "MemAvailable:").unwrap_or(0) / 1024;
+    note(&format!("{msg} (app {rss} MB, phone free {avail} MB)"));
 }
 
 /// Android: the window's focus / visibility / size changes into startup.log.

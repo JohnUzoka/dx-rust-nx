@@ -52,6 +52,10 @@ pub struct WeaponStats {
     /// Weapon ShakeTime, ShakeMag, ShakeVert (the kick on firing).
     pub shake: [f32; 3],
     pub class: String,
+    /// The Deus Ex weapon this acts as (itself, or what a Nameless Mod weapon copies: tnmweapon::canon).
+    pub kind: String,
+    /// EnviroEffective (0 all, 1 air, 2 water, 3 vacuum, 4 fire, 5 air and water).
+    pub enviro: u8,
     pub name: String,
     pub hit_damage: f32,
     pub shot_time: f32,
@@ -122,6 +126,8 @@ pub struct WeaponStats {
     /// `fill_projectile` where pawns' arsenals are built.
     pub proj: Option<ProjInfo>,
     pub snd: crate::sound::WeaponSounds,
+    /// The Nameless Mod's Legendary mode: this weapon's attributes (legendary.rs; 0 = none).
+    pub legendary: u64,
 }
 
 /// A projectile class's defaults that the AI reads.
@@ -153,6 +159,15 @@ pub struct ModState {
 }
 
 /// WeaponMod*.ApplyMod on a weapon's default stats.
+impl WeaponStats {
+    /// Dev aid (DXVIEW_WEAPON_MODS): these mods on.
+    pub fn scope_or(&mut self, scope: bool, laser: bool, silencer: bool) {
+        self.has_scope |= scope;
+        self.has_laser |= laser;
+        self.silenced |= silencer;
+    }
+}
+
 pub fn apply_mods(w: &mut WeaponStats, m: &ModState) {
     let base_acc = w.base_accuracy;
     if m.accuracy > 0.0 {
@@ -229,7 +244,14 @@ impl WeaponStats {
         } else {
             1.0
         };
-        combat - 2.0 * self.skill
+        // The Nameless Mod's Quad Damage powerup: x4 while it runs; Legendary: Lucky / Desperate weapons.
+        (combat - 2.0 * self.skill) * crate::tnmpower::damage_mult() * crate::legendary::fire_mult(self.legendary, crate::legendary::player_health())
+    }
+
+    /// The same without the Legendary dice (for sizes worked out from the multiplier).
+    pub fn damage_mult_plain(&self) -> f32 {
+        let combat = if self.hand_to_hand { crate::abilities::aug("AugCombat").unwrap_or(1.0) } else { 1.0 };
+        (combat - 2.0 * self.skill) * crate::tnmpower::damage_mult()
     }
 
     /// GetShotTime for the player: Combat Strength makes melee swings faster.
@@ -245,7 +267,14 @@ impl WeaponStats {
     /// WeaponDamageType for instant-hit weapons: 'Stunned' with a StunDuration (prod), 'Sabot' with sabot shells,
     /// 'KnockedOut' for the baton, else 'Shot'.
     pub fn damage_type(&self, ammo: Option<&str>) -> &'static str {
-        if self.class == "WeaponBaton" {
+        crate::legendary::damage_type(self.legendary, self.base_damage_type(ammo))
+    }
+
+    fn base_damage_type(&self, ammo: Option<&str>) -> &'static str {
+        if let Some(t) = crate::tnmweapon::damage_type(&self.class, ammo, false) {
+            return t;
+        }
+        if self.kind == "WeaponBaton" {
             "KnockedOut"
         } else if self.stun {
             "Stunned"
@@ -258,11 +287,27 @@ impl WeaponStats {
 
     /// TraceFire: instant-hit cone weapons fire 5 slugs; ProjectileFire: cone weapons launch 3.
     pub fn shots_per_fire(&self) -> usize {
-        match (self.area_of_effect, self.instant) {
-            (1, true) => 5,
-            (1, false) => 3,
-            _ => 1,
+        self.shots_with(self.ammo_class.as_deref())
+    }
+
+    /// The same with the ammo loaded (The Nameless Mod: sabot is one slug).
+    pub fn shots_with(&self, ammo: Option<&str>) -> usize {
+        if let Some(n) = crate::tnmweapon::slugs(self.area_of_effect == 1, self.instant, ammo) {
+            return n;
         }
+        // Legendary: a Double-Barreled weapon launches one projectile more.
+        let extra = usize::from(!self.instant && crate::legendary::has(self.legendary, crate::legendary::att::DOUBLE_BARRELED));
+        // Faithful at level five: as a cone (three slugs for a melee weapon, five for a gun, three projectiles).
+        let cone = self.area_of_effect == 1 || crate::legendary::faith_level(&self.class) >= 5;
+        if cone && self.area_of_effect != 1 {
+            return extra + if !self.instant || self.hand_to_hand { 3 } else { 5 };
+        }
+        extra
+            + match (self.area_of_effect, self.instant) {
+                (1, true) => 5,
+                (1, false) => 3,
+                _ => 1,
+            }
     }
 }
 
@@ -312,7 +357,9 @@ impl WeaponStats {
     /// uc: ScriptedPawn.WeaponDamageType
     pub fn ai_damage_type(&self, ammo: Option<&str>) -> &'static str {
         if self.instant {
-            if self.stun {
+            if let Some(t) = crate::tnmweapon::damage_type(&self.class, ammo, false) {
+                t
+            } else if self.stun {
                 "Stunned"
             } else if ammo == Some("AmmoSabot") {
                 "Sabot"
@@ -394,6 +441,8 @@ fn fp(p: &[Property], n: &str, d: f32) -> f32 {
 pub fn weapon_stats(class: &str, p: &[Property]) -> Option<WeaponStats> {
     let view_mesh = match find(p, "PlayerViewMesh") {
         Some(Value::Path(s)) => s.clone(),
+        // The Nameless Mod's fists set their mesh from the glove worn (WeaponFists.SetFistType).
+        _ if class.eq_ignore_ascii_case("WeaponFists") && crate::trestkon::active() => crate::trestkon::fist_mesh().to_string(),
         _ => return None,
     };
     let ammo = match find(p, "AmmoName") {
@@ -409,6 +458,12 @@ pub fn weapon_stats(class: &str, p: &[Property]) -> Option<WeaponStats> {
     Some(WeaponStats {
         shake: [fp(p, "ShakeTime", 0.1), fp(p, "ShakeMag", 300.0), fp(p, "ShakeVert", 5.0)],
         class: class.to_string(),
+        kind: crate::tnmweapon::canon(class).to_string(),
+        enviro: match find(p, "EnviroEffective") {
+            Some(Value::Byte(b)) => *b,
+            Some(Value::Int(b)) => *b as u8,
+            _ => 0,
+        },
         name: match find(p, "ItemName") {
             Some(Value::Str(s)) => s.clone(),
             _ => class.to_string(),
@@ -481,6 +536,7 @@ pub fn weapon_stats(class: &str, p: &[Property]) -> Option<WeaponStats> {
         projectile_speed: fp(p, "ProjectileSpeed", 0.0),
         proj: None,
         snd: crate::sound::WeaponSounds::from_props(p),
+        legendary: 0,
     })
 }
 
@@ -601,7 +657,8 @@ const SMOOTH_VIEW_TWEEN: f32 = 0.18;
 /// can knock a guard out (the body's own multipliers apply: head, from behind). No weapon skill, the Combat
 /// Strength aug counts as for melee weapons.
 pub fn bash_on() -> bool {
-    setting!("MeleeBash") > 0.5
+    // (Modern deathmatch: the Enforcer's signature perk.)
+    setting!("MeleeBash") > 0.5 || crate::dmchar::class_perk() == "enforcer"
 }
 /// The whole swing (seconds) and where in it the blow lands (fraction).
 const BASH_TIME: f32 = 0.5;
@@ -927,7 +984,7 @@ impl Held {
             silencer: stats.silenced,
             laser: stats.has_laser,
             lasing,
-            scope: stats.has_scope && stats.class != "WeaponRifle",
+            scope: stats.has_scope && stats.kind != "WeaponRifle",
         }
     }
 }
@@ -967,7 +1024,7 @@ fn view_defaults(
     let mut d = defaults.to_vec();
     crate::augmentique::apply_weapon_skin(&mut d, &stats.class, &skin, true);
     // A dark Dragon's Tooth (GMDX SetWeaponSkin with the charge used up): the blade sections masked out.
-    if stats.class == "WeaponNanoSword" && DTS_EMPTY.load(std::sync::atomic::Ordering::Relaxed) {
+    if stats.kind == "WeaponNanoSword" && DTS_EMPTY.load(std::sync::atomic::Ordering::Relaxed) {
         let off: Vec<(u32, String)> = [1u32, 4, 5, 6, 7]
             .iter()
             .map(|&i| (i, "DeusExItems.Skins.PinkMaskTex".to_string()))
@@ -991,7 +1048,7 @@ static DTS_EMPTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 
 /// The key `Held::vis` compares.
 fn vis_key(f: crate::visattach::Fitted, stats: &WeaponStats, loaded: bool) -> String {
-    let dts = stats.class == "WeaponNanoSword" && DTS_EMPTY.load(std::sync::atomic::Ordering::Relaxed);
+    let dts = stats.kind == "WeaponNanoSword" && DTS_EMPTY.load(std::sync::atomic::Ordering::Relaxed);
     format!("{f:?}|{:?}|{loaded}|{}|{dts}", stats.ammo_class, crate::augmentique::player_skin(&stats.class))
 }
 
@@ -1160,6 +1217,11 @@ pub fn fov_system(
 }
 
 /// Unreal view space (X forward, Y right, Z up) to the view camera's space (Bevy: -Z forward, +X right, +Y up).
+/// Unreal view axes (scaled units) into the view-model camera's space (attach.rs).
+pub fn view_to_cam_pub(v: [f32; 3]) -> [f32; 3] {
+    view_to_cam(v)
+}
+
 fn view_to_cam(v: [f32; 3]) -> [f32; 3] {
     [
         v[1] * METERS_PER_UNIT,
@@ -1608,7 +1670,7 @@ fn begin_reload_clip(h: &mut Held) {
     if !has("ReloadBegin") && !has("ReloadEnd") {
         if let Some(mut c) = Clip::named(&h.mesh, "Reload", false) {
             let len = c.frames as f32 / c.rate.max(0.1);
-            let offset = match h.stats.class.as_str() {
+            let offset = match h.stats.kind.as_str() {
                 "WeaponPistol" => 1.14,
                 "WeaponRifle" => 1.5,
                 _ => 0.0,
@@ -1712,7 +1774,7 @@ fn build_held(
     }
     let hdtp_mesh = crate::hdtp::is_view_mesh(&stats.class, &stats.view_mesh);
     let sight = sight_point(&am, &parts, muzzle_slot, stats.view_scale, hdtp_mesh);
-    let scope_eye = if stats.class == "WeaponRifle" { scope_eyepiece(&am, &parts, stats.view_scale) } else { None };
+    let scope_eye = if stats.kind == "WeaponRifle" { scope_eyepiece(&am, &parts, stats.view_scale) } else { None };
     if env_on!("DXVIEW_SCOPELOG") {
         println!("SCOPE eyepiece {} {:?}", stats.view_mesh, scope_eye);
     }
@@ -1771,15 +1833,20 @@ pub fn visattach_refit_system(
     mut dev: Local<bool>,
 ) {
     // Dev aid: DXVIEW_WEAPON_MODS="WeaponPistol=scope,laser,silencer,lasing;..." fits mods at start.
-    if !*dev {
-        *dev = true;
-        if let Ok(v) = std::env::var("DXVIEW_WEAPON_MODS") {
-            for one in v.split(';') {
-                if let Some((c, list)) = one.split_once('=') {
-                    let m = weapons.mods.entry(c.trim().to_string()).or_default();
+    // (Kept fitted: a new map's reset clears the mods, and the weapon in hand takes them too.)
+    let _ = &mut dev;
+    if let Some(v) = env_val!("DXVIEW_WEAPON_MODS") {
+        for one in v.split(';') {
+            if let Some((c, list)) = one.split_once('=') {
+                let c = c.trim();
+                if !weapons.mods.contains_key(c) {
+                    let m = weapons.mods.entry(c.to_string()).or_default();
                     m.scope |= list.contains("scope");
                     m.laser |= list.contains("laser");
                     m.silencer |= list.contains("silencer");
+                }
+                if let Some(h) = weapons.held.as_mut().filter(|h| h.stats.class == c) {
+                    h.stats.scope_or(list.contains("scope"), list.contains("laser"), list.contains("silencer"));
                 }
             }
         }
@@ -1884,10 +1951,12 @@ pub fn select_system(
     children: Query<&Children>,
     mut clips: ResMut<Clips>,
     mut scripted: ResMut<ScriptedInput>,
-    (carrying, hacking, wheel): (
+    (carrying, hacking, wheel, mouse, time): (
         Res<crate::carry::Carrying>,
         Res<crate::devices::Hacking>,
         Res<bevy::input::mouse::AccumulatedMouseScroll>,
+        Res<ButtonInput<MouseButton>>,
+        Res<Time>,
     ),
 ) {
     let _prof = crate::prof::scope("weapons::select_system");
@@ -1951,7 +2020,19 @@ pub fn select_system(
         }
         return;
     }
-    if weapons.corpse.is_some() {
+    if let Some(body) = weapons.corpse {
+        // A script took the body off the player (The Nameless Mod: AJ lays Kevo on the slab).
+        if crate::carry::take_discard_body() {
+            if let Ok(ch) = children.get(*root) {
+                for c in ch.iter() {
+                    commands.entity(c).despawn();
+                }
+            }
+            commands.entity(body).despawn();
+            weapons.corpse = None;
+            weapons.held = None;
+            crate::carry::set_carried_bind("");
+        }
         return;
     }
     // Weapons and the usable pickups that have a first-person view (medkit, food, lockpick, binoculars...).
@@ -1982,20 +2063,22 @@ pub fn select_system(
             .pending
             .or_else(|| {
                 let class = weapons.held.as_ref().map(|h| h.stats.class.clone())?;
-                (0..10).find(|&s| {
+                (0..inv.0.belt_slots()).find(|&s| {
                     inv.0.belt[s]
                         .and_then(|i| inv.0.items.get(i))
                         .is_some_and(|it| it.def.class == class)
                 })
             })
             .unwrap_or(0);
-        let step = if wheel.delta.y < 0.0 { 1 } else { 9 };
+        // The Nameless Mod's enlarged belt wraps at 12 (Trestkon.NextBeltItem / PrevBeltItem).
+        let n = inv.0.belt_slots();
+        let step = if wheel.delta.y < 0.0 { 1 } else { n - 1 };
         // Empty-handed, the start slot counts too (only the key ring in slot 0 on an empty belt: it was never
         // reached). With something in hand it doesn't (that would put it away).
         let empty_handed = weapons.held.is_none() && weapons.pending.is_none();
         let mut s = cur;
-        for _ in 0..10 {
-            s = (s + step) % 10;
+        for _ in 0..n {
+            s = (s + step) % n;
             if s == cur && !empty_handed {
                 break;
             }
@@ -2008,8 +2091,10 @@ pub fn select_system(
             }
         }
     }
-    for (k, slot) in KEYS {
-        if keys.just_pressed(k) || injected == Some(slot) {
+    // Slots 10 and 11 of the enlarged belt have no number key: only the wheel reaches them.
+    let extra: &[(Option<KeyCode>, usize)] = if inv.0.belt_slots() > 10 { &[(None, 10), (None, 11)] } else { &[] };
+    for (k, slot) in KEYS.iter().map(|(k, s)| (Some(*k), *s)).chain(extra.iter().copied()) {
+        if k.is_some_and(|k| keys.just_pressed(k)) || injected == Some(slot) {
             let is_weapon = usable(slot);
             if !is_weapon {
                 continue;
@@ -2066,6 +2151,30 @@ pub fn select_system(
     {
         weapons.pending_class = Some("Binoculars".into());
     }
+    // The Nameless Mod's fists (trestkon.rs): a new glove builds them again; a left click once the hands have been
+    // empty a moment raises them (Trestkon.ParseLeftClick), not in the platformer.
+    if crate::trestkon::active() {
+        let fists_held = weapons.held.as_ref().is_some_and(|h| h.stats.class.eq_ignore_ascii_case("WeaponFists"));
+        if crate::trestkon::take_rebuild() && fists_held {
+            weapons.held = None;
+            weapons.pending_class = Some("WeaponFists".into());
+        }
+        let empty = weapons.held.is_none()
+            && weapons.pending.is_none()
+            && weapons.pending_class.is_none()
+            && weapons.corpse.is_none()
+            && carrying.held.is_none();
+        let ready = crate::trestkon::note_hands(empty, time.delta_secs());
+        if empty
+            && ready
+            && mouse.just_pressed(MouseButton::Left)
+            && !crate::keybinds::UI_MODE.load(std::sync::atomic::Ordering::Relaxed)
+            && !crate::radish::active()
+            && inv.0.items.iter().any(|i| i.def.class.eq_ignore_ascii_case("WeaponFists"))
+        {
+            weapons.pending_class = Some("WeaponFists".into());
+        }
+    }
     // Raise the pending weapon once nothing is held.
     if weapons.held.is_none() {
         let want: Option<String> = match weapons.pending.take() {
@@ -2087,6 +2196,10 @@ pub fn select_system(
                 }
                 if let Some(m) = weapons.mods.get(&class) {
                     apply_mods(&mut stats, m);
+                }
+                if crate::legendary::on() {
+                    crate::legendary::acquire(&mut assets.classes, &class, crate::legendary::mission(), None);
+                    crate::legendary::apply_stats(&mut stats, crate::legendary::mask_of(&class), false);
                 }
                 if let Some(a) = weapons.loaded_ammo.get(&class) {
                     stats.ammo_class = Some(a.clone());
@@ -2365,9 +2478,22 @@ fn light_view_model(h: &mut Held, meshes: &mut Assets<Mesh>, level: &dx_level::L
 /// (breakable movers only get marked), decorations and pawns (GMDX Piercing against bots and security), the hit
 /// sounds by what it met; and the Melee Sweeps An Arc enhancement.
 fn melee_blow(stats: &WeaponStats, cx: &mut ShotCx, eye: DVec3, fw: DVec3, dmg_type: Option<&'static str>) {
+    // The Nameless Mod's fists: the glove worn sets the blow (trestkon.rs), and a punch presses a button.
+    let fist = stats.class.eq_ignore_ascii_case("WeaponFists") && crate::trestkon::active() && dmg_type.is_none();
+    let glove;
+    let (stats, fist_mult, dmg_type) = if fist {
+        let (m, t) = crate::trestkon::fist_hit();
+        let mut g = stats.clone();
+        g.penetrating = crate::trestkon::fist_penetrating();
+        glove = g;
+        crate::trestkon::note_punch();
+        (&glove, m, Some(t))
+    } else {
+        (stats, 1.0, dmg_type)
+    };
     let range = stats.max_range as f64;
     let dmg_type = dmg_type.unwrap_or_else(|| stats.damage_type(stats.ammo_class.as_deref()));
-    let base_dmg = stats.hit_damage * stats.damage_mult();
+    let base_dmg = stats.hit_damage * stats.damage_mult() * fist_mult;
     let world = World { level: cx.level, blockers: cx.blockers, ignore: None, pushable: None, movers: Some(cx.movers) };
     let hit = world.trace(eye, eye + fw * range, DVec3::splat(0.5));
     let bird = crate::critters::trace_birds(eye, eye + fw * range).filter(|b| b.1 < hit.fraction);
@@ -2442,14 +2568,41 @@ fn melee_hit(stats: &WeaponStats, cx: &mut ShotCx, hit: &imsim_core::movement::H
     if stats.penetrating && !robot {
         cx.blood.push((at - fw, fw));
     }
-    cx.pawn_hits.push(crate::damage::PawnHit { world: false,
-        blocker: b,
-        damage: base_dmg * crate::perks::piercing_mult(cls, robot),
-        damage_type: dmg_type,
-        hit_loc: at,
-        attacker: None,
-        attacker_pos: cx.player_at,
-    });
+    let dmg = base_dmg * crate::perks::piercing_mult(cls, robot);
+    legendary_hit(stats, cx, b, dmg, dmg_type, at, robot);
+}
+
+/// The player's hit on a pawn, with what a Legendary weapon's attributes add to it (legendary.rs): Pinpoint's
+/// 'headstun' point first, the hit itself (doubled against the weapon's sworn enemies), then the attribute's own
+/// second hit, and an Explosive round's blast.
+// uc: TNMWeapon.ProcessTraceHit
+fn legendary_hit(stats: &WeaponStats, cx: &mut ShotCx, b: usize, dmg: f32, dmg_type: &'static str, at: DVec3, robot: bool) {
+    let mask = stats.legendary;
+    let mut push = |cx: &mut ShotCx, damage: f32, damage_type: &'static str| {
+        cx.pawn_hits.push(crate::damage::PawnHit { world: false, blocker: b, damage, damage_type, hit_loc: at, attacker: None, attacker_pos: cx.player_at });
+    };
+    if mask == 0 {
+        push(cx, dmg, dmg_type);
+        return;
+    }
+    let a = &cx.level.actors[cx.blockers[b].actor];
+    let t = crate::legendary::Target {
+        class: &a.class,
+        robot,
+        augmented: matches!(find(&a.props, "bAugmented"), Some(Value::Bool(true))),
+        health: None,
+    };
+    let s = crate::legendary::player();
+    if crate::legendary::pinpoint(mask) {
+        push(cx, 1.0, "headstun");
+    }
+    let dmg = dmg * crate::legendary::target_mult(mask, &t, s);
+    crate::legendary::messy_hit(mask, b);
+    push(cx, dmg, dmg_type);
+    if let Some((d, ty)) = crate::legendary::extra_hit(mask, &t, s, dmg, stats.hit_damage) {
+        push(cx, d, ty);
+    }
+    crate::legendary::blast(mask, at, dmg, stats.damage_mult_plain());
 }
 
 
@@ -2567,6 +2720,9 @@ fn trace_fire(stats: &WeaponStats, cx: &mut ShotCx, aim: Aim3, acc: f64, scoped:
         // TraceFire: a tracer for half the single-slug shots of 10mm / 30.06 / 7.62mm ammo (never scoped).
         if stats.shots_per_fire() == 1 && !scoped && crate::impacts::tracer_ammo(stats.ammo_class.as_deref()) && crate::sound::frand() < 0.5 {
             crate::impacts::tracer(eye, end, at);
+        } else if crate::tnmmode::active() && crate::tnmweapon::beam(&stats.class) {
+            // The Nameless Mod's laser guns: the beam to where the shot lands.
+            crate::impacts::tracer(eye, end, at);
         }
         if hit.fraction >= 1.0 {
             continue;
@@ -2589,8 +2745,9 @@ fn trace_fire(stats: &WeaponStats, cx: &mut ShotCx, aim: Aim3, acc: f64, scoped:
         let Some(b) = hit.actor else {
             // ProcessTraceHit on the level or a mover: breakable doors take HitDamage x the skill multiplier, and
             // SpawnEffects (TraceHitSpawner): smoke, chips, the hole and a spark.
-            crate::movers::hit_line(eye, at, base_dmg, dmg_type);
+            crate::movers::hit_line(eye, at, base_dmg * crate::legendary::wall_mult(stats.legendary), dmg_type);
             crate::impacts::wall_hit(at, hit.normal, dir, base_dmg, crate::impacts::Source::Weapon { penetrating: stats.penetrating, hand_to_hand: false });
+            crate::legendary::blast(stats.legendary, at, base_dmg, stats.damage_mult_plain());
             // Enhancement (Bullets Through Thin Walls): on through thin wood or glass, weaker.
             if stats.penetrating && matches!(dmg_type, "Shot" | "Sabot") {
                 through_wall(cx, &world, at, dir, end, base_dmg, dmg_type);
@@ -2611,7 +2768,7 @@ fn trace_fire(stats: &WeaponStats, cx: &mut ShotCx, aim: Aim3, acc: f64, scoped:
         }
         // ProcessTraceHit: damage scaled by skill (1 - 2 * skill value); GMDX Hollow Points on animals.
         let dmg = base_dmg * crate::perks::hollow_points_mult(stats.ammo_class.as_deref(), &a.class);
-        cx.pawn_hits.push(crate::damage::PawnHit { world: false, blocker: b, damage: dmg, damage_type: dmg_type, hit_loc: at, attacker: None, attacker_pos: cx.player_at });
+        legendary_hit(stats, cx, b, dmg, dmg_type, at, robot);
     }
     // GMDX Stopping Power (TraceFire bDoExtraSlugDamage): every slug of a shotgun blast into one pawn, and the last does
     // extra. GMDX's 8 slugs get two slugs' worth (+25%); with the original's 5 the last slug does 1 + 0.25 x slugs so
@@ -2816,7 +2973,7 @@ pub fn weapon_system(
     }
     // Dead: nothing in hand is used, fired or reloaded any more (GitHub issue #60 - a medkit or a
     // grenade still worked from the death screen).
-    if cx.ph.dead {
+    if cx.ph.dead || crate::downed::is_down() {
         return;
     }
     let locked = cursor.grab_mode == CursorGrabMode::Locked || injected_fire;
@@ -2845,6 +3002,8 @@ pub fn weapon_system(
 
     pose_view_model(h, &mut meshes, dt);
     blade_lights(h, cam, &time);
+    crate::legendary::set_held(h.stats.legendary);
+    crate::legendary::set_held_class(&h.stats.class);
     light_view_model(h, &mut meshes, cx.level, cam.translation, cam.rotation, root, dt);
     place_lens(h, lens_eye.as_ref(), root);
 
@@ -2928,8 +3087,7 @@ fn halon_spray(cx: &mut WeaponCx, weapons: &mut Weapons) {
                 track: None,
                 track_at: None,
                 speed: crate::perks::has("PerkFirefighter").then_some(300.0 * 380.0 / 320.0),
-                ownerless: false,
-            });
+                ownerless: false, legendary: 0 });
         }
     }
 }
@@ -2991,7 +3149,9 @@ fn place_view_model(h: &mut Held, cx: &WeaponCx, root: &mut Transform) -> Option
         .governing_skill
         .as_deref()
         .map_or(0.0, crate::abilities::skill)
-        + crate::abilities::aug("AugTarget").unwrap_or(0.0);
+        + crate::abilities::aug("AugTarget").unwrap_or(0.0)
+        // The Nameless Mod's Faithful weapons get better with their kills (-0.34 a level).
+        - 0.34 * crate::legendary::faith_level(&h.stats.class) as f32;
     // View model placement: Weapon.SetHand scales PlayerViewOffset by 100, then Inventory.CalcDrawOffset uses
     // 0.9 / FOV of it, plus the walk bob damped by BobDamping (0.96). The camera itself already carries the full
     // walk bob, and the view model is drawn relative to the camera, so only the difference shows: the weapon lags
@@ -3191,7 +3351,7 @@ fn anim_notifies(h: &mut Held, cx: &mut WeaponCx) {
     {
         h.racked = true;
         let left = *cx.clips.0.get(&h.stats.class).unwrap_or(&0);
-        if h.stats.class == "WeaponSawedOffShotgun" && left > 0 {
+        if h.stats.kind == "WeaponSawedOffShotgun" && left > 0 {
             if let Some(s) = &h.stats.snd.select {
                 crate::sound::play_player(s, 1.0, 1024.0);
             }
@@ -3204,7 +3364,7 @@ fn anim_notifies(h: &mut Held, cx: &mut WeaponCx) {
     {
         h.melee_pending = false;
         // Enhancement: each Dragon's Tooth swing costs bioenergy (GMDX WeaponNanoSword.DrainPower, 5 a use).
-        if h.stats.class == "WeaponNanoSword" && dts_energy() {
+        if h.stats.kind == "WeaponNanoSword" && dts_energy() {
             cx.ph.energy = (cx.ph.energy - DTS_DRAIN).max(0.0);
         }
         let eye = bevy_to_ue(cx.cam.translation.to_array());
@@ -3221,6 +3381,32 @@ fn anim_notifies(h: &mut Held, cx: &mut WeaponCx) {
             blood: &mut cx.blood.0,
         };
         melee_blow(&h.stats, &mut shot, eye, fw, None);
+        // The Nameless Mod's Moonlight Blade with its bolts on: each swing throws one and uses up a bio cell.
+        // uc: WeaponMoonlightBlade.HandToHandAttack
+        if h.stats.class.eq_ignore_ascii_case("WeaponMoonlightBlade") && crate::tnmweapon::moonlight_alt() {
+            if let Some(i) = cx.inv.0.items.iter().position(|x| x.def.class == "BioelectricCell" && x.count > 0) {
+                let left = cx.inv.0.items[i].count - 1;
+                let name = cx.inv.0.items[i].def.name.clone();
+                cx.inv.0.use_one("BioelectricCell");
+                cx.launches.0.push(crate::projectiles::Launch {
+                    class: "TNMItems.MoonlightProjectile".into(),
+                    pos: eye + fw * 12.0,
+                    dir: fw,
+                    from: None,
+                    mult: 1.0,
+                    life: None,
+                    scale: None,
+                    still: false,
+                    track: None,
+                    track_at: None,
+                    speed: Some(crate::tnmweapon::moonlight_speed()),
+                    ownerless: false,
+                    legendary: h.stats.legendary,
+                });
+                crate::classic_hud::client_message(&format!("{name} - {left} left"));
+                crate::sound::play_player("DeusExSounds.Pickup.BioElectricHiss", 1.0, 256.0);
+            }
+        }
     }
     // The grenade leaves the hand halfway through the throw (or place) animation.
     if h.state == WState::Firing && h.clip.t * h.clip.rate >= h.clip.frames as f32 * 0.5 {
@@ -3344,7 +3530,8 @@ fn throw_corpse(
         && (mouse.just_pressed(MouseButton::Left) || mouse.just_pressed(MouseButton::Right))
         // A right click on a door or device frobs it instead (pickups::frob_system, ParseRightClick).
         && !(mouse.just_pressed(MouseButton::Right) && crate::frobui::body_frob());
-    if !clicked {
+    // A script can make the player drop it too (The Nameless Mod's hostages and Kale).
+    if !clicked && !crate::carry::take_drop_body() {
         return false;
     }
     let conv = |v: Vec3| DVec3::new(v.x as f64, v.z as f64, v.y as f64).normalize();
@@ -3371,6 +3558,7 @@ fn throw_corpse(
         + DVec3::new(0.0, 0.0, player.eye_height);
     corpse_drops.0.push((body, pos, vel, flat.y.atan2(flat.x)));
     weapons.corpse = None;
+    crate::carry::set_carried_bind("");
     weapons.held = None;
     true
 }
@@ -3489,9 +3677,54 @@ fn weapon_keys(
         };
         cx.hud.time_left = 1.5;
     }
+    // The Nameless Mod's fists: Change Ammo puts on the next glove he has (WeaponFists.CycleAmmo).
+    if (keys.just_pressed(KeyCode::Quote) || keys.just_pressed(KeyCode::KeyT))
+        && h.stats.class.eq_ignore_ascii_case("WeaponFists")
+        && crate::trestkon::active()
+    {
+        if let Some(ft) = crate::trestkon::cycle_fists() {
+            let d = cx.rt_assets.classes.defaults("WeaponFists");
+            let line = d.iter().find(|p| p.name.eq_ignore_ascii_case("strFistEquipped") && p.index == ft as u32);
+            if let Some(Value::Str(t)) = line.map(|p| &p.value) {
+                cx.hud.text = t.clone();
+                cx.hud.time_left = 2.0;
+            }
+        }
+        return;
+    }
+    // The Nameless Mod's two-mode weapons: Change Ammo flips the mode (the Moonlight Blade's bolts, both pistols).
+    if (keys.just_pressed(KeyCode::Quote) || keys.just_pressed(KeyCode::KeyT)) && crate::tnmmode::active() {
+        if let Some(mode) = crate::tnmweapon::cycle_mode(&h.stats.class) {
+            let d = cx.rt_assets.classes.defaults(&h.stats.class);
+            let text = |k: &str| match find(&d, k) {
+                Some(Value::Str(t)) => t.clone(),
+                _ => String::new(),
+            };
+            match mode {
+                crate::tnmweapon::Mode::Moonlight { alt } => {
+                    cx.hud.text = text(if alt { "msgSwitchedAlt" } else { "msgSwitched" });
+                    if let Some(Value::Path(s)) = find(&d, "modechange") {
+                        crate::sound::play_player(s, 1.0, 512.0);
+                    }
+                }
+                crate::tnmweapon::Mode::Double { both } => {
+                    // UpdateStats: both at once fire half as often and far less surely.
+                    let base = weapon_stats(&h.stats.class, &d);
+                    if let Some(b) = base {
+                        h.stats.shot_time = if both { b.shot_time * 2.0 } else { b.shot_time };
+                        h.stats.base_accuracy = if both { 0.95 } else { b.base_accuracy };
+                    }
+                    let mode_name = text(if both { "firemodeDoubleFireText" } else { "firemodeAltFireText" });
+                    cx.hud.text = text("firemodemessage").replacen("%s", &h.stats.name, 1).replacen("%s", &mode_name, 1);
+                }
+            }
+            cx.hud.time_left = 3.0;
+            return;
+        }
+    }
     // CycleAmmo (' in the default keys, also T): load the next ammo type this weapon takes that we have. The
     // rounds left in the clip go back to their box, then the weapon reloads with the new type.
-    if (keys.just_pressed(KeyCode::Quote) || keys.just_pressed(KeyCode::KeyT))
+    if (keys.just_pressed(KeyCode::Quote) || keys.just_pressed(KeyCode::KeyT) || crate::tnmaugs::take_cycle())
         && matches!(h.state, WState::Idle)
         && h.stats.ammo_names.len() > 1
     {
@@ -3557,20 +3790,41 @@ fn reload_or_fire(
     let TriggerPull { loaded, pool, locked, pulled } = tr;
     // Reload on R, or automatically when the clip is empty and ammo remains.
     let can_reload =
-        h.stats.reload_count > 0 && loaded < h.stats.reload_count && pool.unwrap_or(0) > 0;
+        h.stats.reload_count > 0 && (loaded < h.stats.reload_count || crate::tnmmode::option("bParanoidReload")) && pool.unwrap_or(0) > 0;
     if h.state == WState::Idle
         && can_reload
-        && (keys.just_pressed(KeyCode::KeyR) || (loaded == 0 && locked && pulled && crate::settings::auto_reload()))
+        && (keys.just_pressed(KeyCode::KeyR) || crate::tnmaugs::take_reload() || (loaded == 0 && locked && pulled && crate::settings::auto_reload()))
     {
         h.state = WState::Reloading;
         if let Some(s) = &h.stats.snd.reload_begin {
             crate::sound::play_player(s, 1.0, 1024.0);
         }
         begin_reload_clip(h);
-    } else if h.state == WState::Idle && locked && pulled && h.stats.class == "WeaponNanoSword" && dts_energy() && cx.ph.energy < 1.0 {
+    } else if h.state == WState::Idle && locked && pulled && h.stats.kind == "WeaponNanoSword" && dts_energy() && cx.ph.energy < 1.0 {
         // Enhancement (Dragon's Tooth energy, after GMDX's ChargeManager): no bioenergy, no blade.
         cx.hud.text = "Not enough bioelectric energy".into();
         cx.hud.time_left = 1.5;
+    } else if h.state == WState::Idle
+        && locked
+        && pulled
+        && crate::tnmmode::active()
+        && crate::tnmweapon::needs_air(h.stats.enviro)
+        && crate::zones::no_oxygen(cx.level, cx.player.body.location)
+    {
+        // TNMWeapon.Fire: a weapon that needs air does nothing where there is none (msgNeedOxygen, the dry click);
+        // once per message while the trigger stays down.
+        if cx.hud.time_left < 1.5 {
+            let d = cx.rt_assets.classes.defaults(&h.stats.class);
+            if let Some(Value::Str(m)) = find(&d, "msgNeedOxygen") {
+                cx.hud.text = m.clone();
+                cx.hud.time_left = 2.0;
+            }
+            if !h.stats.hand_to_hand {
+                if let Some(s) = &h.stats.snd.misc[0] {
+                    crate::sound::play_player(s, h.stats.snd.volume * 2.0, 1024.0);
+                }
+            }
+        }
     } else if h.state == WState::Idle && locked && pulled {
         let thrown = h.stats.hand_to_hand && h.stats.reload_count > 0;
         let has_round = if thrown {
@@ -3590,6 +3844,16 @@ fn reload_or_fire(
         } else {
             fire_effects(h, cx, flashes, loaded);
             launch_shot(h, cx, aim);
+            if crate::tnmmode::active() {
+                // TNMWeapon.Fire: each shot costs standing time; the DaiKatana bites its wielder.
+                if !h.stats.hand_to_hand {
+                    crate::hud::shot_bloom(crate::tnmweapon::shot_bloom(h.stats.recoil, h.stats.skill));
+                }
+                let hurt = crate::tnmweapon::self_harm(&h.stats.class);
+                if hurt > 0.0 {
+                    cx.ph.damage(hurt, "Shot", DVec3::ZERO);
+                }
+            }
         }
     }
 }
@@ -3599,7 +3863,10 @@ fn reload_or_fire(
 fn fire_effects(h: &mut Held, cx: &mut WeaponCx, flashes: &mut Query<&mut MuzzleFlashPart>, loaded: u32) {
     let (cam, player) = (cx.cam, cx.player);
     if !h.stats.hand_to_hand && h.stats.reload_count > 0 {
-        cx.clips.0.insert(h.stats.class.clone(), loaded - 1);
+        // Legendary: a Resourceful weapon's shot costs nothing one time in ten.
+        if !crate::legendary::free_shot(h.stats.legendary) {
+            cx.clips.0.insert(h.stats.class.clone(), loaded - 1);
+        }
     }
     h.state = WState::Firing;
     h.timer = h.stats.player_shot_time();
@@ -3611,7 +3878,7 @@ fn fire_effects(h: &mut Held, cx: &mut WeaponCx, flashes: &mut Query<&mut Muzzle
         h.stats.snd.fire.clone()
     };
     // The flamethrower (FlameThrowerOn) roars once per seven shots instead of every 0.1 s.
-    let flame = h.stats.class == "WeaponFlamethrower";
+    let flame = h.stats.kind == "WeaponFlamethrower";
     let sound_now = !flame || h.flame_shots == 0;
     if flame {
         h.flame_shots = if h.flame_shots == 0 {
@@ -3699,6 +3966,18 @@ fn fire_effects(h: &mut Held, cx: &mut WeaponCx, flashes: &mut Query<&mut Muzzle
 /// (NearWallCheck), projectiles launched (ProjectileFire), a melee swing begun, or TraceFire from the eye.
 fn launch_shot(h: &mut Held, cx: &mut WeaponCx, aim: &crate::hud::Aim) {
     let (cam, level) = (cx.cam, cx.level);
+    // The Nameless Mod's mines, trip bombs and the black box are only ever placed: with no wall within reach the
+    // trigger does nothing.
+    if crate::tnmmode::active() && crate::tnmweapon::place_only(&h.stats.class) {
+        let e = bevy_to_ue(cam.translation.to_array());
+        let e = DVec3::new(e[0] as f64, e[1] as f64, e[2] as f64);
+        let f = cam.forward().as_vec3();
+        let f = DVec3::new(f.x as f64, f.z as f64, f.y as f64).normalize();
+        let world = World { level, blockers: &[], ignore: None, pushable: None, movers: Some(&cx.mv.rt) };
+        if world.trace(e, e + f * 32.0, DVec3::ZERO).fraction >= 1.0 {
+            return;
+        }
+    }
     // Instant-hit trace from the eye.
     let eye = bevy_to_ue(cam.translation.to_array());
     let eye = DVec3::new(eye[0] as f64, eye[1] as f64, eye[2] as f64);
@@ -3719,7 +3998,7 @@ fn launch_shot(h: &mut Held, cx: &mut WeaponCx, aim: &crate::hud::Aim) {
     if !h.stats.hand_to_hand {
         let [t, m, v] = h.stats.shake;
         crate::shake::shake_view(t, aim.accuracy * m + m, aim.accuracy * v);
-        let heavy = matches!(h.stats.class.as_str(), "WeaponGEPGun" | "WeaponLAW" | "WeaponSawedOffShotgun" | "WeaponAssaultShotgun");
+        let heavy = matches!(h.stats.kind.as_str(), "WeaponGEPGun" | "WeaponLAW" | "WeaponSawedOffShotgun" | "WeaponAssaultShotgun");
         let s = if heavy { 1.0 } else { (h.stats.hit_damage / 30.0).clamp(0.25, 0.9) };
         crate::dualsense::event(crate::dualsense::Haptic::Shot(s));
     }
@@ -3736,10 +4015,35 @@ fn launch_shot(h: &mut Held, cx: &mut WeaponCx, aim: &crate::hud::Aim) {
     } else if h.stats.reload_count == 0 && !h.stats.hand_to_hand && !h.stats.item {
         h.last_throw = true;
     }
+    // The Nameless Mod's Radish Adventure (Trestkon.Fire / TNMWeapon.Fire with bPlatformer): every shot shows the
+    // weapon's name and its rounds left ("INF" without ammo) for 5 s, and a weapon with a clip that has fired its
+    // last round is gone once the shot ends (NormalFire.AnimEnd).
+    if crate::radish::active() && cx.rt_assets.classes.ancestry(&h.stats.class).iter().any(|c| c == "tnmweapon") {
+        let ammo = h.stats.ammo_class.clone().filter(|a| !a.eq_ignore_ascii_case("AmmoNone"));
+        let total = ammo.as_ref().map(|a| {
+            let pool = cx.inv.0.ammo.iter().find(|x| &x.0 == a).map_or(0, |x| x.1);
+            pool + cx.clips.0.get(&h.stats.class).copied().unwrap_or(0)
+        });
+        crate::radish::weapon_message(&h.stats.name, total.map_or_else(|| "INF".to_string(), |t| t.to_string()));
+        if h.stats.reload_count > 0 && total == Some(0) {
+            h.last_throw = true;
+        }
+    }
+    // The Nameless Mod's one-clip weapons (WeaponTNMHideAGun NormalFire / Reload.BeginState; the fire
+    // extinguisher is thrown away empty - deviation: it is simply gone): no rounds left anywhere = the weapon goes.
+    if crate::tnmmode::active() && crate::tnmweapon::single_use(&h.stats.class) && h.stats.reload_count > 0 {
+        let pool = h.stats.ammo_class.as_ref().map_or(0, |a| cx.inv.0.ammo.iter().find(|x| &x.0 == a).map_or(0, |x| x.1));
+        if pool + cx.clips.0.get(&h.stats.class).copied().unwrap_or(0) == 0 {
+            h.last_throw = true;
+        }
+    }
+    // (The Nameless Mod: any hand weapon whose projectile is a ThrownProjectile - mines, trip bombs, beacons...)
     let thrown = matches!(
-        h.stats.class.as_str(),
+        h.stats.kind.as_str(),
         "WeaponLAM" | "WeaponGasGrenade" | "WeaponEMPGrenade" | "WeaponNanoVirusGrenade"
-    );
+    ) || (crate::tnmmode::active()
+        && h.stats.hand_to_hand
+        && h.stats.projectile.as_deref().is_some_and(|p| crate::classtree::is_a(p, "ThrownProjectile")));
     let grenade = h.stats.projectile.clone().filter(|_| thrown);
     if let Some(class) = grenade {
         // Thrown weapons (LAM, gas, EMP): placed on a wall within a foot (NearWallCheck), else thrown.
@@ -3785,11 +4089,12 @@ fn launch_shot(h: &mut Held, cx: &mut WeaponCx, aim: &crate::hud::Aim) {
                 track_at: None,
                 speed: None,
                 ownerless: false,
+                legendary: h.stats.legendary,
             });
         }
         // GMDX Plasma Breeder (WeaponPlasmaRifle.OnProjectileFired): a free plasma round every PerkValue
         // (5) bolts fired (never checked against the maximum, as in GMDX).
-        if h.stats.class == "WeaponPlasmaRifle" {
+        if h.stats.kind == "WeaponPlasmaRifle" {
             if let Some(v) = crate::perks::value_if("PerkPlasmaBreeder") {
                 let n = PLASMA_BRED.fetch_add(h.stats.shots_per_fire() as u32, std::sync::atomic::Ordering::Relaxed)
                     + h.stats.shots_per_fire() as u32;
@@ -3817,16 +4122,56 @@ fn launch_shot(h: &mut Held, cx: &mut WeaponCx, aim: &crate::hud::Aim) {
             blood: &mut cx.blood.0,
         };
         trace_fire(&h.stats, &mut shot, Aim3 { eye, fw, rt, up }, acc, scoped, cx.seed);
+        if crate::tnmmode::active() {
+            // WeaponDoubleGuns firing both: the other pistol too, for one more round from the clip.
+            // uc: WeaponDoubleGuns.Fire
+            if crate::tnmweapon::double_both(&h.stats.class) {
+                let left = cx.clips.0.get(&h.stats.class).copied().unwrap_or(0);
+                if left > 0 {
+                    cx.clips.0.insert(h.stats.class.clone(), left - 1);
+                    trace_fire(&h.stats, &mut shot, Aim3 { eye, fw, rt, up }, acc, scoped, cx.seed);
+                }
+            }
+            // WeaponGibinator: the blast in front of the muzzle.
+            if h.stats.class.eq_ignore_ascii_case("WeaponGibinator") {
+                let r = crate::tnmweapon::gib_radius();
+                let at = shot.player_at + fw * (cx.player.params.radius * 2.0);
+                let ty = h.stats.damage_type(None);
+                for (b, c) in shot.blockers.iter().enumerate() {
+                    let d = c.center.distance(at);
+                    if c.radius <= 0.0 || d - c.radius >= r || shot.level.collision.trace(at, c.center, DVec3::ZERO).fraction < 0.999 {
+                        continue;
+                    }
+                    let dmg = crate::tnmweapon::gib_blast(d, c.radius);
+                    if dmg <= 0.0 {
+                        continue;
+                    }
+                    if find(&shot.level.actors[c.actor].props, "GroundSpeed").is_some() {
+                        shot.pawn_hits.push(crate::damage::PawnHit { world: false, blocker: b, damage: dmg, damage_type: ty, hit_loc: c.center, attacker: None, attacker_pos: shot.player_at });
+                    } else {
+                        shot.deco_hits.push(crate::destruct::DecoHit { blocker: b, damage: dmg, damage_type: ty });
+                    }
+                }
+                crate::dynlight::explosion(at, 8.0, 128, 96);
+            }
+        }
     }
 }
 
 /// Weapons that light what's round them in hand: the Dragon's Tooth's blade, and (Emissive Surfaces) the riot
 /// prod's arcs.
 fn blade_lights(h: &Held, cam: &Transform, time: &Time) {
+    // The Nameless Mod's Legendary mode: a Luminous weapon glows in hand (LightBrightness 224, hue 160,
+    // saturation 255, radius 8).
+    if crate::legendary::has(h.stats.legendary, crate::legendary::att::LUMINOUS) && matches!(h.state, WState::Idle | WState::Firing) && !crate::consys::third_person() {
+        let at = cam.translation + cam.forward().as_vec3() * 0.45 + cam.right().as_vec3() * 0.15;
+        let ue = bevy_to_ue(at.to_array());
+        crate::dynlight::hold(0xD75_0002, DVec3::new(ue[0] as f64, ue[1] as f64, ue[2] as f64), crate::dynlight::Spec::new(160, 255, 224, 8.0), 0.0);
+    }
     // WeaponNanoSword: in hand (state Idle and swinging; not while drawn or put away) the blade lights what's round
     // it - LT_Steady, hue 160, saturation 64, brightness 224, radius 4, LE_WateryShimmer. Dark with Dragon's Tooth
     // Uses Bioenergy and no energy left.
-    if h.stats.class == "WeaponNanoSword"
+    if h.stats.kind == "WeaponNanoSword"
         && matches!(h.state, WState::Idle | WState::Firing)
         && !DTS_EMPTY.load(std::sync::atomic::Ordering::Relaxed)
         && !crate::consys::third_person()
@@ -3838,7 +4183,7 @@ fn blade_lights(h: &Held, cam: &Transform, time: &Time) {
     }
     // Emissive Surfaces: the riot prod's arcs light what's round its tip (a dim blue-white flicker), like the
     // Dragon's Tooth's blade does in the original.
-    if h.stats.class == "WeaponProd"
+    if h.stats.kind == "WeaponProd"
         && matches!(h.state, WState::Idle | WState::Firing)
         && crate::relight::emissive_on()
         && !crate::consys::third_person()
@@ -4429,14 +4774,26 @@ pub fn activate_pickup(
     weapons: &mut Weapons,
 ) -> UseResult {
     let class = class.to_string();
-    let d: Option<f32> = if class == "MedKit" { Some(30.0) } else { None };
+    // The Nameless Mod's pickups act as the Deus Ex ones they copy (tnmitems::canon), with their own numbers.
+    let kind = crate::tnmitems::canon(&class).to_string();
+    let cd = rt_assets.classes.defaults(&class);
+    let class_int = |n: &str, def: f32| match unreal_pkg::props::find(&cd, n) {
+        Some(Value::Int(v)) => *v as f32,
+        _ => def,
+    };
+    let d: Option<f32> = if kind == "MedKit" { Some(class_int("healAmount", 30.0)) } else { None };
     let heal = |ph: &mut crate::ai::PlayerHealth, n: f32| {
         ph.heal(n);
     };
     let mut consumed = true;
     let mut msg = String::new();
     let mut weapons_spray = false;
-    match class.as_str() {
+    match crate::tnmitems::activate(&class, &cd, ph) {
+        crate::tnmitems::Used::Consumed(msg) => return UseResult { consumed: true, msg, spray: false },
+        crate::tnmitems::Used::Kept(msg) => return UseResult { consumed: false, msg, spray: false },
+        crate::tnmitems::Used::No => {}
+    }
+    match kind.as_str() {
         "MedKit" => {
             // HealPlayer(healAmount, bUseMedicineSkill): x the Medicine skill's value.
             let n = (d.unwrap_or(30.0) * crate::abilities::skill("SkillMedicine")).floor();
@@ -4508,12 +4865,23 @@ pub fn activate_pickup(
                 track: None,
                 track_at: None,
                 speed: None,
-                ownerless: false,
-            });
+                ownerless: false, legendary: 0 });
         }
         "LiquorBottle" => {
             heal(ph, crate::perks::food(2.0));
             ph.drug_timer += 5.0;
+        }
+        // The Nameless Mod's zyme: cures poison (achMelk when it did), six seconds of the drug effect.
+        "tnmVialCrack" => {
+            if ph.poison_counter > 0 {
+                crate::tnmach::unlock("achMelk");
+            }
+            // StopPoison.
+            ph.poison_counter = 0;
+            ph.poison_timer = 0.0;
+            ph.poison_damage = 0.0;
+            ph.drug_timer += 6.0;
+            crate::tnmach::set_flag("USED_Zyme", 0);
         }
         "VialCrack" => {
             // Zyme: a minute of the drug effect and 10 health off.
@@ -4523,7 +4891,7 @@ pub fn activate_pickup(
         "VialAmbrosia" => msg = "Strange...nothing happens...".into(),
         "BioelectricCell" => {
             // GMDX Biogenic: PerkValue (5) more.
-            let n = 25.0 + crate::perks::value_if("PerkBiogenic").unwrap_or(0.0);
+            let n = class_int("rechargeAmount", 25.0) + crate::perks::value_if("PerkBiogenic").unwrap_or(0.0);
             ph.energy = (ph.energy + n).min(100.0);
             crate::sound::play_player("DeusExSounds.Generic.BioElectricHiss", 1.0, 256.0);
             msg = format!("Recharged {} points", n as i32);
@@ -4555,10 +4923,15 @@ pub fn activate_pickup(
             zoom.0 = if zoom.0.is_some() { None } else { Some(20.0) };
             consumed = false;
         }
+        c if crate::tnmitems::mask_refused(c, &cd).is_some() => {
+            // GasMask.Activate: its skill must be trained.
+            consumed = false;
+            msg = crate::tnmitems::mask_refused(c, &cd).unwrap_or_default();
+        }
         c if crate::charged::is_charged(c) => {
             // ChargedPickup Activated: bOneUseOnly, so it leaves the hand and runs until used up.
             let d = rt_assets.classes.defaults(&class);
-            if charged.activate(&class, &d) {
+            if charged.activate(c, &d) {
                 let name = match unreal_pkg::props::find(&d, "ItemName") {
                     Some(Value::Str(n)) => n.clone(),
                     _ => class.clone(),
@@ -4587,6 +4960,17 @@ pub fn activate_pickup(
                     msg = "Draw a weapon first, then use the mod".into();
                 }
             }
+        }
+        // The Nameless Mod: a glove pickup is used up into the fists (FistPickup*.Activated -> GiveFistType), and
+        // chemicals make a Molotov when there's a bottle and the Demolition skill for it (trestkon.rs).
+        c if crate::trestkon::active() && crate::trestkon::glove_pickup(c).is_some() => {
+            if let Some(ft) = crate::trestkon::glove_pickup(c) {
+                crate::trestkon::give_fist(ft);
+            }
+        }
+        c if crate::trestkon::active() && crate::trestkon::is_chemicals(c) => {
+            crate::trestkon::request_molotov();
+            consumed = false;
         }
         _ => consumed = false,
     }
@@ -4673,6 +5057,11 @@ pub fn prewarm_view_models_system(
     if inv.0.items.len() == *warmed_len && cur.is_none() {
         return;
     }
+    // Weapons still to warm: the Classic / Modern switch's frozen frame waits for them (their pipelines would
+    // otherwise compile while the new look is on show).
+    if !env_on!("DXVIEW_NO_PREWARM") && !crate::cinematic::active() {
+        crate::remaster::not_ready();
+    }
     if env_on!("DXVIEW_NO_PREWARM")
         || *frames < 20
         || crate::menus::intro_map()
@@ -4739,5 +5128,17 @@ mod bash_tests {
         }
         let (o, r) = bash_arc(BASH_TIME * BASH_HIT);
         assert!(o[0] > 4.0 && o[1] > 0.3 && r[0] < -0.3, "{o:?} {r:?}");
+    }
+}
+
+/// Put the item in hand away (PutInHand(None)): it lowers and nothing comes up after it.
+pub fn put_away(w: &mut Weapons) {
+    if let Some(h) = w.held.as_mut() {
+        if h.state != WState::Lowering {
+            w.pending = None;
+            h.state = WState::Lowering;
+            h.clip = Clip::named(&h.mesh, "Down", false).unwrap_or(h.clip.clone());
+            h.clip.t = 0.0;
+        }
     }
 }

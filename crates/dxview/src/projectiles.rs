@@ -36,6 +36,8 @@ pub struct Launch {
     pub speed: Option<f64>,
     /// Spawned with no owner (ProjectileGenerator): it can hurt the player.
     pub ownerless: bool,
+    /// The Nameless Mod's Legendary mode: the attributes of the weapon that fired it (legendary.rs).
+    pub legendary: u64,
 }
 
 /// Lingering gas clouds to spawn (SpawnTearGas): (where, DrawScale, LifeSpan).
@@ -99,6 +101,8 @@ pub struct Projectile {
     pub trail: Option<u64>,
     /// GMDX Blast Energy: a plasma rifle bolt of the player's whose blast reaches further out.
     pub blast_energy: bool,
+    /// Legendary attributes of the weapon that fired it.
+    pub legendary: u64,
 }
 
 impl Projectile {
@@ -106,9 +110,12 @@ impl Projectile {
     /// rings): each ring at 0.75 and one more flat ring of half Damage over the whole radius, so the middle stays
     /// about the same and the edge takes much more.
     fn booms(&self, at: DVec3, r: f64) -> Vec<crate::explosion::Boom> {
+        // Legendary: Intense projectiles blast twice as far, Penetrative ones twice as hard.
+        let r = if crate::legendary::has(self.legendary, crate::legendary::att::INTENSE) { r * 2.0 } else { r };
+        let pen = if crate::legendary::has(self.legendary, crate::legendary::att::PENETRATIVE) { 2.0 } else { 1.0 };
         let mut v = vec![crate::explosion::Boom { world: false,
             pos: at,
-            damage: if self.blast_energy { self.damage * 0.75 } else { self.damage },
+            damage: pen * if self.blast_energy { self.damage * 0.75 } else { self.damage },
             radius: r,
             damage_type: self.damage_type,
             from: self.from,
@@ -134,6 +141,10 @@ impl Projectile {
 
 impl Projectile {
     fn impact(&self, at: DVec3) {
+        // Legendary Incendiary: a fire left where it lands (TNMProjectile.SpawnEffects).
+        if crate::legendary::has(self.legendary, crate::legendary::att::INCENDIARY) {
+            crate::legendary::ground_fire(at);
+        }
         if let Some(s) = &self.impact_snd {
             let r = (self.explodes.unwrap_or(0.0) * 4.0).max(1024.0) as f32;
             crate::sound::play(s, at, 2.0, r, 1.0);
@@ -178,6 +189,19 @@ fn damage_type_of(n: &str) -> &'static str {
         "flamed" => "Flamed",
         "emp" => "EMP",
         "sabot" => "Sabot",
+        "knockedout" => "KnockedOut",
+        "radiation" => "Radiation",
+        "halongas" => "HalonGas",
+        "shocked" => "Shocked",
+        "nanovirus" => "NanoVirus",
+        // The Nameless Mod's own (tnmpawn.rs).
+        "headstun" => "headstun",
+        "fat" => "Fat",
+        "gibbed" => "gibbed",
+        "nogib" => "nogib",
+        "temporal" => "Temporal",
+        "stunnedtaser" => "StunnedTaser",
+        "uberexploded" => "Uberexploded",
         _ => "Shot",
     }
 }
@@ -200,6 +224,7 @@ pub fn launch_system(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     level: Res<LevelRes>,
+    player: Res<Player>,
 ) {
     let _prof = crate::prof::scope("projectiles::launch_system");
     let gas: Vec<Launch> = clouds
@@ -217,8 +242,7 @@ pub fn launch_system(
             track: None,
             track_at: None,
             speed: None,
-            ownerless: false,
-        })
+            ownerless: false, legendary: 0 })
         .collect();
     // Multiplayer: what the others launched flies here too, harmlessly (`ghost`); what is launched here, they see.
     let mut ghosts: Vec<Launch> = crate::netplay::take_ghosts()
@@ -235,8 +259,7 @@ pub fn launch_system(
             track: None,
             track_at: None,
             speed,
-            ownerless: true,
-        })
+            ownerless: true, legendary: 0 })
         .collect();
     ghosts.extend(HARMLESS_CLOUDS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default().into_iter().map(|(pos, scale, life)| Launch {
         class: "TearGas".into(),
@@ -250,18 +273,49 @@ pub fn launch_system(
         track: None,
         track_at: None,
         speed: None,
-        ownerless: true,
-    }));
+        ownerless: true, legendary: 0 }));
+    // Legendary: the fires and gas a weapon's attributes leave (legendary.rs).
+    let gas: Vec<Launch> = gas
+        .into_iter()
+        .chain(crate::legendary::take_clouds().into_iter().map(|(class, pos, scale, life)| Launch {
+            class: class.into(),
+            pos,
+            dir: DVec3::X,
+            from: None,
+            mult: 1.0,
+            life: Some(life),
+            scale: Some(scale),
+            still: true,
+            track: None,
+            track_at: None,
+            speed: None,
+            ownerless: false,
+            legendary: 0,
+        }))
+        .collect();
     let n_own = launches.0.len() + gas.len();
     for (k, l) in launches.0.drain(..).chain(gas).chain(ghosts).enumerate() {
         let ghost = k >= n_own;
-        let mut d = assets.classes.defaults(&l.class);
+        let mut d = assets.classes.defaults(&l.class).to_vec();
         if !ghost && !l.still && !l.class.ends_with("Tracer") && (crate::netplay::is_host() || l.from.is_none()) {
             crate::netplay::ghost_out(&l.class, l.pos, l.dir, l.speed);
         }
         // Augmentique: rockets from the player's skinned GEP gun.
         if l.from.is_none() && l.class.starts_with("Rocket") {
             crate::augmentique::apply_projectile_skin(&mut d, "WeaponGEPGun");
+        }
+        // The Nameless Mod's glops stick and go off on a fuse: the grenade system flies them.
+        if !ghost && crate::grenades::is_glop(&d) {
+            let sp = match find(&d, "speed") {
+                Some(Value::Float(v)) => *v as f64,
+                _ => 800.0,
+            };
+            let blast = match find(&d, "blastRadius") {
+                Some(Value::Float(v)) => *v as f64,
+                _ => 64.0,
+            };
+            crate::grenades::glop_throw(&l.class, l.pos, l.dir * l.speed.unwrap_or(sp), l.from, blast);
+            continue;
         }
         let f = |n: &str, dflt: f32| match find(&d, n) {
             Some(Value::Float(v)) => *v,
@@ -273,6 +327,7 @@ pub fn launch_system(
             0.0
         } else {
             l.speed.unwrap_or(f("speed", 2000.0) as f64)
+                * if crate::legendary::has(l.legendary, crate::legendary::att::SWIFT) { 2.0 } else { 1.0 }
         };
         let damage = f("Damage", 10.0) * l.mult;
         let mut damage_type = match find(&d, "DamageType") {
@@ -444,7 +499,41 @@ pub fn launch_system(
                     id,
                 );
                 id
+            })
+            .or_else(|| {
+                // The Nameless Mod's CerberusProjectile.SpawnSmokeEffects: a smoke trail.
+                (short == "CerberusProjectile").then(|| {
+                    let id = root.to_bits() | (1 << 59);
+                    crate::particles::add_tracked(
+                        crate::particles::GenSpec {
+                            pos: l.pos,
+                            dir: DVec3::Z,
+                            tex: "Effects.Smoke.SmokePuff1".into(),
+                            draw_scale: 0.3,
+                            check: 0.02,
+                            frequency: 1.0,
+                            rise: 8.0,
+                            eject: 0.0,
+                            life: 2.0,
+                            random: true,
+                            follow: None,
+                            gravity: false,
+                            lifespan: None,
+                            spawn_sound: None,
+                        },
+                        id,
+                    );
+                    id
+                })
             });
+        // RocketSAM.BeginPlay: the launch jolts the player's view within 2048.
+        if short == "RocketSAM" {
+            let d = (player.body.location - l.pos).length();
+            let mag = (1.0 - d / 2048.0).clamp(0.0, 1.0) * 5.0;
+            if mag > 0.0 {
+                crate::shake::jolt_view(mag);
+            }
+        }
         // Rocket Rigger (Rocket.PostBeginPlay): the player's GEP and WP rockets blast out to 576.
         let rigged = by_player && matches!(short.as_str(), "Rocket" | "RocketWP") && crate::perks::has("PerkHERocket");
         let blast_energy = by_player
@@ -465,6 +554,7 @@ pub fn launch_system(
             damage_type,
             from: l.from,
             ownerless: l.still || l.ownerless,
+            legendary: l.legendary,
             life: l.life.unwrap_or(f("LifeSpan", 60.0)).max(1.0),
             stuck: false,
             stick: stick
@@ -670,6 +760,8 @@ pub fn projectile_system(
             if let Some(r) = p.explodes.filter(|_| true) {
                 p.impact(p.pos);
                 booms.0.extend(p.booms(p.pos, r));
+                crate::legendary::blast_gas(p.legendary, p.pos, r);
+                crate::legendary::messy_blast(p.legendary, p.pos, r);
             }
             commands.entity(e).despawn();
             continue;
@@ -773,6 +865,8 @@ pub fn projectile_system(
                 let at = start + (end - start) * f - p.vel.normalize_or_zero() * 4.0;
                 p.impact(at);
                 booms.0.extend(p.booms(at, r));
+                crate::legendary::blast_gas(p.legendary, at, r);
+                crate::legendary::messy_blast(p.legendary, at, r);
                 commands.entity(e).despawn();
                 continue;
             }
@@ -802,13 +896,30 @@ pub fn projectile_system(
                 let a = &lvl.actors[blockers.list[b].actor];
                 if find(&a.props, "GroundSpeed").is_some() {
                     if !ghost {
+                        let from_at = at - p.vel.normalize_or_zero() * 64.0;
+                        let mut dmg = p.damage;
+                        crate::legendary::messy_hit(p.legendary, b);
+                        if p.legendary != 0 {
+                            // uc: TNMProjectile.ProcessTouch
+                            let t = crate::legendary::Target {
+                                class: &a.class,
+                                robot: find(&a.props, "EMPHitPoints").is_some(),
+                                augmented: matches!(find(&a.props, "bAugmented"), Some(Value::Bool(true))),
+                                health: None,
+                            };
+                            let s = if p.from.is_none() { crate::legendary::player() } else { crate::legendary::Shooter::default() };
+                            if crate::legendary::pinpoint(p.legendary) {
+                                pawn_hits.0.push(crate::damage::PawnHit { world: false, blocker: b, damage: 1.0, damage_type: "headstun", hit_loc: at, attacker: p.from, attacker_pos: from_at });
+                            }
+                            dmg *= crate::legendary::target_mult(p.legendary, &t, s);
+                        }
                         pawn_hits.0.push(crate::damage::PawnHit { world: false,
                             blocker: b,
-                            damage: p.damage,
+                            damage: dmg,
                             damage_type: p.damage_type,
                             hit_loc: at,
                             attacker: p.from,
-                            attacker_pos: at - p.vel.normalize_or_zero() * 64.0,
+                            attacker_pos: from_at,
                         });
                     }
                     if p.bleed {

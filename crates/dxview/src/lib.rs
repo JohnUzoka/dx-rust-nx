@@ -18,6 +18,46 @@ use bevy::{
 };
 #[macro_use]
 mod env;
+mod modscreen;
+mod runlog;
+mod rlach;
+// SDL3 pads, loaded at run time: desktop only (the Switch reads its pad through the
+// patched gilrs-core, gamepad.rs).
+#[cfg(not(target_os = "horizon"))]
+mod sdl3pad;
+mod tnmmode;
+mod tnmtriggers;
+mod tnmpower;
+mod tnmitems;
+mod tnmpawn;
+mod tnmworld;
+mod tnmweapon;
+mod trestkon;
+mod radish;
+mod tnmeggs;
+mod tnmban;
+mod tnmach;
+mod staring;
+mod warpzone;
+mod fade;
+mod tnmbonus;
+mod tnmaugs;
+mod breath;
+mod tnmgames;
+mod newgame_view;
+mod tnmclicker;
+mod tnmconsole;
+mod tnmpc;
+mod tnmpuzzle;
+mod jukebox;
+mod tnmcheats;
+mod tnminvasion;
+mod legendary;
+mod scripted_tv;
+mod tnmlook;
+mod tnmweb;
+mod texctl;
+mod reskin;
 mod nullmask;
 mod online;
 mod netplay;
@@ -28,6 +68,11 @@ mod matchmode;
 mod mphud;
 mod dmchar;
 mod scoreboard;
+mod cards;
+mod cover;
+mod attach;
+mod downed;
+mod recomp;
 mod queue;
 mod util;
 mod uinode;
@@ -169,6 +214,14 @@ mod bodyfx;
 mod healui;
 mod optfixes;
 mod alertui;
+mod living;
+mod mech;
+mod uniforms;
+mod framing;
+mod overwatch;
+mod lockdown;
+mod killphrase;
+mod counters;
 mod fps;
 mod horizon;
 mod hudfade;
@@ -246,7 +299,7 @@ pub struct Player {
 pub fn player_params(root: &std::path::Path) -> (MoveParams, f64, f64) {
     use unreal_pkg::props::{find, Value};
     let mut db = unreal_pkg::classes::ClassDb::open(&root.join("System"));
-    let d = db.defaults("JCDentonMale");
+    let d = db.defaults(tnmmode::player_class());
     let z = db.defaults("ZoneInfo");
     let f = |list: &[unreal_pkg::props::Property], n: &str, dflt: f64| match find(list, n) {
         Some(Value::Float(v)) => *v as f64,
@@ -521,10 +574,11 @@ fn shot_system(
 }
 
 /// Developer aid: `DXVIEW_SHOT_TIMES="dir;t1,t2,..."` saves a screenshot at each of those seconds after start
-/// (game time) without touching the camera - for cut scenes - and exits after the last.
+/// (game time; real time with DXVIEW_SHOT_REAL=1) without touching the camera - for cut scenes - and exits after the last.
 fn timed_shot_system(
     mut commands: Commands,
     time: Res<Time>,
+    real: Res<Time<Real>>,
     mut done: Local<usize>,
     mut cfg: Local<Option<Option<(String, Vec<f32>)>>>,
     mut exit: MessageWriter<AppExit>,
@@ -535,7 +589,8 @@ fn timed_shot_system(
         Some((dir.to_string(), ts.split(',').filter_map(|t| t.trim().parse().ok()).collect()))
     });
     let Some((dir, ts)) = cfg.as_ref() else { return };
-    let t = time.elapsed_secs();
+    // DXVIEW_SHOT_REAL=1: real seconds (menus pause game time).
+    let t = if env_on!("DXVIEW_SHOT_REAL") { real.elapsed_secs() } else { time.elapsed_secs() };
     if let Some(&want) = ts.get(*done) {
         if t >= want {
             let path = format!("{dir}/t{:05.1}.png", want);
@@ -555,6 +610,7 @@ fn install_crash_log() {
         let msg = format!("dxview crashed: {info}\n{}\n", std::backtrace::Backtrace::force_capture());
         eprintln!("{msg}");
         let _ = std::fs::write(unreal_pkg::paths::data_dir().join("crash.log"), &msg);
+        runlog::crash(&msg);
         prev(info);
     }));
 }
@@ -635,8 +691,8 @@ fn setup_mods(root: &String) {
     unreal_pkg::mods::add_assets(&launcher_lines, &mut mod_settings);
     let mut enabled = unreal_pkg::mods::enabled(&mod_settings);
     // DXVIEW_NO_MODS=1: the launcher's mods are left out (profile runs of the plain game).
-    // Android plays Classic, without mods.
-    if env_on!("DXVIEW_NO_MODS") || platform::android() {
+    // Android phones other than Snapdragon ones play Classic, without mods.
+    if env_on!("DXVIEW_NO_MODS") || platform::classic_only() {
         enabled.clear();
     }
     // DXVIEW_MODS="id=folder;id=folder": mods for test runs.
@@ -662,7 +718,7 @@ fn setup_mods(root: &String) {
     }
     // DDS override packs (Helios) installed the way kentie's renderer reads them, in the game's own Textures
     // folder: used without setting anything up in the launcher.
-    if !platform::android() && !enabled.iter().any(|(m, _)| m.id == "helios") {
+    if !platform::classic_only() && !enabled.iter().any(|(m, _)| m.id == "helios") {
         if let Some(m) = unreal_pkg::mods::def("helios") {
             if let Some(p) = unreal_pkg::mods::locate(m, &PathBuf::from(root).join("Textures")) {
                 enabled.push((m, p));
@@ -738,7 +794,9 @@ fn startup_map(args: &[String]) -> String {
         .unwrap_or_else(|| {
             // No map named: boot to the logo map and its main menu, like the original (DXVIEW_SKIP_MENU=1 goes
             // straight to Liberty Island as before).
-            if env_on!("DXVIEW_SKIP_MENU") || travel::session().is_some() {
+            if tnmmode::active() && (env_on!("DXVIEW_SKIP_MENU") || travel::session().is_some()) {
+                "20_PhasApartment.dx".to_string()
+            } else if env_on!("DXVIEW_SKIP_MENU") || travel::session().is_some() {
                 "01_NYC_UNATCOIsland.dx".to_string()
             } else {
                 "DX.dx".to_string()
@@ -750,13 +808,17 @@ fn startup_map(args: &[String]) -> String {
 fn load_first_level(root: &String, map: &String) -> Level {
     println!("dxview: loading {map} from {root} ...");
     let t0 = std::time::Instant::now();
+    crate::tnmmode::before_load();
     let level = match dx_level::load_level(&PathBuf::from(root), map) {
         Ok(l) => l,
         Err(e) => {
             horizon::cant_start(&root, &e.to_string());
-            eprintln!("ERROR: {e}\nUsage: dxview.exe [\"C:\\Games\\Deus Ex\"] [map.dx]");
-            eprintln!("Press Enter to close.");
-            let _ = std::io::stdin().read_line(&mut String::new());
+            eprintln!("ERROR: {e}\nUsage: dxview [\"path to Deus Ex\" | --game \"path to Deus Ex\"] [map.dx]");
+            // (Under RecompLauncher nobody is at a console to press Enter.)
+            if !recomp::launched() {
+                eprintln!("Press Enter to close.");
+                let _ = std::io::stdin().read_line(&mut String::new());
+            }
             std::process::exit(1);
         }
     };
@@ -781,22 +843,55 @@ pub fn run() {
     #[cfg(target_os = "android")]
     let android_root = android::startup();
     horizon::init();
+    // RecompLauncher's setup step: `--prepare --game <folder>` checks the copy and exits, no window.
+    #[cfg(not(target_os = "android"))]
+    if std::env::args().any(|a| a == "--prepare") {
+        let (_, game) = recomp::take_game_arg(std::env::args().collect());
+        let game = game.unwrap_or_else(|| game_root(&std::env::args().filter(|a| a != "--prepare").collect::<Vec<_>>()));
+        std::process::exit(recomp::prepare(&game));
+    }
+    // This run's log file (logs/ in the data folder): everything printed from here on goes there too.
+    runlog::start();
+    // RecompLauncher's achievement channel (only when it started us).
+    rlach::init();
     prof::init();
     // DXT1 textures go to the GPU compressed (desktop GPUs and the Steam Deck take BC formats; checked again once
     // the render device exists). DXVIEW_NO_BC1 decodes them as before.
     dx_level::set_bc1_supported(!env_on!("DXVIEW_NO_BC1"));
-    let args: Vec<String> = std::env::args().collect();
-    #[cfg(target_os = "android")]
-    let root = android_root;
+    // `--game <folder>` (RecompLauncher, scripts, Steam shortcuts) is taken out; the rest keep their places.
+    let (mut args, game_arg) = recomp::take_game_arg(std::env::args().collect());
+    // The launcher's Game row (or `--tnm <folder>`): The Nameless Mod instead of Deus Ex.
     #[cfg(not(target_os = "android"))]
-    let root = game_root(&args);
+    let tnm = tnmmode::pick(&mut args);
+    #[cfg(target_os = "android")]
+    let tnm: Option<PathBuf> = None;
+    #[cfg(target_os = "android")]
+    let root = {
+        let _ = &game_arg;
+        android_root
+    };
+    #[cfg(not(target_os = "android"))]
+    let root = game_arg.clone().unwrap_or_else(|| game_root(&args));
+    // Started by RecompLauncher with a folder that isn't Deus Ex: say so and stop (its exit_codes entry tells the
+    // player to pick the folder again) instead of failing later.
+    if recomp::launched() && !recomp::is_game_folder(&root) {
+        eprintln!("DX RUST: no Deus Ex in \"{root}\" (System/DeusEx.u is missing). Pick your Deus Ex folder again.");
+        std::process::exit(recomp::EXIT_NO_GAME);
+    }
     prof::mem_mark("start");
     // The Switch: the game folder found under another name or a level too deep (horizon.rs).
     let root = horizon::game_folder(root);
-    setup_mods(&root);
+    // Android: which GPU this phone has decides the look and the mods (gpuinit::modern_capable), before either.
+    gpuinit::probe();
+    match &tnm {
+        Some(t) => tnmmode::setup(std::path::Path::new(&root), t),
+        None => setup_mods(&root),
+    }
+    // Modern deathmatch: the living level's guards are added to maps as they are read.
+    living::install();
     prof::mem_mark("mods set up");
     horizon::prefetch_classes(std::path::Path::new(&root));
-    if platform::android() {
+    if platform::classic_only() {
         remaster::force_classic();
     } else {
         remaster::fill_new_modern_keys();
@@ -858,7 +953,7 @@ fn add_core_plugins(app: &mut App, level: Level, root: &String) {
         .disable::<bevy::animation::AnimationPlugin>()
         .set(WindowPlugin {
             primary_window: Some(Window {
-                title: "DX RUST".into(),
+                title: if tnmmode::active() { "DX RUST - The Nameless Mod".into() } else { "DX RUST".into() },
                 // Settings > Display: the saved resolution and display mode (Windowed by default).
                 resolution: menus::RESOLUTIONS
                     .get(setting!("Resolution").max(-1.0) as isize as usize)
@@ -870,7 +965,7 @@ fn add_core_plugins(app: &mut App, level: Level, root: &String) {
                 mode: if platform::android() {
                     bevy::window::WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
                 } else {
-                    menus::start_window_mode(setting!("DisplayMode"))
+                    menus::start_window_mode(recomp::display_mode(setting!("DisplayMode")))
                 },
                 position: menus::start_window_position(),
                 present_mode: menus::present_mode(setting!("VSync")),
@@ -907,6 +1002,13 @@ fn add_core_plugins(app: &mut App, level: Level, root: &String) {
             achievements::set_map(&level.name);
             LevelRes(level)
         });
+    // The simple GPU path (gpuinit::safe_gpu, Mali phones): every camera draws without GPU-driven indirect draws,
+    // added the moment the camera is (Bevy wants it there from the start).
+    if gpuinit::safe_gpu() {
+        app.add_observer(|add: On<Add, Camera>, mut commands: Commands| {
+            commands.entity(add.entity).insert(bevy::render::view::NoIndirectDrawing);
+        });
+    }
 }
 
 /// Test configurations, level setup, the loader, the cursor watchdog and the loading screen.
@@ -988,6 +1090,7 @@ fn add_combat_systems(app: &mut App) {
                     netplay::item_sync_system.after(destruct::weapon_drop_system),
                     netplay::device_sync_system.after(devices::device_system),
                     pickups::net_give_system.after(pickups::frob_system),
+                    pickups::flush_system.after(pickups::frob_system),
                     deathmatch::pickups_system.after(pickups::frob_system),
                     deathmatch::match_system.after(netplay::net_in_system).before(ai::npc_system),
                     nettags::nametag_system,
@@ -1087,7 +1190,7 @@ fn add_input_systems(app: &mut App) {
         .init_resource::<keybinds::Bindings>()
         .add_systems(Startup, (gamepad::setup, || dualsense::setup(), || haptics::setup()))
         .add_systems(Update, (touch::draw_system, platform::lifecycle_system, platform::window_log_system))
-        .add_systems(Update, (augwheel::augwheel_system, dualsense::dualsense_system, gamepad::rumble_system, prompts::prompts_system, scoreboard::scoreboard_system, mphud::mphud_system, winicon::window_icon_system, menus::fullscreen_when_ready_system))
+        .add_systems(Update, (augwheel::augwheel_system, dualsense::dualsense_system, gamepad::rumble_system, prompts::prompts_system, scoreboard::scoreboard_system, cards::killcard_system, cover::cover_system, downed::downed_system, mphud::mphud_system, winicon::window_icon_system, menus::fullscreen_when_ready_system))
         .init_resource::<inventory_screen::InvScreen>()
         .init_resource::<destruct::ItemThrows>()
         .add_systems(
@@ -1097,6 +1200,8 @@ fn add_input_systems(app: &mut App) {
                 .after(classic_hud::classic_hud_system),
         )
         .add_systems(Update, outfit_view::outfit_view_system.after(inventory_screen::inventory_screen_system))
+        .add_systems(Update, inventory_screen::notes_light_z_system.after(inventory_screen::inventory_screen_system))
+        .add_systems(Update, newgame_view::newgame_view_system.after(menus::menu_system))
         .add_systems(
             Update,
             abilities::abilities_system.before(dynlight::aug_light_system),
@@ -1112,7 +1217,7 @@ fn add_input_systems(app: &mut App) {
         .add_systems(Update, keybinds::bind_menu_system.before(cursor_grab))
         .add_plugins(PlatformPlugin)
         .add_systems(Last, drop_texture_pixels.run_if(texture_pixels_due))
-        .add_systems(Last, (prof::prof_report_system, prof::scene_frames_system, prof::scene_stats_system, prof::prof_ab_system, prof::prof_features_system, prof::mesh_owner_system, prof::camera_report_system, prof::bounds_report_system, prof::census_system, prof::transform_census_system, prof::cpu_asset_report_system));
+        .add_systems(Last, (prof::prof_report_system, prof::scene_frames_system, prof::scene_stats_system, prof::prof_ab_system, prof::prof_features_system, prof::mesh_owner_system, prof::camera_report_system, prof::bounds_report_system, prof::census_system, prof::transform_census_system, prof::cpu_asset_report_system, prof::schedule_report_system, prof::change_census_system));
 }
 
 /// Conversation / trigger / logic resources and the mission-script side systems.
@@ -1122,6 +1227,30 @@ fn add_mission_systems(app: &mut App) {
         .init_resource::<triggers::Triggers>()
         .init_resource::<logic::LogicActors>()
         .add_systems(Update, logic::logic_system.after(devices::device_system))
+        .init_resource::<tnmtriggers::TnmMovers>()
+        .add_systems(Update, tnmtriggers::tnm_system.after(devices::device_system).run_if(tnmmode::active))
+        .add_systems(Update, tnmpower::powerup_system.after(actors::deco_physics).after(interp::rotating_system).run_if(tnmmode::active))
+        .add_systems(Update, radish::radish_system.after(tnmpower::powerup_system))
+        .add_systems(Update, trestkon::kit_system.after(radish::radish_system).run_if(tnmmode::active))
+        .add_systems(First, tnmmode::speed_system)
+        .add_systems(Update, tnmban::ban_system.after(ai::npc_system).run_if(tnmmode::active))
+        .add_systems(Update, tnmworld::decal_spawner_system.before(impacts::impacts_system).run_if(tnmmode::active))
+        .add_systems(Update, tnmworld::trip_system.after(security::security_system).before(ai::npc_system).run_if(tnmmode::active))
+        .add_systems(Update, tnmach::inventory_system.run_if(tnmmode::active))
+        .add_systems(Update, staring::staring_system.before(movers::tick_movers).run_if(tnmmode::active))
+        .add_systems(Update, warpzone::warp_system.after(fly))
+        .add_systems(Update, fade::fade_system.after(ai::npc_system).run_if(tnmmode::active))
+        .add_systems(Update, tnmbonus::bonus_system.after(ai::npc_system).run_if(tnmmode::active))
+        .add_systems(Update, scripted_tv::tv_system.run_if(tnmmode::active))
+        .add_systems(Update, texctl::texctl_system.run_if(tnmmode::active))
+        .add_systems(Update, reskin::reskin_system.run_if(tnmmode::active))
+        .add_systems(Update, tnmcheats::cheat_system.run_if(tnmmode::active))
+        .add_systems(Update, tnminvasion::invasion_system.run_if(tnmmode::active))
+        .add_systems(Update, legendary::legendary_system.run_if(tnmmode::active))
+        .add_systems(Update, (tnmpawn::aug_system, tnmpawn::respawn_system).run_if(tnmmode::active).after(ai::npc_system))
+        .add_systems(Update, breath::breath_system.before(particles::particle_system).run_if(tnmmode::active))
+        .add_systems(Update, radish::silhouette_system.after(skeletal::mirror_skel_system))
+        .add_systems(Update, tnmaugs::tnm_aug_system.before(weapons::weapon_system).before(ai::npc_system))
         .add_systems(Update, scriptworld::scriptworld_system.after(mission::mission_system))
         .add_systems(Update, missions::mission_fx_system.after(mission::mission_system))
         .add_systems(Update, credits::credits_system)
@@ -1167,6 +1296,16 @@ fn add_render_systems(app: &mut App) {
         .add_systems(Update, audiofx::soundscape_system)
         .add_systems(Update, (atmosphere::fog_system, atmosphere::halo_system.after(fly), skyline::skyline_system, clouds::clouds_system, clouds::lightning_sky_system.after(clouds::clouds_system), wisp::wisp_system.after(fly)))
         .add_systems(Update, alertui::alert_ui_system.after(ai::npc_system))
+        .add_systems(Update, living::living_hud_system.after(ai::npc_system))
+        // Modern Phase 3 (mech.rs): uniforms, framing, the Overwatch seat, lockdowns, killphrases.
+        .add_systems(First, mech::mech_system.after(loader::loader_system))
+        .add_systems(
+            Update,
+            (uniforms::uniform_system, framing::framing_system, overwatch::overwatch_system, lockdown::lockdown_system, killphrase::killphrase_system)
+                .after(ai::npc_system)
+                .after(security::security_system)
+                .run_if(living::modern_match),
+        )
         .add_systems(Update, hudfade::hud_fade_system)
         .add_plugins(upscale::UpscalePlugin)
         .add_plugins(lmlights::LmLightsPlugin)
@@ -1181,6 +1320,7 @@ fn add_render_systems(app: &mut App) {
         // the reflection was made from the eyes while the view was from the orbit: it dragged across the water).
         .add_systems(PostUpdate, mirror::mirror_system.after(diegetic::place_system).before(bevy::transform::TransformSystems::Propagate).before(bevy::camera::CameraUpdateSystems))
         .add_systems(Update, skyfollow::init_system)
+        .add_systems(PostUpdate, skyfollow::room_system.before(skyfollow::follow_system))
         .add_systems(Update, gpudrive::gpu_cull_system)
         .add_systems(PostUpdate, weapons::view_glass_system.after(scope::scope_system).before(bevy::transform::TransformSystems::Propagate))
         .add_systems(PostUpdate, scope::scope_system.after(mirror::mirror_system).before(gpudrive::refile_system).before(bevy::transform::TransformSystems::Propagate))
@@ -1285,6 +1425,7 @@ fn add_material_plugins(app: &mut App) {
                 gore::gore_system.after(ai::npc_system),
                 bodyfx::bleed_system.after(bodyfx::wounds_system).before(gore::gore_system),
                 viewblood::view_blood_system.after(gore::gore_system).after(weapons::weapon_system),
+                attach::view_attach_system.after(weapons::weapon_system),
             ),
         );
 }
@@ -1817,8 +1958,8 @@ fn spawn_batch(
         e.insert(water::EdgeWall);
     }
     if b.sky {
-        let off = Vec3::from(level.sky_origin.unwrap_or([0.0; 3]));
-        e.insert((Transform::from_translation(-off), RenderLayers::layer(1), skyfollow::SkyBatch));
+        let off = Vec3::from(level.sky_rooms.get(b.sky_room as usize).copied().or(level.sky_origin).unwrap_or([0.0; 3]));
+        e.insert((Transform::from_translation(-off), RenderLayers::layer(1), skyfollow::SkyBatch, skyfollow::SkyRoom(b.sky_room)));
         if b.class == SurfaceClass::Masked {
             e.insert(skyline::SkyPanel);
         }
@@ -2274,11 +2415,13 @@ fn start_kit_and_hud(
 fn register_anim_textures(level: &Level, handles: &[Handle<Image>], runtime_assets: &mut weapons::RuntimeAssets) {
     // AnimNext loops (screens, monitors, TV noise) on the level's surfaces and meshes.
     anim_tex::reset();
+    scripted_tv::reset_level();
     for (i, t) in level.textures.iter().enumerate() {
         glow::register(&handles[i], &t.name);
         nullmask::register(&handles[i], &t.name);
         let masked = t.has_alpha_holes();
         anim_tex::register(&mut runtime_assets.lib, &t.name, &handles[i], masked, true);
+        scripted_tv::note(&t.name, &handles[i], t);
     }
 }
 
@@ -2671,7 +2814,9 @@ fn fly(
     // Leaning rolls the view: ViewRotation.Roll = curLeanDist * 20 (Unreal units).
     // ViewShake adds its own roll and eye bob (PlayerPawn.ViewShake).
     let (shake_roll, shake_vert) = crate::shake::tick(time.delta_secs());
-    let roll = (((player.lean + player.peek) * 20.0 + shake_roll) / 65536.0 * std::f64::consts::TAU) as f32;
+    // The Nameless Mod's AustralianOutback cheat: the view upside down (ViewRotation.Roll + 32768).
+    let upside = if crate::tnmcheats::australian() { 32768.0 } else { 0.0 };
+    let roll = (((player.lean + player.peek) * 20.0 + shake_roll + upside) / 65536.0 * std::f64::consts::TAU) as f32;
     tf.rotation = Quat::from_rotation_y(cam.yaw)
         * Quat::from_rotation_x(cam.pitch)
         * Quat::from_rotation_z(-roll);
@@ -2749,7 +2894,7 @@ fn look_step(
     let free_cam = thirdperson::free();
     let mut looked = false;
     // While the Diegetic Healing overlay is up, the mouse / right stick move its medkit cursor instead.
-    if cursor.grab_mode == CursorGrabMode::Locked && !healui::active() && !computers::open() && !diegetic::virtual_cursor() {
+    if cursor.grab_mode == CursorGrabMode::Locked && !healui::active() && !computers::open() && !diegetic::virtual_cursor() && !crate::radish::active() {
         // MouseSensitivity (default 3) scales the look; Invert Mouse flips the pitch.
         let k = 0.0022 * crate::settings::mouse_sensitivity() / 3.0;
         let inv = if crate::settings::invert_mouse() { -1.0 } else { 1.0 };
@@ -2785,8 +2930,11 @@ fn look_step(
 
 /// Debug Mode's V: fly mode on / off; leaving it drops the body where the camera is.
 fn toggle_noclip(cx: &FlyCx, player: &mut ResMut<Player>, tf: &Transform) {
-    if cx.keys.just_pressed(KeyCode::KeyV) && crate::settings::debug_mode() {
+    // The Nameless Mod's Fly / Ghost / Walk cheats ask for a state.
+    let cheat = crate::tnmcheats::take_noclip().filter(|&on| on != player.noclip);
+    if cheat.is_some() || (cx.keys.just_pressed(KeyCode::KeyV) && crate::settings::debug_mode()) {
         player.noclip = !player.noclip;
+        crate::tnmcheats::note_noclip(player.noclip);
         if !player.noclip {
             // Drop the body where the camera is.
             let ue = bevy_to_ue(tf.translation.to_array());
@@ -2814,6 +2962,8 @@ fn walk_move(
     shake_vert: f64,
 ) {
     let mut w = walk_wish(cx, test, tf, free_cam);
+    // The Nameless Mod's Radish Adventure: side-on controls (radish.rs).
+    let plat_jump = crate::radish::active() && platform_wish(cx, &mut w, tf, cam);
     if free_cam {
         face_free_cam(cx, &w, tf, cam, roll);
     }
@@ -2834,7 +2984,7 @@ fn walk_move(
         }
         _ => 20.0,
     };
-    let jump = cx.keys.just_pressed(KeyCode::Space) && carried_mass <= carry_limit && !player.swimming && !w.drone;
+    let jump = (cx.keys.just_pressed(KeyCode::Space) || plat_jump) && carried_mass <= carry_limit && !player.swimming && !w.drone;
     let world = actors::SwimWorld(cx.world());
     let z_before = player.body.location.z;
     // Crouch (DeusExPlayer.HandleWalking / SetBasedPawnSize): hold C. Ducking shrinks the cylinder to 16 with the
@@ -2844,12 +2994,62 @@ fn walk_move(
     let (stand_h, delta_eye) = crouch_step(cx, test, &world, w.drone, legless, player);
     lean_step(cx, test, &world, &w, stand_h, delta_eye, player);
     let params = move_params(cx, &w, player, carried_mass, leg_speed);
+    // Standing on a mover that moved this frame: ride it (movers::carry_player; the Island forklift, #73).
+    if !player.noclip && player.body.physics == Physics::Walking {
+        if tnmmode::active() {
+            tnmtriggers::player_footing(cx.level, cx.movers, player.body.location, params.radius, params.height);
+        }
+        let was = player.body.location;
+        let turn = movers::carry_player(cx.level, cx.movers, &mut player.body.location, params.radius, params.height);
+        if env_on!("DXVIEW_CARRYLOG") && was != player.body.location {
+            println!("CARRY {:.1},{:.1},{:.1} -> {:.1} (turn {turn:.3})", was.x, was.y, was.z, player.body.location.z);
+        }
+        if turn != 0.0 && !free_cam {
+            cam.yaw -= turn as f32;
+        }
+    }
     player.body.bumped.clear();
     let dt = test.dt.unwrap_or((cx.time.delta_secs_f64()).min(0.1));
     let (landed, jump, was_walking) = move_body(cx, &world, &w, player, &params, dt, jump, carried_mass, carry_limit);
+    {
+        let body = &mut player.body;
+        crate::radish::lock_plane(&mut body.location, &mut body.velocity);
+    }
     swim_state(player, &world, &params, w.wish, cam.pitch, dt);
     jump_and_land(cx.level, player, ph, &params, jump, was_walking, landed);
     place_view(cx, player, tf, decos, &params, &w, dt, z_before, shake_vert);
+}
+
+/// Radish Adventure (Trestkon.PlayerWalking.ProcessMove with bplatformer): left / right on screen walks that way,
+/// turning him round; forward (held) jumps; no strafing or mouse look. True = jump.
+fn platform_wish(cx: &FlyCx, w: &mut Walk, tf: &mut Mut<Transform>, cam: &mut Mut<FlyCam>) -> bool {
+    let keys = cx.keys;
+    if let Some(y) = crate::radish::take_facing() {
+        cam.yaw = (-y - std::f64::consts::FRAC_PI_2) as f32;
+    }
+    let mut x = (keys.pressed(KeyCode::KeyD) as i32 - keys.pressed(KeyCode::KeyA) as i32) as f32;
+    let mut up = keys.pressed(KeyCode::KeyW);
+    if let Some(a) = gamepad::move_axes() {
+        if a.x.abs() > 0.2 {
+            x = a.x;
+        }
+        up |= a.y > 0.5;
+    }
+    let (turn, speed, jump) = crate::radish::steer(x, up);
+    if turn {
+        cam.yaw += std::f32::consts::PI;
+    }
+    cam.pitch = 0.0;
+    tf.rotation = Quat::from_rotation_y(cam.yaw);
+    let f = tf.forward().as_vec3();
+    let r = tf.right().as_vec3();
+    w.f = f;
+    w.r = r;
+    w.fu = DVec3::new(f.x as f64, f.z as f64, 0.0);
+    w.ru = DVec3::new(r.x as f64, r.z as f64, 0.0);
+    w.wish = w.fu * speed as f64;
+    w.stick_walk = None;
+    jump
 }
 
 /// WASD and the pad's left stick on the ground plane in Unreal space (the free third-person camera's axes when on).
@@ -2927,6 +3127,12 @@ fn face_free_cam(cx: &FlyCx, w: &Walk, tf: &mut Mut<Transform>, cam: &mut Mut<Fl
 fn drone_step(cx: &FlyCx, w: &mut Walk, player: &mut ResMut<Player>) {
     let keys = cx.keys;
     let drone = augdisplay::drone_flying();
+    if crate::downed::is_down() {
+        // Downed (multiplayer): he can't get anywhere.
+        w.wish = DVec3::ZERO;
+        player.body.velocity.x = 0.0;
+        player.body.velocity.y = 0.0;
+    }
     if drone {
         let (f, r) = (w.f, w.r);
         let fw = DVec3::new(f.x as f64, f.z as f64, f.y as f64);
@@ -2940,6 +3146,24 @@ fn drone_step(cx: &FlyCx, w: &mut Walk, player: &mut ResMut<Player>) {
         player.body.velocity.y = 0.0;
     }
     w.drone = drone;
+    // The Nameless Mod's AugBot (Trestkon.ProcessMove with bdominatingbot): the keys drive the robot along the
+    // view (a hovering one also up / down), the player is frozen.
+    if crate::tnmaugs::dominating() {
+        let (f, r) = (w.f, w.r);
+        let ax = |a: KeyCode, b: KeyCode| (keys.pressed(a) as i32 - keys.pressed(b) as i32) as f64;
+        let v = if crate::tnmaugs::bot_hovers() {
+            let fw = DVec3::new(f.x as f64, f.z as f64, f.y as f64);
+            let rt = DVec3::new(r.x as f64, r.z as f64, r.y as f64);
+            fw * ax(KeyCode::KeyW, KeyCode::KeyS) + rt * ax(KeyCode::KeyD, KeyCode::KeyA)
+                + DVec3::Z * ax(KeyCode::Space, KeyCode::KeyC)
+        } else {
+            w.fu * ax(KeyCode::KeyW, KeyCode::KeyS) + w.ru * ax(KeyCode::KeyD, KeyCode::KeyA)
+        };
+        crate::tnmaugs::bot_input(v.normalize_or_zero());
+        w.wish = DVec3::ZERO;
+        player.body.velocity = DVec3::ZERO;
+        w.drone = true;
+    }
 }
 
 /// PlayerSwimming.PlayerMove: aForward along the full view direction, strafe, and Jump/Duck as aUp, at
@@ -3143,7 +3367,8 @@ fn crouch_step(
         player.crouch_on = false;
         player.was_crouch_on = false;
     }
-    let want_duck = duck_key || legless || player.swimming;
+    // (Downed in multiplayer: on the floor.)
+    let want_duck = duck_key || legless || player.swimming || crate::downed::is_down() || crate::tnmaugs::aimbot_duck();
     let duck_h = 16.0;
     let (stand_h, stand_eye) = (player.stand_height, player.stand_eye);
     let delta_eye = stand_h - stand_eye;
@@ -3302,6 +3527,31 @@ fn move_params(cx: &FlyCx, w: &Walk, player: &Player, carried_mass: f64, leg_spe
     if let Some(v) = crate::abilities::aug("AugSpeed") {
         params.ground_speed *= v as f64;
         params.jump_z *= v as f64;
+    }
+    // The Nameless Mod's lollerskates (Trestkon.GetCurrentGroundSpeed: Default.GroundSpeed x 17).
+    if crate::tnmitems::skating() {
+        params.ground_speed = player.params.ground_speed * 17.0;
+    }
+    // A zone with its own gravity (The Nameless Mod's gravity zones and fan shafts; altergravzone.ActorEntered:
+    // AirControl x4 there).
+    if crate::tnmmode::active() {
+        // Legendary weapons in hand: Fleeting is a fifth faster on foot, Quaking steers four times better in the air.
+        let held = crate::legendary::held();
+        if crate::legendary::has(held, crate::legendary::att::FLEETING) {
+            params.ground_speed *= 1.2;
+        }
+        if crate::legendary::has(held, crate::legendary::att::QUAKING) {
+            params.air_control *= 4.0;
+        }
+        if let Some(g) = crate::zones::gravity_at(cx.level, player.body.location) {
+            params.gravity = g;
+            params.air_control *= 4.0;
+        }
+    }
+    // Radish Adventure: jumpz 600 and full air control.
+    if crate::radish::active() {
+        params.jump_z = 600.0;
+        params.air_control = 1.0;
     }
     params.ground_speed = (params.ground_speed - carried_mass * 2.0).max(40.0);
     // Carrying a body (POVCorpse, Mass 40) costs Mass * 3 of speed.
@@ -3521,7 +3771,9 @@ fn jump_and_land(
         if vz < -700.0 && !player.noclip {
             // AugSpeed takes 15 x (level + 1) off each hit.
             let aug_reduce = crate::abilities::aug_level("AugSpeed")
-                .map_or(0.0, |l| 15.0 * (l as f64 + 1.0));
+                .map_or(0.0, |l| 15.0 * (l as f64 + 1.0))
+                // The Nameless Mod's Legendary mode: a Quaking weapon in hand takes 45 more off.
+                + if crate::legendary::has(crate::legendary::held(), crate::legendary::att::QUAKING) { 45.0 } else { 0.0 };
             let leg = (-0.16 * (vz + 700.0) - aug_reduce).max(0.0) as f32;
             let torso = (-0.06 * (vz + 700.0) - aug_reduce).max(0.0) as f32;
             ph.damage(leg, "fell", DVec3::new(0.0, -1.0, -1.0));
@@ -3568,6 +3820,11 @@ fn place_view(
         eye_h,
         z_moved,
     );
+    // DeusExPlayer.UpdateEyeHeight: a jolt (JoltView) bounces the eye while walking with view bob on.
+    let jolt = crate::shake::take_jolt();
+    if jolt != 0.0 && walking && player.view.bob != 0.0 {
+        player.view.eye_height += jolt * 5.0;
+    }
     if !crate::settings::head_bob() {
         player.view.walk_bob = DVec3::ZERO;
     }

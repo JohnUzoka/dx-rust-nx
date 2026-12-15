@@ -22,6 +22,43 @@ pub const CODE_PACKAGES: &[&str] = &[
 /// Project's FemJC (its NPCs and JC's female carcass).
 pub const MOD_PACKAGES: &[&str] = &["FemJC", "Augmentique", "Precipitation"];
 
+/// A mod's code package is loaded only when that mod is installed for this run: another mod's folder may carry a copy
+/// of one (Lay D Denton's FemJC in a mod that supports her), and loading it then turned Lay D Denton's classes on.
+/// (Before the mod list is set - tools, tests - every one found is loaded, as before.)
+fn mod_package_on(p: &str) -> bool {
+    let id = match p {
+        "FemJC" => "lddp",
+        "Augmentique" => "augmentique",
+        "Precipitation" => "precipitation",
+        _ => return true,
+    };
+    if !crate::mods::configured() {
+        return true;
+    }
+    let ids = crate::mods::installed_ids();
+    ids.contains(&id)
+        // GMDX carries Precipitation in its System folder.
+        || (id == "precipitation" && ids.contains(&"gmdx"))
+        // Test overlays (DXVIEW_MOD) holding the package.
+        || (id == "lddp" && crate::paths::overlays().iter().any(|d| crate::paths::find_ci(&d.join("System"), "FemJC.u").is_some()))
+}
+
+/// More code packages for this run, loaded after the game's and the mods' (The Nameless Mod's: TNM, TNMCharacters
+/// and the rest, found through its folders - paths.rs overlays).
+static EXTRA: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// Set the extra code packages (before any ClassDb is opened).
+pub fn set_extra_packages(list: &[&str]) {
+    if let Ok(mut e) = EXTRA.write() {
+        *e = list.iter().map(|s| s.to_string()).collect();
+    }
+}
+
+/// The extra code packages (`set_extra_packages`).
+pub fn extra_packages() -> Vec<String> {
+    EXTRA.read().map(|e| e.clone()).unwrap_or_default()
+}
+
 /// Packages opened by `ClassDb::package` (not code packages), shared process-wide.
 static SHARED: std::sync::Mutex<Option<HashMap<String, Option<std::sync::Arc<Package>>>>> = std::sync::Mutex::new(None);
 
@@ -46,6 +83,9 @@ pub struct ClassDb {
     pub packages: HashMap<String, Package>,
     property_names: HashSet<String>,
     cache: HashMap<String, Vec<Property>>, // key: "package.class" lowercase
+    /// `defaults()` results with the override layers applied, shared: (override generation, packages loaded, list),
+    /// keyed by the class name as asked for. A hit is one hash lookup - no package scan, no copy.
+    full_cache: HashMap<String, (u64, usize, std::sync::Arc<[Property]>)>,
     /// Declared properties (name -> tag type) of each class including its ancestors.
     decl_cache: HashMap<String, HashMap<String, u8>>,
     /// Localized strings from each package's `.int` file: package -> section (class, lowercase) -> (key, index, value).
@@ -55,16 +95,19 @@ pub struct ClassDb {
 impl ClassDb {
     /// `system_dir` is the game's `System` folder.
     pub fn open(system_dir: &Path) -> ClassDb {
-        let mut db = ClassDb { dir: system_dir.to_path_buf(), packages: HashMap::new(), property_names: HashSet::new(), cache: HashMap::new(), decl_cache: HashMap::new(), int_cache: HashMap::new() };
-        for p in CODE_PACKAGES.iter().chain(MOD_PACKAGES) {
+        let mut db = ClassDb { dir: system_dir.to_path_buf(), packages: HashMap::new(), property_names: HashSet::new(), cache: HashMap::new(), full_cache: HashMap::new(), decl_cache: HashMap::new(), int_cache: HashMap::new() };
+        for p in CODE_PACKAGES.iter().chain(MOD_PACKAGES.iter().filter(|p| mod_package_on(p))) {
             db.load(p);
+        }
+        for p in extra_packages() {
+            db.load(&p);
         }
         db
     }
 
     /// Like `open`, but some code packages come from other files (a mod's own DeusEx.u, to read what it changes).
     pub fn open_replacing(system_dir: &Path, replace: &[(&str, PathBuf)]) -> ClassDb {
-        let mut db = ClassDb { dir: system_dir.to_path_buf(), packages: HashMap::new(), property_names: HashSet::new(), cache: HashMap::new(), decl_cache: HashMap::new(), int_cache: HashMap::new() };
+        let mut db = ClassDb { dir: system_dir.to_path_buf(), packages: HashMap::new(), property_names: HashSet::new(), cache: HashMap::new(), full_cache: HashMap::new(), decl_cache: HashMap::new(), int_cache: HashMap::new() };
         for (name, path) in replace {
             if let Ok(pkg) = Package::open(path) {
                 for e in &pkg.exports {
@@ -75,8 +118,11 @@ impl ClassDb {
                 db.packages.insert(name.to_ascii_lowercase(), pkg);
             }
         }
-        for p in CODE_PACKAGES.iter().chain(MOD_PACKAGES) {
+        for p in CODE_PACKAGES.iter().chain(MOD_PACKAGES.iter().filter(|p| mod_package_on(p))) {
             db.load(p);
+        }
+        for p in extra_packages() {
+            db.load(&p);
         }
         db
     }
@@ -159,6 +205,14 @@ impl ClassDb {
                 }
             }
         }
+        for p in extra_packages() {
+            let k = p.to_ascii_lowercase();
+            if let Some(pkg) = self.packages.get(&k) {
+                if pkg.exports.iter().any(|e| e.class_index == 0 && e.name.eq_ignore_ascii_case(class)) {
+                    return Some(k);
+                }
+            }
+        }
         // Packages put in by open_replacing under other names.
         for (k, pkg) in &self.packages {
             if pkg.exports.iter().any(|e| e.class_index == 0 && e.name.eq_ignore_ascii_case(class)) {
@@ -166,6 +220,13 @@ impl ClassDb {
             }
         }
         None
+    }
+
+    /// The class's name as its package spells it (ancestry() and lookups are lower case).
+    pub fn declared_name(&self, class: &str) -> Option<String> {
+        let k = self.package_of(class)?;
+        let pkg = self.packages.get(&k)?;
+        pkg.exports.iter().find(|e| e.class_index == 0 && e.name.eq_ignore_ascii_case(class)).map(|e| e.name.clone())
     }
 
     /// The class and its ancestors, lowercase, nearest first (`["terroristcommander", "humanthug", ...,
@@ -193,10 +254,26 @@ impl ClassDb {
     }
 
     /// Effective defaults of `class` (searching the code packages), parents first then overrides.
-    pub fn defaults(&mut self, class: &str) -> Vec<Property> {
-        let Some(pkg_name) = self.package_of(class) else { return Vec::new() };
-        let mut d = self.defaults_in(&pkg_name, class);
-        apply_class_overrides(class, &mut d);
+    /// A class's default properties with the override layers applied. Cached and shared (`Arc`): callers that
+    /// change the list take a copy (`.to_vec()`). The cache follows the override generation (layers set, mods
+    /// suspended / resumed) and the packages loaded.
+    pub fn defaults(&mut self, class: &str) -> std::sync::Arc<[Property]> {
+        let gen = override_generation();
+        let loaded = self.packages.len();
+        if let Some((g, n, v)) = self.full_cache.get(class) {
+            if *g == gen && *n == loaded {
+                return v.clone();
+            }
+        }
+        let d: std::sync::Arc<[Property]> = match self.package_of(class) {
+            Some(pkg_name) => {
+                let mut d = self.defaults_in(&pkg_name, class);
+                apply_class_overrides(class, &mut d);
+                d.into()
+            }
+            None => std::sync::Arc::from(Vec::new()),
+        };
+        self.full_cache.insert(class.to_string(), (gen, loaded, d.clone()));
         d
     }
 
@@ -318,7 +395,7 @@ impl ClassDb {
         let mut own = props::read_properties(map, &mut r).ok()?;
         resolve_objects(map, &mut own);
         let class = map.class_name(e.class_index).to_string();
-        let mut merged = self.defaults(&class);
+        let mut merged = self.defaults(&class).to_vec();
         overlay(&mut merged, own);
         apply_class_overrides(&class, &mut merged);
         if let (false, Ok(h)) = (crate::mods::suspended(), INSTANCE_HOOK.read()) {
@@ -327,6 +404,15 @@ impl ClassDb {
             }
         }
         Some(merged)
+    }
+
+    /// An actor the game adds to a map itself (not from the map file): the class's defaults with `own` on top and
+    /// the class override layers, as a placed one would read.
+    pub fn added_actor(&mut self, class: &str, own: Vec<Property>) -> Vec<Property> {
+        let mut merged = self.defaults(class).to_vec();
+        overlay(&mut merged, own);
+        apply_class_overrides(class, &mut merged);
+        merged
     }
 }
 
@@ -427,7 +513,9 @@ pub fn resolve_objects(pkg: &Package, list: &mut [Property]) {
         if let props::Value::Struct(name, bytes) = &p.value {
             let mut r = Reader::new(bytes, 0);
             match name.as_str() {
-                "InventoryItem" | "InventoryItemCarcass" => {
+                // The Nameless Mod's vending machines: VendingProduct {DispensedClass, Cost, DispensedSound} as
+                // (class, cost) - the sound is left out.
+                "InventoryItem" | "InventoryItemCarcass" | "VendingProduct" => {
                     if let (Ok(o), Ok(c)) = (r.compact_index(), r.i32()) {
                         p.value = props::Value::Item(obj_path(o), c);
                     }

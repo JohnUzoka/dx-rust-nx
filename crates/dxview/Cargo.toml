@@ -13,6 +13,7 @@ bevy = { version = "0.19.1", default-features = false }
 # query sets and buffers (horizon/gpu_frame_time.rs) name wgpu types. Default features off.
 wgpu = { version = "29.0.4", default-features = false }
 dx-level = { path = "../dx-level" }
+modkit = { path = "../modkit" }
 imsim-core = { path = "../imsim-core" }
 unreal-pkg = { path = "../unreal-pkg" }
 imsim-audio = { path = "../imsim-audio" }
@@ -41,9 +42,9 @@ patched_bevy_pbr = []
 # a frame): --features patched_bevy_render --config 'patch.crates-io.bevy_render.path="switch/patches/bevy_render"'.
 patched_bevy_render = []
 
-# The desktop only: the clipboard, the DualSense over HID and its USB audio.
+# The desktop only: the DualSense over HID and its USB audio. (arboard, the clipboard, is below: the Switch has no
+# clipboard service for it, platform.rs says so outright there.)
 [target.'cfg(not(target_os = "android"))'.dependencies]
-arboard = { version = "3.6.1", default-features = false }
 cpal = "0.15"
 # macos-shared-device: gilrs reads the same pad, and hidapi otherwise opens it exclusively on macOS.
 hidapi = { version = "2.6", default-features = false, features = ["linux-static-hidraw", "macos-shared-device"] }
@@ -55,6 +56,8 @@ hidapi = { version = "2.6", default-features = false, features = ["linux-static-
 [target.'cfg(not(any(target_os = "android", target_os = "horizon")))'.dependencies]
 mimalloc = { version = "0.1", default-features = false }
 libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended"] }
+# The clipboard (platform.rs). arboard has no Horizon backend and would fail to build for the Switch.
+arboard = { version = "3.6.1", default-features = false }
 
 # Android (crates/dxandroid builds the APK): NativeActivity, JNI for permissions / clipboard / keyboard, sensors
 # for gyro aim, and winit for its controller hook (our patched copy in vendor/winit).
@@ -66,8 +69,11 @@ ndk = { version = "0.9", default-features = false }
 ndk-sys = "0.6"
 winit = { version = "0.30.13", default-features = false }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Console", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO"] }
 raw-window-handle = "0.6"
 
 # Bevy's features are per platform. Its "3d" and "ui" collections bring default_platform (winit, gilrs), which has
@@ -75,6 +81,9 @@ raw-window-handle = "0.6"
 # stands in (src/horizon.rs). bevy stays in [dependencies] too: Bevy's derive macros look for it only there.
 [target.'cfg(not(target_os = "horizon"))'.dependencies]
 bevy = { version = "0.19.1", default-features = false, features = ["3d", "ui", "experimental_pbr_pcss"] }
+# SDL3 is loaded at run time (sdl3pad.rs, desktop only): no build-time SDL needed.
+libloading = "0.8"
+
 
 # Nintendo Switch: bevy-horizon checked out next to this repository; switch/build.sh builds the NRO.
 [target.'cfg(target_os = "horizon")'.dependencies]

@@ -58,6 +58,8 @@ pub struct Actor {
     pub pawn: bool,
     pub familiar: String,
     pub unfamiliar: String,
+    /// ItemName (decorations and items: what The Nameless Mod's barks name them by).
+    pub item_name: String,
     pub alive: bool,
     pub hostile: bool,
     /// BarkBindName, else BindName: barks are "<this>_Bark<Mode>".
@@ -417,6 +419,11 @@ pub fn datalink_playing() -> bool {
     lock().as_ref().is_some_and(|s| s.link.is_some())
 }
 
+/// DataLinkPlay.bStartTransmission: an infolink is still opening (or waiting to).
+pub fn datalink_starting() -> bool {
+    lock().as_ref().is_some_and(|s| s.link.as_ref().is_some_and(|l| matches!(l.phase, LinkPhase::Start(_) | LinkPhase::Held)))
+}
+
 /// The conversation an actor is in: where it should look. None when it isn't conversing.
 pub fn conversing(blocker: usize) -> Option<Option<DVec3>> {
     let g = lock();
@@ -439,6 +446,16 @@ pub fn conversing(blocker: usize) -> Option<Option<DVec3>> {
         s.actors.get(&Who::Player).map(|a| a.pos)
     };
     Some(look)
+}
+
+/// The one speaking a line now (bIsSpeaking): Some(Some(blocker)) for a pawn, Some(None) for the player.
+pub fn speaking() -> Option<Option<usize>> {
+    let g = lock();
+    let p = g.as_ref()?.play.as_ref()?;
+    match p.speaker? {
+        Who::Actor(b) => Some(Some(b)),
+        Who::Player => Some(None),
+    }
 }
 
 /// Where each pawn in the conversation playing turns its head (ours, for the rebuilt bodies; blocker -> eye point,
@@ -494,7 +511,8 @@ pub fn warm_db(sys: PathBuf) {
 
 pub(crate) fn cached_db(sys: &std::path::Path) -> Option<std::sync::Arc<ConDb>> {
     static DB: Mutex<Option<(PathBuf, std::sync::Arc<ConDb>)>> = Mutex::new(None);
-    let path = unreal_pkg::paths::find_ci(sys, "DeusExConText.u")?;
+    let text = if unreal_pkg::tnm::active().is_some() { "TNMConvos1Text.u" } else { "DeusExConText.u" };
+    let path = unreal_pkg::paths::find_ci(sys, text)?;
     let mut g = DB.lock().ok()?;
     if let Some((p, db)) = g.as_ref() {
         if *p == path {
@@ -628,6 +646,25 @@ pub struct ImageNote {
 }
 
 impl ConState {
+    /// DeusExPlayer.AddGoal (from a mission script): a new goal goes on top with the "Goal Received" message; an
+    /// existing one keeps its place. The text is set either way (DeusExGoal.SetText).
+    pub fn add_goal(&mut self, name: &str, text: &str, primary: bool) {
+        if let Some(g) = self.goals.iter_mut().find(|g| g.name.eq_ignore_ascii_case(name)) {
+            g.text = text.to_string();
+            return;
+        }
+        self.goals.insert(0, Goal { name: name.to_string(), text: text.to_string(), primary, completed: false });
+        if let Some(m) = self.strings.get("GoalAdded").cloned() {
+            self.messages.push(m);
+        }
+        crate::sound::play_player("DeusExSounds.UserInterface.LogGoalAdded", 1.0, 0.0);
+    }
+
+    /// Player.ClientMessage from a mission script.
+    pub fn message(&mut self, text: &str) {
+        self.messages.push(text.to_string());
+    }
+
     /// DeusExPlayer.GoalCompleted: an existing goal not yet done is marked done (log sound + message).
     pub fn goal_completed(&mut self, name: &str) {
         if let Some(g) = self.goals.iter_mut().find(|g| g.name.eq_ignore_ascii_case(name)) {
@@ -851,7 +888,13 @@ impl ConState {
         let duration = duration.unwrap_or_else(|| (text.chars().count() as f32 * 0.1).max(3.0));
         // BarkManager: the line shows only with Subtitles on.
         if !text.trim().is_empty() && crate::settings::subtitles() {
-            let name = self.actors.get(&Who::Actor(who)).map(|a| a.unfamiliar.clone()).unwrap_or_default();
+            // TNMHUDBarkDisplayItem.SetBarkSpeech: a decoration or item that barks goes by its ItemName.
+            // uc: TNMHUDBarkDisplayItem.SetBarkSpeech
+            let name = self
+                .actors
+                .get(&Who::Actor(who))
+                .map(|a| if crate::tnmmode::active() && !a.pawn { a.item_name.clone() } else { a.unfamiliar.clone() })
+                .unwrap_or_default();
             self.bark_lines.push(BarkLine {
                 name,
                 text: text.trim().to_string(),
@@ -983,7 +1026,17 @@ pub fn has_vault_note(text: &str) -> bool {
     lock().as_ref().is_some_and(|st| st.notes.iter().any(|n| n.trim() == text))
 }
 
+/// The player has this DataVaultImage (class, or a subclass named so).
+pub fn has_image(class: &str) -> bool {
+    lock().as_ref().is_some_and(|st| st.images.iter().any(|c| c.eq_ignore_ascii_case(class)))
+}
+
 /// DeusExPlayer.AddImage: a DataVaultImage class for the Images screen; false when the player already has it.
+/// The conversation state is built (DataVault notes, images and goals can be added).
+pub fn ready() -> bool {
+    lock().is_some()
+}
+
 pub fn add_image(class: &str) -> bool {
     let mut g = lock();
     let Some(st) = g.as_mut() else { return false };
@@ -1022,6 +1075,29 @@ fn set_played(flags: &mut FlagBase, name: &str) {
         if !flags.get_bool(&m) {
             flags.set_bool(&m, true);
         }
+    }
+}
+
+/// A pawn's BindName changed (The Nameless Mod's TNMBindNameTrigger): its conversations follow the new name.
+pub fn rebind(blocker: usize, bind: &str) {
+    let mut g = lock();
+    let Some(s) = g.as_mut() else { return };
+    let who = Who::Actor(blocker);
+    s.by_bind.retain(|_, w| *w != who);
+    s.by_bind.insert(fold(bind), who);
+    if let Some(a) = s.actors.get_mut(&who) {
+        a.bind = bind.to_string();
+    }
+}
+
+/// Actors given a BindName by a script (a decoration that had none, like The Nameless Mod's helicopter that
+/// becomes "ROFLCopter"): (Tag, BindName, FamiliarName), applied on the next frame.
+static TAG_BINDS: std::sync::Mutex<Vec<(String, String, String, u32)>> = std::sync::Mutex::new(Vec::new());
+
+/// Give every actor with this Tag a BindName (and familiar name when not empty) - its conversations follow.
+pub fn bind_tag(tag: &str, bind: &str, familiar: &str) {
+    if let Ok(mut q) = TAG_BINDS.lock() {
+        q.push((tag.to_string(), bind.to_string(), familiar.to_string(), 0));
     }
 }
 
@@ -1065,6 +1141,24 @@ pub fn start_forced(flags: &mut FlagBase, con: &str, bind: &str) -> bool {
     let ok = s.start_conversation(flags, who, Invoke::Forced, Some(ci));
     s.force_next = false;
     ok
+}
+
+/// A forced (cut scene) conversation by name, with whoever owns it.
+pub fn start_forced_con(flags: &mut FlagBase, con: &str) -> bool {
+    let owner = {
+        let g = lock();
+        let Some(s) = g.as_ref() else { return false };
+        s.owners
+            .iter()
+            .find(|(_, l)| l.iter().any(|&i| s.db.cons[i].name.eq_ignore_ascii_case(con)))
+            .map(|(o, _)| o.clone())
+    };
+    owner.is_some_and(|o| start_forced(flags, con, &o))
+}
+
+/// Seconds since the last third-person conversation ended (Trestkon.lastThirdPersonConvoTime).
+pub fn since_third_person() -> f32 {
+    lock().as_ref().and_then(|s| s.last_third.map(|(_, t)| s.time - t)).unwrap_or(f32::MAX)
 }
 
 /// A forced (cut scene) conversation is playing.
@@ -1123,6 +1217,23 @@ impl ConState {
                 if let (Ok(a), Ok(n)) = (r.fstring(), r.fstring()) {
                     names.insert(a, n);
                 }
+            }
+        }
+        // The Nameless Mod (tnmdatalinkplay.newinfoLinkNames): its own speakers, each with a portrait texture (or
+        // none: the infolink then shows no picture).
+        if crate::tnmmode::active() {
+            let mut ports = HashMap::new();
+            for p in classes.defaults("tnmdatalinkplay").iter().filter(|p| p.name.eq_ignore_ascii_case("newinfoLinkNames")) {
+                if let Value::Struct(_, b) = &p.value {
+                    let mut r = unreal_pkg::Reader::new(b, 0);
+                    if let (Ok(a), Ok(n), Ok(pt)) = (r.fstring(), r.fstring(), r.fstring()) {
+                        ports.insert(fold(&a), pt);
+                        names.insert(a, n);
+                    }
+                }
+            }
+            if let Ok(mut t) = TNM_PORTRAITS.lock() {
+                *t = ports.into_iter().collect();
             }
         }
         let st = |p: &[unreal_pkg::props::Property], n: &str, dflt: &str| match find(p, n) {
@@ -1242,7 +1353,8 @@ impl ConState {
     }
 
     fn check_flags(flags: &FlagBase, refs: &[FlagRef]) -> bool {
-        refs.iter().all(|r| flags.get_bool(&r.name) == r.value)
+        // (The Nameless Mod reads some flag names as questions about the game: tnmpawn::flag_set.)
+        refs.iter().all(|r| crate::tnmpawn::flag_set(flags, &r.name) == r.value)
     }
 
     fn played(flags: &FlagBase, name: &str) -> bool {
@@ -1265,7 +1377,7 @@ impl ConState {
             .or_insert_with(|| ConAudio::load(&sys, &pkg))
             .as_ref()?;
         let e = au.export(sound_id)?;
-        let path = format!("DeusExConAudio{pkg}.{}", e.name);
+        let path = format!("{}.{}", dx_level::conversations::audio_file(&pkg), e.name);
         match crate::sound::cached(&path) {
             // Decoded already (prefetched in the background when the conversation began): its exact length and lips.
             Some(Some(clip)) => {
@@ -1312,7 +1424,7 @@ impl ConState {
             .or_insert_with(|| ConAudio::load(&sys, &pkg))
             .as_ref()?;
         let e = au.export(sound_id)?;
-        Some(format!("DeusExConAudio{pkg}.{}", e.name))
+        Some(format!("{}.{}", dx_level::conversations::audio_file(&pkg), e.name))
     }
 
     /// CanStartConversation (the player side).
@@ -1334,6 +1446,9 @@ impl ConState {
             }
         }
         let me = self.actors.get(&Who::Player)?;
+        if how == Invoke::Frob && env_on!("DXVIEW_CONLOG") {
+            println!("CONLOG frob {} owns {:?}", a.bind, self.owners.get(&fold(&a.bind)).map(|l| l.iter().map(|&i| self.db.cons[i].name.clone()).collect::<Vec<_>>()));
+        }
         for &ci in self.owners.get(&fold(&a.bind))? {
             let c = &self.db.cons[ci];
             if is_bark(c) || c.datalink {
@@ -1369,12 +1484,21 @@ impl ConState {
             // CheckConversationHeightDifference(20), else CanActorSeePlayer.
             let dz = (me.pos.z - a.pos.z).abs();
             if dz > (me.height - a.height).abs() + 20.0 && !self.can_see(who) {
+                if env_on!("DXVIEW_CONLOG") {
+                    println!("CONLOG {} height dz {dz:.1} me.h {} a.h {}", c.name, me.height, a.height);
+                }
                 continue;
+            }
+            if how == Invoke::Frob && env_on!("DXVIEW_CONLOG") {
+                println!("CONLOG {} candidate once {} played {}", c.name, c.display_once, Self::played(flags, &c.name));
             }
             if c.display_once && Self::played(flags, &c.name) {
                 continue;
             }
             if !Self::check_flags(flags, &c.flags) {
+                if how == Invoke::Frob && env_on!("DXVIEW_CONLOG") {
+                    println!("CONLOG {} flags {:?}", c.name, c.flags);
+                }
                 continue;
             }
             return Some(ci);
@@ -1396,35 +1520,35 @@ impl ConState {
         con: Option<usize>,
     ) -> bool {
         let Some(a) = self.actors.get(&who).cloned() else {
-            return false;
+            { conlog(&who, 1); return false; }
         };
         let forced = how == Invoke::Forced;
         if !forced && !self.can_start() {
-            return false;
+            { conlog(&who, 2); return false; }
         }
         if !forced && a.pawn && (a.busy || !a.alive) {
-            return false;
+            { conlog(&who, 3); return false; }
         }
         let Some(ci) = con.or_else(|| self.active_conversation(flags, who, how)) else {
-            return false;
+            { conlog(&who, 4); return false; }
         };
         let c = self.db.cons[ci].clone();
         if self.play.as_ref().is_some_and(|p| p.con == ci) {
-            return false;
+            { conlog(&who, 5); return false; }
         }
         if !forced && !c.first_person && a.pawn && a.hostile {
-            return false;
+            { conlog(&who, 6); return false; }
         }
         if let Some(p) = &self.play {
             if self.db.cons[p.con].first_person && how == Invoke::Radius {
-                return false;
+                { conlog(&who, 7); return false; }
             }
         }
         if self.link.is_some()
             && !matches!(self.link.as_ref().map(|l| l.phase), Some(LinkPhase::Held))
         {
             if c.first_person {
-                return false;
+                { conlog(&who, 8); return false; }
             }
             self.abort_link_saving_history(flags);
         }
@@ -1449,14 +1573,14 @@ impl ConState {
                     continue;
                 }
                 if !c.datalink && (s.is_none() || t.is_none()) {
-                    return false;
+                    { conlog(&who, 9); return false; }
                 }
                 if let (Some(s), Some(t)) = (s, t) {
                     if s != Who::Player
                         && t != Who::Player
                         && self.pos(s).distance(self.pos(t)) > 300.0
                     {
-                        return false;
+                        { conlog(&who, 10); return false; }
                     }
                 }
             }
@@ -1542,7 +1666,7 @@ impl ConState {
             if l.start_con == ci || self.link_queue.contains(&ci) {
                 return false;
             }
-            if self.link_queue.len() >= 8 {
+            if self.link_queue.len() >= 12 {
                 return false;
             }
             self.link_queue.push(ci);
@@ -1726,9 +1850,37 @@ impl ConState {
                     _ => Ok(label(&l)),
                 }
             }
-            EventKind::Random { labels, .. } => {
+            EventKind::Random { labels, cycle, cycle_once, cycle_random } => {
                 if labels.is_empty() {
                     return Ok(next);
+                }
+                // The Nameless Mod (tnmconplay.SetupEventRandomLabel with bCycleEvents, RandomEventInfoLink.GetLabel):
+                // the labels in order; once through, at random (bCycleRandom), the last one for ever (bCycleOnce),
+                // or from the top again.
+                if cycle && crate::tnmmode::active() {
+                    let at = RANDOM_CYCLES.lock().ok().map(|mut m| {
+                        let at = match m.iter().position(|x| x.0 == (con, ev)) {
+                            Some(p) => p,
+                            None => {
+                                m.push(((con, ev), 0));
+                                m.len() - 1
+                            }
+                        };
+                        let i = &mut m[at].1;
+                        if *i >= labels.len() {
+                            if cycle_random {
+                                return usize::MAX;
+                            } else if cycle_once {
+                                return labels.len() - 1;
+                            }
+                            *i = 0;
+                        }
+                        *i += 1;
+                        *i - 1
+                    });
+                    if let Some(k) = at.filter(|&k| k != usize::MAX) {
+                        return Ok(label(&labels[k]));
+                    }
                 }
                 let k = ((sfrand() * labels.len() as f32) as usize).min(labels.len() - 1);
                 Ok(label(&labels[k]))
@@ -1779,6 +1931,10 @@ impl ConState {
                             0.0,
                         );
                     }
+                    // The Nameless Mod (tnmconplay.SetupEventAddGoal): a goal already held gets the new text; one
+                    // completed before it was ever given is recorded as done.
+                    (Some(i), false) if crate::tnmmode::active() => self.goals[i].text = text,
+                    (None, true) if crate::tnmmode::active() => self.goals.insert(0, Goal { name, text, primary, completed: true }),
                     _ => {}
                 }
                 Ok(next)
@@ -2235,6 +2391,11 @@ impl ConState {
         }
         self.last_con_end.insert(p.invoke, self.time);
         println!("CONVERSATION {} ended", c.name);
+        // The Nameless Mod (tnmconplay.PostTerminateConversation): triggers tagged "<conversation>_Stopped" fire
+        // unless the conversation was interrupted.
+        if crate::tnmmode::active() && !flags.get_bool(&format!("{}_Interrupted", c.name)) {
+            self.events.push((format!("{}_Stopped", c.name), true));
+        }
         // EndConversation -> ResumeDataLinks.
         if let Some(l) = self.link.as_mut() {
             if l.phase == LinkPhase::Held {
@@ -2297,9 +2458,21 @@ impl ConState {
                             l.text = text.clone();
                             l.typed = 0.0;
                             l.name = display.clone();
-                            let portrait = crate::travel::portrait(&speaker);
-                            l.portrait = Some(portrait);
-                            l.show_portrait = true;
+                            if crate::tnmmode::active() {
+                                // tnmdatalinkplay.SetupEventSpeech: the speaker's own portrait, or none.
+                                let key = fold(&speaker);
+                                let pt = TNM_PORTRAITS
+                                    .lock()
+                                    .ok()
+                                    .and_then(|t| t.iter().find(|x| x.0 == key).map(|x| x.1.clone()))
+                                    .filter(|p| !p.is_empty());
+                                l.show_portrait = pt.is_some();
+                                l.portrait = pt;
+                            } else {
+                                let portrait = crate::travel::portrait(&speaker);
+                                l.portrait = Some(portrait);
+                                l.show_portrait = true;
+                            }
                             l.show_icon = false;
                             l.last_len = text.chars().count();
                         }
@@ -2397,7 +2570,8 @@ impl ConState {
 
     fn link_tick(&mut self, flags: &mut FlagBase, dt: f32) {
         let Some(l) = self.link.as_mut() else { return };
-        l.typed += dt / 0.03;
+        // The Nameless Mod types infolinks slower (tnmHUDInfoLinkDisplay.CreateControls: 0.05 s a character).
+        l.typed += dt / if crate::tnmmode::active() { 0.05 } else { 0.03 };
         l.blink += dt;
         match l.phase {
             LinkPhase::Held => {}
@@ -2509,9 +2683,20 @@ fn wav_seconds(b: &[u8]) -> Option<f32> {
 }
 /// Actors the player can see this frame (CanActorSeePlayer), filled by the update.
 static SIGHT: Mutex<Vec<Who>> = Mutex::new(Vec::new());
+/// The Nameless Mod's infolink portraits by (folded) speaker bind name.
+static TNM_PORTRAITS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+/// The Nameless Mod's cycling random labels: how far each (conversation, event) has got. Lasts the session
+/// (Trestkon.randoms isn't a travel variable either).
+static RANDOM_CYCLES: Mutex<Vec<((usize, usize), usize)>> = Mutex::new(Vec::new());
 /// Inventory classes the player carries (for CheckObject), refreshed each frame.
 static HAS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static HAS_SIG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PLAYER_CREDITS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// The player's credits as of this frame (the conversation window shows them in The Nameless Mod).
+pub fn player_credits() -> i64 {
+    PLAYER_CREDITS.load(std::sync::atomic::Ordering::Relaxed)
+}
 /// Credits added by conversations, applied to the inventory by the update.
 static CREDITS: Mutex<i32> = Mutex::new(0);
 /// Infolinks finished this frame (their _Played flag is set by the update, which holds the flags).
@@ -2685,6 +2870,8 @@ pub fn consys_system(
                 _ => None,
             })
             .unwrap_or(0);
+        // The Nameless Mod: the half of its conversations this map's ConversationPackage names.
+        let mission = dx_level::conversations::mission_key(mission, &info.map(|a| sv(&a.props, "ConversationPackage")).unwrap_or_default());
         let location = info
             .map(|a| sv(&a.props, "MissionLocation"))
             .unwrap_or_default();
@@ -2719,7 +2906,7 @@ pub fn consys_system(
                     }
                 }
                 // Who can take part: the player, and every placed actor with a BindName.
-                let jc = assets.classes.defaults("JCDentonMale");
+                let jc = assets.classes.defaults(crate::tnmmode::player_class());
                 st.by_bind.insert("jcdenton".into(), Who::Player);
                 st.actors.insert(
                     Who::Player,
@@ -2763,6 +2950,7 @@ pub fn consys_system(
                             pawn: find(&a.props, "GroundSpeed").is_some(),
                             familiar: sv(&a.props, "FamiliarName"),
                             unfamiliar: sv(&a.props, "UnfamiliarName"),
+                            item_name: sv(&a.props, "ItemName"),
                             bark_bind,
                             alive: true,
                             ..default()
@@ -2796,6 +2984,49 @@ pub fn consys_system(
         a.eye = player.eye_height;
         let f = cam.forward();
         a.yaw = (f.z as f64).atan2(f.x as f64);
+    }
+    let binds = TAG_BINDS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+    let mut again = Vec::new();
+    for (tag, bind, familiar, tries) in binds {
+        let mut found = false;
+        for (b, c) in blockers.list.iter().enumerate() {
+            let Some(a) = lvl.actors.get(c.actor) else { continue };
+            if !crate::ai::actor_tag(a).eq_ignore_ascii_case(&tag) {
+                continue;
+            }
+            found = true;
+            let who = Who::Actor(b);
+            if !bind.is_empty() {
+                st.by_bind.retain(|_, w| *w != who);
+                st.by_bind.insert(fold(&bind), who);
+            }
+            let e = st.actors.entry(who).or_insert_with(|| Actor {
+                pos: c.center,
+                radius: c.radius,
+                height: c.height,
+                eye: c.height * 0.75,
+                base_eye: c.height * 0.75,
+                alive: true,
+                ..Default::default()
+            });
+            if !bind.is_empty() {
+                e.bind = bind.clone();
+                e.bark_bind = bind.clone();
+            }
+            if !familiar.is_empty() {
+                e.familiar = familiar.clone();
+                e.unfamiliar = familiar.clone();
+            }
+        }
+        // A pawn a script just spawned isn't there yet: try again for a few seconds.
+        if !found && tries < 240 {
+            again.push((tag, bind, familiar, tries + 1));
+        }
+    }
+    if !again.is_empty() {
+        if let Ok(mut q) = TAG_BINDS.lock() {
+            q.extend(again);
+        }
     }
     for (w, a) in st.actors.iter_mut() {
         if let Who::Actor(b) = w {
@@ -2875,6 +3106,7 @@ pub fn consys_system(
         }
         h.finish()
     };
+    PLAYER_CREDITS.store(inv.0.credits as i64, std::sync::atomic::Ordering::Relaxed);
     if HAS_SIG.swap(has_sig, std::sync::atomic::Ordering::Relaxed) != has_sig {
         if let Ok(mut has) = HAS.lock() {
             has.clear();
@@ -3363,9 +3595,9 @@ pub fn con_view_system(
                 me.yaw = to.y.atan2(to.x);
                 me.eye = player.stand_eye;
             }
-            let actors = s.actors.clone();
-            let p = s.play.as_mut().unwrap();
-            let shot = p.cam.calculate(lvl, &actors, 0);
+            // (Fields borrowed apart: the camera reads the actors while it moves itself - no copy of them.)
+            let ConState { actors, play, .. } = s;
+            let shot = play.as_mut().unwrap().cam.calculate(lvl, actors, 0);
             let me = actors.get(&Who::Player).cloned().unwrap_or_default();
             Some((shot, me))
         }
@@ -3426,7 +3658,23 @@ pub fn con_view_system(
             &map,
             None,
         ) {
-            let am = std::sync::Arc::new(dx_level::actors::anim_mesh(&lm));
+            // JC's animated mesh (every frame of every sequence) is built once per mesh: rebuilt at each conversation's
+            // start it was a ~20 ms hitch.
+            let am = {
+                static PUPPET_MESH: std::sync::Mutex<Option<(String, std::sync::Arc<dx_level::actors::AnimMesh>)>> =
+                    std::sync::Mutex::new(None);
+                // (Mod switches change what a mesh name loads: the overrides' generation is part of the key.)
+                let key = format!("{}|{}", crate::travel::jc_mesh(), unreal_pkg::classes::override_generation());
+                let mut g = PUPPET_MESH.lock().unwrap_or_else(|e| e.into_inner());
+                match g.as_ref() {
+                    Some((k, m)) if *k == key => m.clone(),
+                    _ => {
+                        let m = std::sync::Arc::new(dx_level::actors::anim_mesh(&lm));
+                        *g = Some((key, m.clone()));
+                        m
+                    }
+                }
+            };
             let seq = am
                 .seqs
                 .iter()
@@ -3804,5 +4052,12 @@ pub fn reset_level() {
     CURSOR_FREED.store(false, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut v) = MOUSE_ACC.lock() {
         *v = Default::default();
+    }
+}
+
+/// DXVIEW_CONLOG: why a conversation didn't start (the numbered check in start_conversation).
+fn conlog(who: &Who, step: u32) {
+    if env_on!("DXVIEW_CONLOG") {
+        println!("CONLOG {who:?} not started at check {step}");
     }
 }

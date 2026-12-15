@@ -9,8 +9,8 @@
 //!
 //! With Lean Rendering only a plane the camera can see reflects: not one seen from behind, nor one with no line of
 //! sight to any of its faces (`seen_now`), and where nothing is re-filed (the CPU-culling path) a reflection goes half
-//! a second after it stops being wanted, not six. In UNATCO HQ, facing a bare wall, two polished floors past it were
-//! reflecting: three views of the scene a frame, 1,077 draw calls and 19 ms of the render thread's encoding (log26).
+//! a second after it stops being wanted, not six. In UNATCO HQ on a Switch, facing a bare wall, two polished floors past
+//! it were reflecting: three views of the scene a frame, 1,077 draw calls and 19 ms of the render thread's encoding.
 
 use bevy::camera::RenderTarget;
 use bevy::core_pipeline::tonemapping::Tonemapping;
@@ -514,6 +514,7 @@ pub fn mirror_system(
             let Mirrors { planes, sight, .. } = &mut *mirrors;
             if !seen_now(&planes[p], &mut sight[p], p, eye, fwd, now, &level.0) {
                 continue;
+
             }
         }
         want.push(p);
@@ -532,26 +533,6 @@ pub fn mirror_system(
                     want,
                     *last,
                     unseen,
-                    nearest,
-                    eye
-                );
-                *last = want.clone();
-            }
-        }
-    }
-    // DXVIEW_PROF: a line when the reflected planes change, for the pop-in check. A plane gets a reflection only within 40 m
-    // and in view; until then its face shows its texture, or the 16x16 placeholder.
-    if crate::prof::on() {
-        static LAST: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
-        static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
-        if let Ok(mut last) = LAST.lock() {
-            if *last != want {
-                let nearest = mirrors.planes.iter().map(|p| eye.clamp(p.min, p.max).distance(eye)).fold(f32::MAX, f32::min);
-                eprintln!(
-                    "[MIRROR] {:.1} s: reflecting {:?} (was {:?}); nearest plane {:.1} m; eye {:?}",
-                    START.elapsed().as_secs_f32(),
-                    want,
-                    *last,
                     nearest,
                     eye
                 );
@@ -819,6 +800,7 @@ pub fn mirror_body_system(
     let show = (outfits || conv || crate::thirdperson::active() || crate::bodyfx::fp_on() || mirrors.active.is_some() && (test || !player.noclip))
         && (!crate::consys::third_person() || conv)
         && !crate::cinematic::active()
+        && !crate::radish::hidden()
         && !ph.dead;
     if let Some(b) = body.0.as_ref() {
         if b.gen != crate::augmentique::generation() {
@@ -1122,7 +1104,7 @@ pub fn mirror_body_system(
             commands.entity(e).despawn();
         }
         if let Some((key, mesh, scale, class, fitted)) = want_w {
-            let mut d = assets.classes.defaults(&class);
+            let mut d = assets.classes.defaults(&class).to_vec();
             let st = crate::hdtp::WeaponState { scope: fitted.scope, silencer: fitted.silencer, laser: fitted.laser, lasing: fitted.lasing, ammo: Vec::new(), loaded: true };
             if let Some(skins) = crate::hdtp::world_skins(&class, &st) {
                 crate::visattach::apply_skins(&mut d, &skins);

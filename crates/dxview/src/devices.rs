@@ -14,6 +14,15 @@ use unreal_pkg::props::{find, Property, Value};
 #[derive(Resource, Default)]
 pub struct GameEvents(pub Vec<(String, bool)>);
 
+static STRENGTH_SETS: std::sync::Mutex<Vec<(String, f64)>> = std::sync::Mutex::new(Vec::new());
+
+/// A mission script sets the hack strength left on the devices (keypads, boxes) with this Tag (0 = bypassed).
+pub fn set_strength(tag: &str, strength: f64) {
+    if let Ok(mut q) = STRENGTH_SETS.lock() {
+        q.push((tag.to_string(), strength));
+    }
+}
+
 /// SkillTech value (0.1 untrained .. 0.75 master).
 pub fn tech_skill() -> f64 {
     crate::abilities::skill("SkillTech") as f64
@@ -44,7 +53,9 @@ pub fn wireless_target(
     eye: glam::DVec3,
     dir: glam::DVec3,
 ) -> Option<(usize, f64)> {
-    let range = crate::perks::value_if("PerkWirelessStrength")? as f64;
+    // (Modern deathmatch: the Netrunner's Wireless Hacking reaches 12 metres.)
+    let range = crate::perks::value_if("PerkWirelessStrength")
+        .or_else(|| (crate::dmchar::class_perk() == "netrunner").then_some(630.0))? as f64;
     if !crate::perks::holding("Multitool") {
         return None;
     }
@@ -70,6 +81,63 @@ pub fn wireless_target(
         }
     }
     best
+}
+
+/// Decorations whose Event a script changed: (Tag, new Event). Cleared on a new map.
+static EVENT_SET: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Actor.Event = `event` for the decorations with this Tag (The Nameless Mod's TV switch).
+pub fn set_event(tag: &str, event: &str) {
+    if let Ok(mut q) = EVENT_SET.lock() {
+        q.retain(|(t, _)| !t.eq_ignore_ascii_case(tag));
+        q.push((tag.to_string(), event.to_string()));
+    }
+}
+
+/// Keypads whose code a script set: (Tag, code) - The Nameless Mod's archive keypad picks one of five.
+static CODE_SET: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn set_code(tag: &str, code: &str) {
+    if let Ok(mut q) = CODE_SET.lock() {
+        q.retain(|(t, _)| !t.eq_ignore_ascii_case(tag));
+        q.push((tag.to_string(), code.to_string()));
+    }
+}
+
+/// A keypad's validCode, as a script last set it.
+pub fn code_of(p: &[Property]) -> String {
+    let tag = name_prop(p, "Tag");
+    if let Ok(q) = CODE_SET.lock() {
+        if let Some((_, c)) = q.iter().find(|(t, _)| !tag.is_empty() && t.eq_ignore_ascii_case(&tag)) {
+            return c.clone();
+        }
+    }
+    match find(p, "validCode") {
+        Some(Value::Str(v)) => v.clone(),
+        _ => String::new(),
+    }
+}
+
+pub fn reset_events() {
+    if let Ok(mut q) = EVENT_SET.lock() {
+        q.clear();
+    }
+    if let Ok(mut q) = CODE_SET.lock() {
+        q.clear();
+    }
+    crate::ai::clear_player_hitter();
+}
+
+fn event_of(p: &[Property]) -> String {
+    let tag = name_prop(p, "Tag");
+    if !tag.is_empty() {
+        if let Ok(q) = EVENT_SET.lock() {
+            if let Some((_, e)) = q.iter().find(|(t, _)| t.eq_ignore_ascii_case(&tag)) {
+                return e.clone();
+            }
+        }
+    }
+    name_prop(p, "Event")
 }
 
 pub fn name_prop(p: &[Property], n: &str) -> String {
@@ -119,6 +187,47 @@ pub fn hack_action(p: &[Property], events: &mut GameEvents) {
     }
 }
 
+// ---- The Nameless Mod's CreditReader (a HackableDevices: pay its cost or bypass it; then it opens what OpenEvent
+// names every time it is used). A paid / bypassed reader is kept as hack strength -1 (saved with the others).
+// uc: CreditReader.HackAction, CreditReader.Bought, CreditReader.Hacked, Trestkon.tryBuy, Trestkon.purchaseitems
+
+/// The reader waiting for the player's yes / no: (blocker, cost, [bought, declined, can't afford] messages).
+static READER_ASK: std::sync::Mutex<Option<(usize, i32, [String; 3])>> = std::sync::Mutex::new(None);
+
+pub fn is_reader(class: &str) -> bool {
+    crate::tnmmode::active() && class.eq_ignore_ascii_case("CreditReader")
+}
+
+/// Trestkon's shop strings: [window title, question, bought, declined, can't afford].
+pub fn frob_reader(blocker: usize, p: &[Property], texts: [String; 5], alarm_off: bool, hacking: &mut Hacking, events: &mut GameEvents) {
+    let strength = *hacking.strength.entry(blocker).or_insert_with(|| initial_strength(p));
+    let open = name_prop(p, "OpenEvent");
+    let cost = match find(p, "cost") {
+        Some(Value::Int(v)) => *v,
+        _ => 0,
+    };
+    let bought = strength < -0.5 || matches!(find(p, "bBought"), Some(Value::Bool(true)));
+    if bought || strength <= 0.0 {
+        if !bought {
+            // Hacked(): HackEvent (the shop's alarm, unless it was switched off), then Bought().
+            let hack = name_prop(p, "HackEvent");
+            if !hack.is_empty() && !alarm_off {
+                events.0.push((hack, true));
+            }
+            hacking.strength.insert(blocker, -1.0);
+        }
+        if !open.is_empty() {
+            events.0.push((open, true));
+        }
+        return;
+    }
+    let [title, question, a, b, c] = texts;
+    crate::menus::open_yes_no(&title, &question.replacen("%d", &cost.to_string(), 1));
+    if let Ok(mut q) = READER_ASK.lock() {
+        *q = Some((blocker, cost, [a, b, c]));
+    }
+}
+
 /// What using a device with the given tool does (called from the frob system). Returns a message.
 pub fn frob_device(
     blocker: usize,
@@ -159,10 +268,7 @@ pub fn frob_device(
         if tool.is_none() {
             if class.starts_with("Keypad") {
                 // Keypad.HackAction -> ActivateKeypadWindow: HUDKeypadWindow; a bypassed keypad grants access at once.
-                let valid = match find(p, "validCode") {
-                    Some(Value::Str(v)) => v.clone(),
-                    _ => String::new(),
-                };
+                let valid = code_of(p);
                 crate::menus::open_keypad(blocker, valid, strength <= 0.0);
                 return None;
             }
@@ -176,8 +282,8 @@ pub fn frob_device(
         }
         return None;
     }
-    // Plain decorations (buttons, switches): DeusExDecoration.Frob triggers Event.
-    let e = name_prop(p, "Event");
+    // Plain decorations (buttons, switches): DeusExDecoration.Frob triggers Event (as a script last set it).
+    let e = event_of(p);
     if !e.is_empty() {
         crate::triggers::note_source(&e, &crate::triggers::group_of(p));
         events.0.push((e, true));
@@ -208,6 +314,14 @@ pub fn device_system(
     let hacking = &mut *hacking;
     let lvl = &level.0;
     let props = |b: usize| &lvl.actors[blockers.list[b].actor].props;
+    // Mission scripts: hackStrength set on the devices with a tag.
+    for (tag, s) in STRENGTH_SETS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default() {
+        for (b, c) in blockers.list.iter().enumerate() {
+            if name_prop(&lvl.actors[c.actor].props, "Tag").eq_ignore_ascii_case(&tag) {
+                hacking.strength.insert(b, s);
+            }
+        }
+    }
     // Multitool bypass in progress.
     if let Some(job) = hacking.job.as_mut() {
         job.ticks += time.delta_secs_f64() * 10.0;
@@ -232,6 +346,16 @@ pub fn device_system(
             hud.text = "You bypassed the device".into();
             hud.time_left = 2.0;
             let p = props(b).clone();
+            if is_reader(&lvl.actors[blockers.list[b].actor].class) {
+                // CreditReader.HackAction(bHacked): Hacked() = HackEvent, then Bought() = OpenEvent.
+                for n in ["HackEvent", "OpenEvent"] {
+                    let e = name_prop(&p, n);
+                    if !e.is_empty() {
+                        events.0.push((e, true));
+                    }
+                }
+                hacking.strength.insert(b, -1.0);
+            }
             hack_action(&p, &mut events);
             crate::alarms::hacked(blockers.list[b].actor);
             crate::security::hacked(b);
@@ -250,6 +374,27 @@ pub fn device_system(
             let free = s <= 1e-6 && crate::perks::value_if("PerkCracked").is_some_and(|v| initial <= v + 1e-4);
             if !free && inv.0.use_one("Multitool") == 0 && holding {
                 weapons.held = None;
+            }
+        }
+    }
+    // The Nameless Mod's CreditReader: the answer to its purchase question.
+    if READER_ASK.lock().is_ok_and(|q| q.is_some()) {
+        if let Some(yes) = crate::menus::take_box_answer() {
+            if let Some((b, cost, [bought, declined, cant])) = READER_ASK.lock().ok().and_then(|mut q| q.take()) {
+                let msg = if !yes {
+                    declined
+                } else if inv.0.credits as i64 >= cost as i64 {
+                    inv.0.credits = (inv.0.credits as i64 - cost as i64).max(0) as _;
+                    hacking.strength.insert(b, -1.0);
+                    let open = name_prop(props(b), "OpenEvent");
+                    if !open.is_empty() {
+                        events.0.push((open, true));
+                    }
+                    bought.replacen("%d", &cost.to_string(), 1)
+                } else {
+                    cant.replacen("%d", &cost.to_string(), 1)
+                };
+                crate::classic_hud::client_message(&msg);
             }
         }
     }
@@ -320,6 +465,8 @@ pub fn device_system(
         crate::projgen::event(&name, on);
         if on {
             crate::destruct::trigger_event(&name);
+            crate::tnmpuzzle::trigger_event(lvl, &name);
+            crate::tnminvasion::event(&name);
         }
         crate::security::event(&name, on);
         crate::cinematic::event(&name, on);
@@ -327,9 +474,16 @@ pub fn device_system(
         crate::zones::event(lvl, &name, on);
         crate::sound::tag_state(&name, on);
         for (j, info) in lvl.movers.iter().enumerate() {
-            if on && info.tag.eq_ignore_ascii_case(&name) {
+            // A CaroneElevator has no Trigger of its own (The Nameless Mod: tnmtriggers.rs answers its door
+            // buttons).
+            if on && info.tag.eq_ignore_ascii_case(&name) && lvl.actors[info.actor].class != "CaroneElevator" && !crate::staring::is_staring(j) {
                 crate::movers::trigger(info, &mut movers.rt[j]);
             }
+        }
+        crate::tnmtriggers::event(&name, on);
+        crate::staring::event(&name, on);
+        if on {
+            crate::warpzone::event(&name);
         }
         for mut e in &mut emitters {
             if e.tag.eq_ignore_ascii_case(&name) {

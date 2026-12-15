@@ -16,8 +16,8 @@ The general project roadmap is [ROADMAP.md](ROADMAP.md).
 |---|---|---|
 | 0 | Groundwork | Done |
 | 1 | Classic deathmatch | Built; needs playtests against the original |
-| 2 | Modern foundations | Not started |
-| 3 | Modern mechanics | Not started |
+| 2 | Modern foundations | In progress: living level and progression built |
+| 3 | Modern mechanics | Built; needs playtests |
 | 4 | Modern modes | Not started |
 | 5 | Maps | Not started |
 | 6 | Bots, balance and release | Not started |
@@ -107,41 +107,51 @@ Delivers Modern Deathmatch and Team Deathmatch with a living level and progressi
 mode builds on it.
 
 ### The living level
-- [ ] **Neutral security.** Guards, cameras and turrets belong to the level, neutral to all players until provoked
+- [x] **Neutral security.** Guards, cameras and turrets belong to the level, neutral to all players until provoked
   (unsilenced fire, being seen in restricted rooms, attacking staff, a camera spotting a drawn weapon).
-- [ ] **Heat per player.** Each player has their own alert level; guards hunt whoever caused it, not everyone.
-- [ ] **Hacked security changes hands.** A hacked turret or camera works for the hacker (and their team) for a
-  while; another player can hack it back.
-- [ ] **Level activity setting**: Off / Light (cameras and alarms only) / Full, set by the host.
+  (`living.rs`. Restricted areas are per-map data: the security rooms of all five maps, in sight of their centre.
+  A guard taken down at once with no other guard or camera watching raises no alarm.)
+- [x] **Heat per player.** Each player has their own alert level; guards hunt whoever caused it, not everyone.
+  (`imsim_core::heat`: suspicious, then wanted; the heat drains out of sight. Becoming wanted raises an alarm:
+  everyone's news, and a ping on everyone's screen.)
+- [x] **Hacked security changes hands.** A hacked turret or camera works for the hacker (and their team) for a
+  while; another player can hack it back. (Two minutes; a hacked camera pings the rivals it sees to its owner.)
+- [x] **Level activity setting**: Off / Light (cameras and alarms only) / Full, set by the host.
+- [x] **Guards** on Full: one per patrol route the map already has (Area 51 Bunker, Vandenberg Command and the
+  Missile Silo have them), people first, then security bots.
 
 ### Progression between matches
-- [ ] **Credits** for objectives, non-lethal takedowns, hacks, assists and kills, with a breakdown after each match.
-- [ ] **Loadout budget.** Each loadout spends a fixed number of points on skills, augmentations and perks; unlocks
-  widen the choice, never the budget. Host option: *Equal* (default) or *Full*.
-- [ ] **Six class templates** to start from and edit:
+- [x] **Credits** for objectives, non-lethal takedowns, hacks, assists and kills, with a breakdown after each match.
+- [x] **Loadout budget.** Each loadout spends a fixed number of points on weapons, items, skills, augmentations and
+  mods; unlocks widen the choice, never the budget. Host option: *Equal* (default) or *Full*.
+  (`imsim_core::loadout`; prices in `data/deathmatch.ron`.)
+- [x] **Six class templates** to start from and edit:
 
 | Class | Plays as | Signature perk |
 |---|---|---|
-| Infiltrator | cloak, silent movement, lockpicks | uniforms last longer |
+| Infiltrator | cloak, silent movement, lockpicks | quiet feet; uniforms last longer |
 | Netrunner | hacking, turret and camera control | remote hacking range |
 | Enforcer | heavy weapons, ballistic protection | melee bash |
-| Medic | revives, healing others | extra medkits |
-| Saboteur | mines, EMP, explosives | traps on terminals |
+| Medic | revives, healing others | extra medkits, heals teammates twice as much |
+| Saboteur | mines, EMP, explosives | an extra LAM now; traps on terminals with Phase 3 |
 | Marksman | rifles, steady scope | spotting marks rivals for the team |
 
-- [ ] **Weapon mastery.** Kills and hits with a weapon unlock its original mods (accuracy, clip, range, recoil,
+- [x] **Weapon mastery.** Kills and hits with a weapon unlock its original mods (accuracy, clip, range, recoil,
   reload, scope, silencer, laser) and its skins; fitting a mod costs loadout points.
-- [ ] **Mods shown on the weapon**: scope, laser and silencer visible in first and third person (needed before
-  mastery ships).
-- [ ] **Cosmetics**: outfits, the existing kill-earned skins, name-tag colours, calling cards.
-- [ ] **Loadout screen** in the Multiplayer menu: class, skills, augmentations, perks, weapons, mods and outfit,
-  with the budget shown.
+- [x] **Mods shown on the weapon**: scope, laser and silencer visible in first and third person (needed before
+  mastery ships). (`attach.rs`: shapes fitted to each gun's barrel; Visible Attachments' own parts when installed;
+  HDTP's view models not yet.)
+- [x] **Cosmetics**: outfits, the existing kill-earned skins, name-tag colours, calling cards. (`cards.rs`: earned
+  from the character's record; the card shows to the player you take down and on the results when you win.)
+- [x] **Loadout screen** in the Multiplayer menu: class, skills, augmentations, perks, weapons, mods and outfit,
+  with the budget shown. (Deathmatch Character > Loadouts...; outfits stay on the character screen.)
 
 ### Modern combat
 - [ ] Every Modern enhancement works in PvP: live-lens scope, aim-down-sights and sway, mantling, smooth lean,
   cover, ragdolls, fluid blood, fire and water interactions, real-time shadows.
-- [ ] **Light and sound as cover.** Players see each other by the same light levels guards use; footsteps by
-  surface, thrown objects and unsilenced shots carry, with an optional sound radar.
+- [x] **Light and sound as cover.** Players see each other by the same light levels guards use; footsteps by
+  surface, thrown objects and unsilenced shots carry, with an optional sound radar. (`cover.rs`: a rival you can't
+  make out gets no name tag and no red crosshair; Sound Radar is a Match Settings choice.)
 - [ ] **Gate:** an 8-player Modern Team Deathmatch with the level on *Full* holds 60 fps on a mid-range PC and stays
   within the network budget.
 
@@ -150,25 +160,30 @@ mode builds on it.
 What no other shooter has. Each is its own module with a host switch, built in this order because each leans on the
 one before.
 
-- [ ] **Downed state and revive.** Non-lethal takedowns (prod, baton, tranquilizer darts, gas) leave a player down
+- [x] **Downed state and revive.** Non-lethal takedowns (prod, baton, tranquilizer darts, gas) leave a player down
   for a while instead of dead. Teammates revive with a medkit; rivals can finish, carry or hide the body.
-- [ ] **Interrogation.** A multitool on a downed rival for about four seconds reveals rival positions, his objective
-  progress, or one killphrase fragment.
-- [ ] **Uniforms.** Wear a knocked-out guard's uniform and the level treats you as staff. Running, a drawn weapon
+  (`downed.rs`: down 30 s, a teammate's medkit revives, any hit finishes; Match Settings Downed State. Still to
+  come: carrying and hiding a downed player.)
+- [x] **Interrogation.** A multitool on a downed rival for about four seconds reveals rival positions, his objective
+  progress, or one killphrase fragment. (Rival positions and, with killphrases on, his next word; objective progress
+  comes with Phase 4 modes.)
+- [x] **Uniforms.** Wear a knocked-out guard's uniform and the level treats you as staff. Running, a drawn weapon
   near guards or a restricted room gives you away (guards grow suspicious first). Rival players see a guard until
-  they look closely or use the Vision augmentation.
-- [ ] **Overwatch seat.** The security room's computer shows every camera live and can lock doors, flip turrets and
-  send guards after a rival. The seated player's body stays in the world, exposed.
-- [ ] **Sector lockdowns.** Terminals seal blast doors and switch on the level's hazards (gas, steam, electrified
-  water, fans) for a while, with a cooldown.
-- [ ] **Framing.** Guards who find a body or a dropped weapon blame its owner: plant a rival's gun beside your
-  victim and the level hunts him.
-- [ ] **Killphrases.** Each player gets a three-word phrase per match. Fragments hide in datacubes, emails and
-  interrogations; saying all three to a rival's face kills him at once. Works as an option in any Modern mode and
-  as its own mode.
-- [ ] **Counter table.** Every power has an answer (cloak against Vision and thermal, radar transparency against
+  they look closely or use the Vision augmentation. (`uniforms.rs`; 150 s, 240 for the Infiltrator.)
+- [x] **Overwatch seat.** The security room's computer shows every camera live and can lock doors, flip turrets and
+  send guards after a rival. The seated player's body stays in the world, exposed. (`overwatch.rs`: every security
+  computer is a seat; a hit throws the operator out; a multitool or EMP cuts its power.)
+- [x] **Sector lockdowns.** Terminals seal blast doors and switch on the level's hazards (gas, steam, electrified
+  water, fire) for a while, with a cooldown. (`lockdown.rs`; sectors per map in the data, sealed from a seat.)
+- [x] **Framing.** Guards who find a body or a dropped weapon blame its owner: plant a rival's gun beside your
+  victim and the level hunts him. (`framing.rs`: weapons registered to their owners, the dead drop theirs.)
+- [x] **Killphrases.** Each player gets a three-word phrase. Fragments hide in datacubes, emails and
+  interrogations; saying all three to a rival's face kills him at once. Works as an option in any Modern mode.
+  (`killphrase.rs`: a new phrase each life; the "emails" are intercepted messages at the security computers.
+  Its own standalone mode comes with Phase 4.)
+- [x] **Counter table.** Every power has an answer (cloak against Vision and thermal, radar transparency against
   eyes, hacked turrets against EMP, uniforms against a close look, Overwatch against cutting the room's power),
-  kept in data and tested in playtests.
+  kept in data. (`counters.rs` + data `counters`; still to be tuned in playtests.)
 
 ## Phase 4: Modern modes
 

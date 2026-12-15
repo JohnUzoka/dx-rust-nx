@@ -12,6 +12,7 @@ use unreal_pkg::objects::{self, pf, Palette, Texture};
 use unreal_pkg::props::{self, Value};
 use unreal_pkg::{Package, Reader};
 
+pub mod alias;
 pub mod collision;
 pub mod conversations;
 pub mod actors;
@@ -137,6 +138,8 @@ pub struct Batch {
     pub class: SurfaceClass,
     /// True for geometry in the sky room (drawn as a distant backdrop around the camera).
     pub sky: bool,
+    /// Which sky room (index into Level::sky_rooms) a sky face belongs to.
+    pub sky_room: u8,
     /// Texture scroll in UV units per second (from PF_AutoUPan/PF_AutoVPan and the zone's pan speed).
     pub uv_scroll: [f32; 2],
     /// PF_Mirrored: the face's plane in Bevy space (unit normal, distance in meters along it), for a reflection.
@@ -203,6 +206,52 @@ pub struct ZoneRule {
     pub velocity: [f32; 3],
     pub player_event: String,
     pub no_inventory: bool,
+    /// The Nameless Mod's tnmzoneinfo bNoOxygen: no air to breathe here (the space station).
+    pub no_oxygen: bool,
+    /// A WarpZoneInfo: what walks in comes out of the zone whose ThisTag is this one's OtherSideURL.
+    pub warp: Option<WarpZone>,
+    /// The zone actor's class and ZoneGravity, and (for classes of a mod) its whole property list.
+    pub class: String,
+    pub gravity: [f32; 3],
+    pub props: Vec<props::Property>,
+}
+
+/// WarpZoneInfo: its ThisTag, OtherSideURL (a tag in this map) and WarpCoords (origin and axes, saved by the editor).
+#[derive(Debug, Clone, Default)]
+pub struct WarpZone {
+    /// The zone actor's Tag (what triggers it) and its Destinations (Trigger steps OtherSideURL through them).
+    pub tag: String,
+    pub destinations: Vec<String>,
+    pub this_tag: String,
+    pub other: String,
+    pub origin: [f32; 3],
+    pub axes: [[f32; 3]; 3],
+}
+
+impl WarpZone {
+    /// UnWarp: a world point into the zone's warp space.
+    pub fn unwarp_point(&self, p: [f64; 3]) -> [f64; 3] {
+        let d = [p[0] - self.origin[0] as f64, p[1] - self.origin[1] as f64, p[2] - self.origin[2] as f64];
+        self.unwarp_vector(d)
+    }
+    pub fn unwarp_vector(&self, v: [f64; 3]) -> [f64; 3] {
+        let dot = |a: [f32; 3]| v[0] * a[0] as f64 + v[1] * a[1] as f64 + v[2] * a[2] as f64;
+        [dot(self.axes[0]), dot(self.axes[1]), dot(self.axes[2])]
+    }
+    /// Warp: a point in warp space back out into the world on this side.
+    pub fn warp_point(&self, l: [f64; 3]) -> [f64; 3] {
+        let v = self.warp_vector(l);
+        [v[0] + self.origin[0] as f64, v[1] + self.origin[1] as f64, v[2] + self.origin[2] as f64]
+    }
+    pub fn warp_vector(&self, l: [f64; 3]) -> [f64; 3] {
+        let mut out = [0.0; 3];
+        for (k, a) in self.axes.iter().enumerate() {
+            for c in 0..3 {
+                out[c] += a[c] as f64 * l[k];
+            }
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -269,6 +318,10 @@ pub struct Level {
     pub lightmap: Option<lighting::Atlas>,
     /// Bevy-space meters location of the sky zone, if any; sky batches are positioned in the same space.
     pub sky_origin: Option<[f32; 3]>,
+    /// Every sky room's origin (Bevy-space metres; the first is `sky_origin`), and per BSP zone the room it looks
+    /// into (The Nameless Mod's MultiSkyZoneInfo names its own; every other zone sees the first).
+    pub sky_rooms: Vec<[f32; 3]>,
+    pub zone_sky_room: Vec<u8>,
     pub bounds_min: [f32; 3],
     pub bounds_max: [f32; 3],
     pub stats: LevelStats,
@@ -374,6 +427,41 @@ impl TexLib {
             return None;
         }
         Some(TextureImage { name: path.to_string(), width: src.width(), height: src.height(), mips, bc1: false, bc3: false })
+    }
+
+    /// A ScriptedTexture (drawn into at run time by its NotifyActor - The Nameless Mod's TV screens): its
+    /// SourceTexture as the picture under the text, else a black USize x VSize sheet.
+    pub fn load_scripted(&mut self, path: &str) -> Option<TextureImage> {
+        let (pkg_name, rest) = path.split_once('.')?;
+        let (src_path, w, h) = {
+            let pkg = self.package(pkg_name)?;
+            let e = pkg.find_export_of_class(rest, "ScriptedTexture")?;
+            if pkg.class_name(e.class_index) != "ScriptedTexture" {
+                return None;
+            }
+            let t = objects::read_texture(pkg, e).ok();
+            let props = t.as_ref().map(|t| t.props.clone()).unwrap_or_default();
+            let num = |k: &str, d: u32| match unreal_pkg::props::find(&props, k) {
+                Some(unreal_pkg::props::Value::Int(v)) if *v > 0 => *v as u32,
+                _ => d,
+            };
+            let src = match unreal_pkg::props::find(&props, "SourceTexture") {
+                Some(unreal_pkg::props::Value::Object(i)) if *i != 0 => Some(pkg.object_path(*i)),
+                _ => None,
+            };
+            (src, num("USize", 256), num("VSize", 256))
+        };
+        if let Some(sp) = src_path {
+            if let Some((t, mut mips)) = self.load_ext(&sp, false) {
+                // One level: the picture is redrawn with its text at run time.
+                mips.truncate(1);
+                return Some(TextureImage { name: path.to_string(), width: t.width(), height: t.height(), mips, bc1: false, bc3: false });
+            }
+        }
+        let (w, h) = (w.clamp(1, 2048), h.clamp(1, 2048));
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        px.chunks_mut(4).for_each(|c| c[3] = 255);
+        Some(TextureImage { name: path.to_string(), width: w, height: h, mips: vec![px], bc1: false, bc3: false })
     }
 
     /// Like `load_image` but palette index 0 is always transparent (UI icons are drawn masked).
@@ -1007,6 +1095,50 @@ pub fn build_level(
         .filter(|(_, &za)| za > 0 && pkg.exports.get(za as usize - 1).is_some_and(|e| pkg.class_name(e.class_index) == "SkyZoneInfo"))
         .map(|(i, _)| i)
         .collect();
+    // Several sky rooms: each SkyZoneInfo zone's actor location; the room of the first SkyZoneInfo (sky_loc) first.
+    let actor_props = |za: i32| -> Vec<props::Property> {
+        let Some(e) = pkg.exports.get(za as usize - 1) else { return Vec::new() };
+        let mut r = Reader::new(pkg.export_data(e), 0);
+        if e.flags & props::RF_HAS_STACK != 0 && props::skip_state_frame(&mut r).is_err() {
+            return Vec::new();
+        }
+        props::read_properties(pkg, &mut r).unwrap_or_default()
+    };
+    let mut sky_room_list: Vec<(usize, [f32; 3])> = sky_zones
+        .iter()
+        .map(|&z| {
+            let loc = match props::find(&actor_props(model.zone_actors[z]), "Location") {
+                Some(Value::Vector(l)) => *l,
+                _ => [0.0; 3],
+            };
+            (z, loc)
+        })
+        .collect();
+    if let Some(c) = sky_loc {
+        sky_room_list.sort_by_key(|r| r.1 != c);
+    }
+    let room_of_zone = |z: usize| sky_room_list.iter().position(|r| r.0 == z).unwrap_or(0) as u8;
+    let zone_sky_room: Vec<u8> = model
+        .zone_actors
+        .iter()
+        .map(|&za| {
+            if za <= 0 || sky_room_list.len() < 2 {
+                return 0;
+            }
+            let Some(e) = pkg.exports.get(za as usize - 1) else { return 0 };
+            if !pkg.class_name(e.class_index).eq_ignore_ascii_case("MultiSkyZoneInfo") {
+                return 0;
+            }
+            match props::find(&actor_props(za), "MasterSkyZoneInfo") {
+                Some(Value::Object(m)) if *m > 0 => model
+                    .zone_actors
+                    .iter()
+                    .position(|&x| x == *m)
+                    .map_or(0, room_of_zone),
+                _ => 0,
+            }
+        })
+        .collect();
     // Per-zone texture pan speeds (zone 0 / no actor: ZoneInfo defaults of 1.0).
     let zone_pan: Vec<[f32; 2]> = model
         .zone_actors
@@ -1099,6 +1231,48 @@ pub fn build_level(
                 velocity: vel,
                 player_event: name("ZonePlayerEvent"),
                 no_inventory: b("bNoInventory"),
+                no_oxygen: b("bNoOxygen"),
+                class: pkg.class_name(e.class_index).to_string(),
+                gravity: match props::find(&ps, "ZoneGravity") {
+                    Some(Value::Vector(v)) => *v,
+                    _ => [0.0, 0.0, -950.0],
+                },
+                props: if matches!(pkg.class_name(e.class_index), "ZoneInfo" | "WaterZone" | "SkyZoneInfo" | "LevelInfo" | "DeusExLevelInfo" | "WarpZoneInfo") {
+                    Vec::new()
+                } else {
+                    ps.clone()
+                },
+                warp: (pkg.class_name(e.class_index) == "WarpZoneInfo"
+                    || matches!(props::find(&ps, "OtherSideURL"), Some(Value::Str(_))))
+                .then(|| {
+                    let other = match props::find(&ps, "OtherSideURL") {
+                        Some(Value::Str(v)) => v.clone(),
+                        _ => String::new(),
+                    };
+                    let mut f = [0.0f32; 12];
+                    if let Some(Value::Struct(_, bytes)) = props::find(&ps, "WarpCoords") {
+                        for (k, c) in bytes.chunks_exact(4).take(12).enumerate() {
+                            f[k] = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                        }
+                    }
+                    let mut destinations: Vec<(u32, String)> = ps
+                        .iter()
+                        .filter(|p| p.name.eq_ignore_ascii_case("Destinations"))
+                        .filter_map(|p| match &p.value {
+                            Value::Str(s) => Some((p.index, s.clone())),
+                            _ => None,
+                        })
+                        .collect();
+                    destinations.sort_by_key(|x| x.0);
+                    WarpZone {
+                        tag: name("Tag"),
+                        destinations: destinations.into_iter().map(|x| x.1).collect(),
+                        this_tag: name("ThisTag"),
+                        other,
+                        origin: [f[0], f[1], f[2]],
+                        axes: [[f[3], f[4], f[5]], [f[6], f[7], f[8]], [f[9], f[10], f[11]]],
+                    }
+                }),
             }
         })
         .collect();
@@ -1166,7 +1340,7 @@ pub fn build_level(
     // The game's texel size of each level texture (UVs use it; an HD texture has more pixels).
     let mut logical: HashMap<usize, (f32, f32)> = HashMap::new();
     lib.hd_scope = true;
-    let mut batch_index: HashMap<(Option<usize>, SurfaceClass, bool, [i32; 2], Option<[i32; 4]>, bool, bool), usize> = HashMap::new();
+    let mut batch_index: HashMap<(Option<usize>, SurfaceClass, bool, [i32; 2], Option<[i32; 4]>, bool, bool, u8), usize> = HashMap::new();
     let mut batches: Vec<Batch> = Vec::new();
     let mut bmin = [f32::MAX; 3];
     let mut bmax = [f32::MIN; 3];
@@ -1339,6 +1513,11 @@ pub fn build_level(
                         textures.push(img);
                         return Some((idx, false));
                     }
+                    if let Some(img) = lib.load_scripted(&path) {
+                        let idx = textures.len();
+                        textures.push(img);
+                        return Some((idx, false));
+                    }
                     // A FireTexture on the BSP (the training's hologram tubes, BobPage.BP_FX_03): a warmed-up frame
                     // stands in, and dxview animates it by name (as on meshes).
                     if let Some(mut f) = lib.load_fire(&path) {
@@ -1454,11 +1633,18 @@ pub fn build_level(
         });
         let mirror_key = mirror.map(|m| [(m[0] * 1000.0) as i32, (m[1] * 1000.0) as i32, (m[2] * 1000.0) as i32, (m[3] * 100.0) as i32]);
         let one_sided = matches!(class, SurfaceClass::Translucent | SurfaceClass::Modulated) && surf.poly_flags & 0x100 == 0;
-        let bi = *batch_index.entry((tex_idx, class, is_sky, scroll_key, mirror_key, water_opaque, one_sided)).or_insert_with(|| {
+        let sky_room = if is_sky && sky_room_list.len() > 1 {
+            let zi = |v: i32| (v > 0).then_some(v as usize).filter(|z| sky_zones.contains(z));
+            zi(node.zone[1]).or(zi(node.zone[0])).map_or(0, room_of_zone)
+        } else {
+            0
+        };
+        let bi = *batch_index.entry((tex_idx, class, is_sky, scroll_key, mirror_key, water_opaque, one_sided, sky_room)).or_insert_with(|| {
             batches.push(Batch {
                 texture: tex_idx,
                 class,
                 sky: is_sky,
+                sky_room,
                 uv_scroll,
                 mirror,
                 water_opaque,
@@ -1745,6 +1931,8 @@ pub fn build_level(
         lights,
         actors: actor_list,
         sky_origin: sky_loc.map(ue_to_bevy),
+        sky_rooms: sky_room_list.iter().map(|r| ue_to_bevy(r.1)).collect(),
+        zone_sky_room,
         bounds_min: bmin,
         bounds_max: bmax,
         stats,
