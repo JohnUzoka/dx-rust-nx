@@ -23,7 +23,8 @@ half = "2.7"
 # Gamepads (XInput / Windows.Gaming.Input / evdev) for controller support.
 gilrs = "0.11"
 cpal = "0.15"
-hidapi = { version = "2.6", default-features = false, features = ["linux-static-hidraw"] }
+# macos-shared-device: gilrs reads the same pad, and hidapi otherwise opens it exclusively on macOS.
+hidapi = { version = "2.6", default-features = false, features = ["linux-static-hidraw", "macos-shared-device"] }
 # Ragdolls (skeletal.rs ragdoll): rigid bodies and joints.
 avian3d = { version = "0.7", default-features = false, features = ["3d", "f32", "parry-f32", "parallel", "xpbd_joints"] }
 

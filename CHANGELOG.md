@@ -2,6 +2,58 @@
 
 ## Unreleased
 
+### Performance settings and speed-ups (thanks to JohnUzoka, PRs #17-#36)
+From his Nintendo Switch port of DX RUST, one change per pull request:
+- New Settings > Enhancements > Performance group: Anti-Aliasing, HDR Rendering, Lean Rendering, Lean Updates and an
+  FPS Counter (frames a second and frame time, top right). The first two are on and the rest off by default, so the
+  picture is as before.
+- Lean Rendering leaves out GPU work that adds nothing to the picture: the level shader is compiled per material with
+  only what it uses, the dynamic lights are lit the way Unreal 1 did (drawn into a copy of the lightmap where they
+  reach, so the level shader walks no lights), the shadow-light walk on meshes only where shadow lights exist, and
+  still decorations that share a material are drawn as batches.
+- Lean Updates redraws menus, the cursor, conversation windows and the HUD only when they change, keeps hidden HUD
+  windows out of the layout and skips critters nobody sees; the InfoLink portrait is a HUD window of its own.
+- Open Sea (Visuals, off by default): without Modern Water, the sea runs on to the horizon in the Classic look.
+- Faster everywhere: the BSP sweep walks each node with only its part of the sweep, fewer collision checks and copies
+  on the main thread, settings read without the lock, sounds and speech decoded off the frame, the death screen's
+  save lookup only after saves change, and the WetTexture / WaveTexture water pictures made at an eighth of the cost
+  (the same picture to the bit).
+- Controller: separate horizontal and vertical look sensitivity, a light push on the stick walks, and either face
+  button goes on in a conversation and picks the highlighted choice.
+- Mouse look keeps working after Load Game, after Escape skips a line and on the death screen.
+- The profiler (DXVIEW_PROF) has more scopes, a UI and modified-asset census and a mirror line.
+
+### macOS (thanks to poltak, PR #5)
+- Apple Silicon Macs run the game natively on Metal. `BUILD_MAC.sh` makes `dist/DX RUST.app`.
+- The launcher and the game find the Deus Ex folder in the Steam library, in the folder that Steam's
+  `download_depot` command writes, and in the usual folders.
+- An app bundle keeps settings and saves in Application Support.
+- The mouse is released when the game loses focus, and the window keeps its size on a Retina display.
+- Upscaling works without temporal antialiasing on macOS, because Metal can't draw the skeletal bodies with its
+  motion vectors. Native AA only sharpens there.
+
+### GitHub fixes (November 5)
+- A thrown body flies as the original's flat carcass instead of a standing person's tall cylinder, so it lands on
+  the training med room's table (and anywhere with a low ceiling) instead of hitting an invisible wall (#40).
+- The key ring turns in the lock when you use it on a door, as in the original (#37).
+- The info boxes over doors, keypads and items use the game's own bitmap font with its shadow, darkened
+  background and the coloured Lock / Door / Bypass strength bars with the pick or tool count on them (#38).
+- The toxic pool in the training works as in the original (#39): it only starts to hurt once your swim timer runs
+  out, you swim at the original's (walking) pace instead of about three times faster, and the damage display shows
+  how much the hazmat suit absorbs (its font was looked up in the wrong package, so the percentage never showed).
+- Things you pick up in the training no longer vanish (#11): the "stand here" triggers (the munitions trooper's)
+  never reset once you walked out of them, so the training kept taking your inventory away, the hazmat suit too.
+  Every trigger the player walks out of now reacts the way the original's do.
+- The key ring is highlighted on the belt when it's in your hand (#12).
+- Classic water is see-through again (#13): additive water was being drawn solid, hiding the pool floor and its
+  lights.
+- Carrying a body, a right click on a door or a switch uses it instead of dropping the body (#14).
+- Mouse look no longer stops after dying and loading (#16): when the window couldn't take the pointer for a moment,
+  it was never asked again until you clicked.
+- Modern Water's screen-space reflections are steadier: rays leave the flat surface and the waves only bend the
+  picture, so the grey shimmer of stray samples is gone; bright lamps no longer leave white sparks. Both
+  reflection modes are a little stronger.
+
 - UI Scale (Settings > Display: 100%, 125% or 150%) makes the whole UI bigger - the HUD, the menus, the inventory
   and the computer screens - for small or far-away screens such as a handheld's, as far as it fits the screen: the
   HUD never grows past the original's 640-unit width, so the belt stays on screen. 100% is the original size.

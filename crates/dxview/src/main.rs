@@ -29,6 +29,7 @@ mod relight;
 mod lmlights;
 mod threads;
 mod alloc;
+mod perf;
 mod skyfollow;
 mod glow;
 mod vision;
@@ -146,6 +147,7 @@ mod bodyfx;
 mod healui;
 mod optfixes;
 mod alertui;
+mod fps;
 mod hudfade;
 mod upscale;
 mod viewcam;
@@ -534,9 +536,7 @@ fn install_crash_log() {
     std::panic::set_hook(Box::new(move |info| {
         let msg = format!("dxview crashed: {info}\n{}\n", std::backtrace::Backtrace::force_capture());
         eprintln!("{msg}");
-        if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
-            let _ = std::fs::write(dir.join("crash.log"), &msg);
-        }
+        let _ = std::fs::write(unreal_pkg::paths::data_dir().join("crash.log"), &msg);
         prev(info);
     }));
 }
@@ -587,8 +587,6 @@ pub fn make_player(level: &Level, (params, eye_height, bob): (MoveParams, f64, f
 }
 
 mod horizon;
-mod perf;
-mod fps;
 
 fn main() {
     horizon::init();
@@ -603,9 +601,7 @@ fn main() {
         .filter(|a| !a.starts_with("--"))
         .cloned()
         .or_else(|| {
-            // Beside the exe, or in the working folder where the exe's path is unknown (the Switch).
-            let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())).unwrap_or_default();
-            std::fs::read_to_string(dir.join("launcher.txt"))
+            std::fs::read_to_string(unreal_pkg::paths::data_dir().join("launcher.txt"))
                 .ok()?
                 .lines()
                 .find_map(|l| l.strip_prefix("GamePath=").map(|v| v.trim().to_string()))
@@ -619,7 +615,7 @@ fn main() {
     // Mods (unreal_pkg::mods): the launcher's Mods page writes Mod.<id>= / ModOn.<id>= lines in launcher.txt (Lay D
     // Denton's older LDDPPath= still counts). Overlays (Lay D Denton) are laid over the game folder, addons searched
     // after it, HD texture packs used texture by texture. DXVIEW_MOD (';'-separated folders) adds overlays for tests.
-    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())).unwrap_or_default();
+    let exe_dir = unreal_pkg::paths::data_dir();
     let launcher_lines = unreal_pkg::mods::read_launcher_txt(&exe_dir.join("launcher.txt"));
     let mut mod_settings = unreal_pkg::mods::from_lines(&launcher_lines);
     // ModAssets=<folder>: one folder holding every mod (the launcher's Mod Assets row).
@@ -820,10 +816,14 @@ fn main() {
         .add_systems(loader::LevelSetup, setup)
         .add_systems(Startup, (detect_bc1, loader::first_level_setup).chain())
         .add_systems(First, loader::loader_system.before(save::save_first_system))
+        .add_systems(First, cursor_watchdog_system)
+        .add_systems(PostUpdate, cursor_record_system)
         .add_systems(Update, (loader::settle_system, loader::loading_screen_system).chain())
         .add_systems(Startup, fps::spawn_fps_text)
         .add_systems(Update, fps::fps_system)
         .add_systems(Update, movers::mover_riders_system.after(movers::tick_movers).before(actors::deco_physics))
+        .add_systems(Startup, fps::spawn_fps_text)
+        .add_systems(Update, fps::fps_system)
         .add_systems(
             Update,
             (
@@ -965,6 +965,7 @@ fn main() {
             (gamepad::poll_system, keybinds::remap_system).chain().after(bevy::input::InputSystems),
         )
         .add_systems(Update, keybinds::bind_menu_system.before(cursor_grab))
+        .add_plugins(PlatformPlugin)
         .add_systems(Last, drop_texture_pixels.run_if(texture_pixels_due))
         .add_systems(Last, (prof::prof_report_system, prof::scene_frames_system, prof::scene_stats_system, prof::prof_ab_system, prof::prof_features_system, prof::mesh_owner_system, prof::camera_report_system, prof::bounds_report_system, prof::census_system))
         .init_resource::<consys::ConSetup>()
@@ -2089,6 +2090,46 @@ fn texture_pixels_due(mut seen: Local<u64>, mut wait: Local<u8>) -> bool {
     *wait == 0
 }
 
+/// What the game last asked the pointer to be (set by cursor_record_system when a system changed it this frame).
+static CURSOR_WANT: std::sync::Mutex<(Option<CursorGrabMode>, Option<CursorGrabMode>)> = std::sync::Mutex::new((None, None));
+
+/// Bevy's winit side puts CursorOptions.grab_mode back to what it was when the grab fails (the window not focused
+/// for a moment, say while a save loads after dying), and nothing in the game asks again, so the mouse stopped
+/// looking until a click. Re-ask while the game still wants the pointer locked and the window has focus.
+fn cursor_watchdog_system(
+    mut cursor: Single<&mut CursorOptions>,
+    window: Single<&Window>,
+    time: Res<Time<Real>>,
+    mut last_try: Local<f32>,
+    mut was_focused: Local<bool>,
+) {
+    let Ok(mut w) = CURSOR_WANT.lock() else { return };
+    let focused = window.focused;
+    let regained = focused && !*was_focused;
+    *was_focused = focused;
+    if w.0 == Some(CursorGrabMode::Locked) && focused {
+        let now = time.elapsed_secs();
+        if cursor.grab_mode != CursorGrabMode::Locked && now - *last_try > 0.25 {
+            *last_try = now;
+            cursor.grab_mode = CursorGrabMode::Locked;
+            cursor.visible = false;
+        } else if regained {
+            // Back in the window: have the grab applied again.
+            cursor.set_changed();
+        }
+    }
+    w.1 = Some(cursor.grab_mode);
+}
+
+/// Notes the pointer mode a game system set this frame (anything different from what the watchdog left in First).
+fn cursor_record_system(cursor: Single<&CursorOptions>) {
+    if let Ok(mut w) = CURSOR_WANT.lock() {
+        if w.1 != Some(cursor.grab_mode) {
+            w.0 = Some(cursor.grab_mode);
+        }
+    }
+}
+
 /// A click takes the mouse for looking. Escape doesn't let it go here: in play it opens the menu, which frees the
 /// cursor and takes it back on closing, and the screens that use Escape (conversations, cut scenes, the inventory,
 /// terminals) keep the cursor as they need; freeing it under them left play without mouse look until a click, and
@@ -2107,6 +2148,37 @@ fn cursor_grab(
     if mouse.just_pressed(MouseButton::Left) && !menu.open && !consys::third_person() && !menus::open() {
         cursor.visible = false;
         cursor.grab_mode = CursorGrabMode::Locked;
+    }
+}
+
+/// What only one platform needs.
+struct PlatformPlugin;
+
+impl Plugin for PlatformPlugin {
+    #[allow(unused_variables)]
+    fn build(&self, app: &mut App) {
+        #[cfg(target_os = "macos")]
+        app.add_systems(Update, release_cursor_without_focus.after(cursor_grab));
+    }
+}
+
+/// A locked cursor on macOS holds the mouse for the whole system, and neither winit nor Bevy lets go when the window
+/// loses focus: without this, Cmd-Tab leaves the player with a mouse that doesn't move in the other app.
+#[cfg(target_os = "macos")]
+fn release_cursor_without_focus(
+    mut focus: MessageReader<bevy::window::WindowFocused>,
+    mut cursor: Single<&mut CursorOptions>,
+    mut was_locked: Local<bool>,
+) {
+    for e in focus.read() {
+        if !e.focused && cursor.grab_mode == CursorGrabMode::Locked {
+            *was_locked = true;
+            cursor.grab_mode = CursorGrabMode::None;
+            cursor.visible = true;
+        } else if e.focused && std::mem::take(&mut *was_locked) {
+            cursor.grab_mode = CursorGrabMode::Locked;
+            cursor.visible = false;
+        }
     }
 }
 
@@ -2702,9 +2774,11 @@ fn fly(
                 params.ground_speed *= 0.3;
             }
         }
-        // WaterSpeed = Default.WaterSpeed x SkillSwimming (untrained 1.0).
+        // WaterSpeed = Default.WaterSpeed x SkillSwimming (untrained 1.0), at the walking pace: PlayerSwimming's
+        // PlayerTick sets bIsWalking = True every frame ("don't let the player run if swimming"), and walking is
+        // 0.3 of the speed as on land - at the full 300 JC swam about three times faster than in the original (#39).
         params.water_speed =
-            player.params.water_speed * crate::abilities::skill("SkillSwimming") as f64;
+            player.params.water_speed * crate::abilities::skill("SkillSwimming") as f64 * 0.3;
         player.body.bumped.clear();
         let dt = test_dt.unwrap_or((time.delta_secs_f64()).min(0.1));
         let steps = (dt / (1.0 / 120.0)).ceil().max(1.0) as usize;

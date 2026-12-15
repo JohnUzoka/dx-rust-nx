@@ -283,7 +283,7 @@ pub fn water_system(
                 // with any specular transmission is drawn in the transmissive pass, after the opaque world is
                 // copied (the shader turns the transmission itself off again).
                 m.base.specular_transmission = if ssr && !opaque { 1e-3 } else { 0.0 };
-                m.extension.params.ssr = Vec4::new(if ssr && !opaque { 1.0 } else { 0.0 }, 20.0, 0.0, 0.0);
+                m.extension.params.ssr = Vec4::new(if ssr && !opaque { 1.0 } else { 0.0 }, 28.0, 0.0, 0.0);
             }
         }
     }
@@ -801,7 +801,7 @@ pub fn backing_material() -> StandardMaterial {
     }
 }
 
-/// The open sea shows only with Modern Water (and the edge walls go).
+/// The open sea shows only with Modern Water or Open Sea (and the edge walls go).
 #[allow(clippy::type_complexity)]
 pub fn ocean_system(
     mut commands: Commands,

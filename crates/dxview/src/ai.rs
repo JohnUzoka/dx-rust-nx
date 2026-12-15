@@ -6411,7 +6411,7 @@ pub fn player_health_ui(
     mut player: ResMut<Player>,
     mut hud: ResMut<HudMessage>,
     mut flash: Single<&mut BackgroundColor, With<DamageFlash>>,
-    mut has_save: Local<Option<(u64, bool)>>,
+    mut has_save: Local<Option<(u64, String, bool)>>,
 ) {
     let _prof = crate::prof::scope("ai::player_health_ui");
     let dt = time.delta_secs();
@@ -6432,14 +6432,15 @@ pub fn player_health_ui(
     }
     if ph.dead {
         // Ours: Enter (pad: the Jump button) loads the most recent save; worded for the device in use. Whether there
-        // is one is asked again only after a save is written or deleted: save::latest lists the save folder and looks
-        // at each file, which took 10 ms a frame on the Switch's SD card (log14a).
+        // is one is asked again only after a save is written or deleted, or for another character: save::latest
+        // lists the save folder and looks at each file, every frame the death screen was up.
         let g = crate::save::generation();
-        let any = match *has_save {
-            Some((at, any)) if at == g => any,
+        let who = crate::save::active_char();
+        let any = match &*has_save {
+            Some((at, of, any)) if *at == g && *of == who => *any,
             _ => {
                 let any = crate::save::latest().is_some();
-                *has_save = Some((g, any));
+                *has_save = Some((g, who, any));
                 any
             }
         };

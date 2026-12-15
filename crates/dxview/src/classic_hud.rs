@@ -1169,6 +1169,19 @@ pub fn classic_hud_system(
                 (ww, wh, s).hash(&mut h);
                 Some(h.finish())
             }
+            // Lean Updates: the conversation windows (a cut scene is all conversation). The upper one is only its
+            // background; the lower one is the speaker, the line and the choices, where the letterbox puts it (the
+            // choice rows for the mouse stay as last drawn).
+            Win::ConUpper if crate::perf::lean_updates() => Some(hkey(&(ww, wh, s))),
+            Win::ConLower if crate::perf::lean_updates() => {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (ww, wh, s, y, sw).hash(&mut h);
+                con.play.as_ref().map(|p| (&p.name, &p.text, p.player_line, p.forced, &p.choices, p.focus)).hash(&mut h);
+                crate::gamepad::pad_in_use().hash(&mut h);
+                std::mem::discriminant(&crate::gamepad::glyph_kind()).hash(&mut h);
+                Some(h.finish())
+            }
             _ => None,
         };
         // A settings change (theme, translucency, borders) redraws everything.
@@ -1864,7 +1877,9 @@ fn draw_damage(hud: &mut ClassicHud, assets: &mut RuntimeAssets, c: &mut Canvas)
         }
     }
     if hud.absorb != 0.0 {
-        if let Some(f) = hud.font(assets, "TechSmall") {
+        // Font'TechSmall' lives in Extension.u (DeusEx.u imports it from there): looked up in DeusExUI.u it was
+        // never found, so the percent was never drawn.
+        if let Some(f) = hud.font(assets, "Extension.TechSmall") {
             let s = format!("{}% Absorb", (hud.absorb * 100.0) as i32);
             let tw = f.width(&s);
             let col = [0, (255.0 * max_alpha.max(0.0)) as u8, 0];
@@ -2249,7 +2264,7 @@ fn draw_belt(
                 )
             }
             None if slot == 0 => (
-                None,
+                Some("NanoKeyRing".to_string()),
                 hud.str_default(assets, "NanoKeyRing", "beltDescription")
                     .unwrap_or_else(|| "KEY RING".into()),
                 hud.path_default(assets, "NanoKeyRing", "Icon"),

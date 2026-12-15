@@ -26,8 +26,8 @@ fn flags() -> u8 {
     FLAGS.load(Relaxed)
 }
 
-/// 4x MSAA on the cameras that draw into the window while SSAO is off (setting AntiAliasing). Off: no
-/// anti-aliasing at all.
+/// 4x MSAA on the cameras that draw into the window while SSAO and Upscaling are off (setting AntiAliasing). Off: no
+/// MSAA.
 pub fn msaa() -> bool {
     flags() & MSAA != 0
 }

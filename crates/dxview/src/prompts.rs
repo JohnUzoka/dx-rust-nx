@@ -32,7 +32,7 @@ fn bar_width(items: &[(PadBtn, &str)], font: &crate::uicanvas::UiFont) -> i32 {
 /// Show / place / (re)build one image node (`linear`: shown at a fractional scale, filtered down from the whole
 /// one `s` it's drawn at).
 #[allow(clippy::too_many_arguments)]
-fn present<T: Component + Default, F: bevy::ecs::query::QueryFilter>(
+pub(crate) fn present<T: Component + Default, F: bevy::ecs::query::QueryFilter>(
     commands: &mut Commands,
     images: &mut Assets<Image>,
     layers: &mut Assets<HudLayer>,
