@@ -732,10 +732,11 @@ pub fn classic_hud_system(
     let dt = time.delta_secs();
     let hud = &mut *hud;
     let assets = &mut *assets;
-    let s = crate::hud::ui_scale(&window) as i32;
+    // s: the whole scale the windows are drawn at; d: the scale shown (fractional with UI Scale).
+    let (s, d) = crate::hud::ui_scales(&window);
     let (sw, sh) = (
-        window.physical_width() as i32 / s,
-        window.physical_height() as i32 / s,
+        (window.physical_width() as f32 / d) as i32,
+        (window.physical_height() as f32 / d) as i32,
     );
     let _to_logical = |v: i32| v as f32 * s as f32 / window.scale_factor();
 
@@ -1333,7 +1334,7 @@ impl HudFrame {
             ),
             Win::ConCursor => {
                 let pos = window.cursor_position().map(|c| {
-                    let k = window.scale_factor() / s as f32;
+                    let k = window.scale_factor() / d;
                     ((c.x * k) as i32 - 32, (c.y * k) as i32 - 32)
                 });
                 let choosing = third && con.play.as_ref().is_some_and(|p| !p.choices.is_empty() && p.win_pos >= 1.0);

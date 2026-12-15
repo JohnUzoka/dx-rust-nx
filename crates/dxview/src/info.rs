@@ -7,6 +7,24 @@
 use bevy::prelude::*;
 use glam::DVec3;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// A readable's text is on screen: `info_system` keeps it each frame, for the pad's B (`showing`, `close`).
+pub(crate) static SHOWING: AtomicBool = AtomicBool::new(false);
+/// `close` asked for the text to go; `info_system` closes it.
+static CLOSE: AtomicBool = AtomicBool::new(false);
+
+/// A readable's text is on screen.
+pub fn showing() -> bool {
+    SHOWING.load(Ordering::Relaxed)
+}
+
+/// Closes the readable's text on screen (`info_system` this frame or the next).
+pub fn close() {
+    if SHOWING.swap(false, Ordering::Relaxed) {
+        CLOSE.store(true, Ordering::Relaxed);
+    }
+}
 
 /// One TextWindow of the information display: its text, alignment (0 left, 1 centre, 2 right) and colour.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -230,6 +248,7 @@ pub fn reset_level() {
     if let Ok(mut g) = SHOWN.lock() {
         *g = None;
     }
+    SHOWING.store(false, Ordering::Relaxed);
 }
 
 /// InformationDevices.Tick: the window goes when the reader's FrobTarget isn't the device any more (or the device
@@ -239,12 +258,20 @@ pub fn info_system(
     hl: Res<crate::frobui::FrobHighlight>,
 ) {
     let _prof = crate::prof::scope("info::info_system");
+    // A controller's B (gamepad.rs: `close`) asks for it to go.
+    if CLOSE.swap(false, Ordering::Relaxed) {
+        info.open = None;
+    }
     if let Some(o) = &info.open {
         // (A broken device is no longer anyone's frob target either.)
         let looking = hl.target.as_ref().is_some_and(|t| t.blocker == Some(o.blocker));
         if !looking {
             info.open = None;
         }
+    }
+    // Ours: a screen opened over the game (the inventory, a menu, a computer) closes it too.
+    if info.open.is_some() && crate::inventory_screen::screen_open() {
+        info.open = None;
     }
     let want = info.open.as_ref().map(|o| {
         use std::hash::{Hash, Hasher};
@@ -258,6 +285,8 @@ pub fn info_system(
             *g = info.open.as_ref().zip(want).map(|(o, k)| (k, o.paras.clone()));
         }
     }
+    // For the pad's B: text is on screen while it shows.
+    SHOWING.store(info.open.is_some(), Ordering::Relaxed);
 }
 
 #[cfg(test)]

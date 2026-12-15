@@ -395,6 +395,34 @@ fn hud_scale_choice() -> Choice {
     }
 }
 
+/// Our own choice: UI Scale on the Display screen, under HUD Scale: a slider with a stop for each of hud.rs's
+/// `UI_SCALES`.
+fn ui_scale_choice() -> Choice {
+    let v = setting!("UIScale");
+    let vals = crate::hud::UI_SCALES;
+    Choice {
+        key: "UIScale".into(),
+        label: "|&UI Scale".into(),
+        help: "Makes the HUD, menus, inventory and computers bigger, as far as they fit the screen. 100% is the original size.".into(),
+        kind: ChoiceKind::Slider {
+            ticks: vals.len() as i32,
+            start: vals[0],
+            end: vals[vals.len() - 1],
+            labels: vals.iter().map(|v| format!("{v}%")).collect(),
+        },
+        value: v,
+        saved: v,
+        info_w: 77,
+        info_x: 270,
+        control_x: 270,
+        voff: 0,
+        dropdown: false,
+    }
+}
+
+/// The characters a new game's name may have (its edit window's filter).
+const NAME_CHARS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz1234567890 ";
+
 /// Ours, in place of Toggle Full-Screen Mode: Full Screen (exclusive), Windowed, or Borderless (a screen-sized
 /// window without borders, so alt-tab and clicking out behave).
 fn display_mode_choice() -> Choice {
@@ -1688,6 +1716,7 @@ fn open_window(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str) ->
                 let at = choices.iter().position(|c| c.key == "Resolution").map_or(choices.len(), |i| i + 1);
                 choices.insert(at, vsync_choice());
                 choices.push(hud_scale_choice());
+                choices.push(ui_scale_choice());
             }
             for c in choices.iter_mut().filter(|c| c.key == "Resolution") {
                 c.info_w = 110;
@@ -1854,6 +1883,7 @@ fn pad_option_choices() -> Vec<Choice> {
         e("PadInvertLook", "|&Invert Controller Look", "Push the right stick up to look down.", &["Disabled", "Enabled"]),
         e("PadDeadzone", "Stick |&Deadzone", "How far a stick moves before it counts.", &["Very Small", "Small", "Normal", "Large", "Very Large"]),
         e("PadAimSlowdown", "|&Aim Slowdown", "The right stick turns more slowly while the crosshair is on an enemy.", &["Disabled", "Enabled"]),
+        e("PadAimSensitivity", "Aiming |&Sensitivity", "The right stick's speed while aiming through sights, a scope or binoculars. Normal follows the zoom; Unchanged ignores it.", &["Unchanged", "Very Slow", "Slow", "Normal", "Fast", "Very Fast"]),
         e("PadAugPages", "Aug |&Hotkey Pages", "The D-pad toggles pages of three augmentations; tap the wheel button to turn the page, hold it for the wheel.", &["Disabled", "Enabled"]),
         e("PadHints", "Button |&Hints", "A bar at the bottom of menus and screens showing what the controller's buttons do there.", &["Disabled", "Enabled"]),
         e("PadFrobPrompt", "Button Prompts on |&Objects", "Show the Use button beside the name of what you're looking at (not in the original).", &["Disabled", "Enabled"]),
@@ -2975,7 +3005,7 @@ fn live_preview(c: &Choice) {
     }
     if matches!(
         c.key.as_str(),
-        "MusicVolume" | "SoundVolume" | "SpeechVolume" | "AdjustBrightness" | "MenuColor" | "HUDColor" | "HUDScale" | "MenuTranslucency"
+        "MusicVolume" | "SoundVolume" | "SpeechVolume" | "AdjustBrightness" | "MenuColor" | "HUDColor" | "HUDScale" | "UIScale" | "MenuTranslucency"
     ) {
         crate::settings::set(&c.key, c.value);
     }
@@ -3620,8 +3650,12 @@ fn left_press(cx: &mut InCx) -> Option<&'static str> {
                     let p = win_pos(win, cx.fonts, cx.view.sw, cx.view.sh);
                     st.drag = Some((mouse.0 - p.0, mouse.1 - p.1));
                 }
-                W::Edit(_) => {
+                W::Edit(n) => {
                     win.focus = Some(w);
+                    // On the Switch there are no keys to type with: the new game's name opens its keyboard.
+                    if let (0, Body::NewGame(ng)) = (n, &mut win.body) {
+                        crate::horizon::type_into(&mut ng.name, "Name", false, Some(NAME_CHARS));
+                    }
                 }
                 W::Row(l, r) => {
                     let double = st.last_click.1 == Some(w) && st.clock - st.last_click.0 < 0.4;
@@ -3726,7 +3760,10 @@ fn left_held(cx: &mut InCx) {
                         if t != c.slider_tick() {
                             c.set_tick(t);
                             crate::sound::play_player("DeusExSounds.UserInterface.Menu_Slider", 0.25, 0.0);
-                            live_preview(c);
+                            // UI Scale resizes the menu under the pointer: applied when it lets go.
+                            if c.key != "UIScale" {
+                                live_preview(c);
+                            }
                         }
                     }
                 }
@@ -3749,6 +3786,11 @@ fn release_and_wheel(cx: &mut InCx, wheel: &mut MessageReader<MouseWheel>) {
     if cx.binds.buttons.just_released(MouseButton::Left) {
         st.drag = None;
         if let Some(w) = st.pressed.take() {
+            if let (W::Slider(i), Body::Choices { choices }) = (w, &st.stack[top].body) {
+                if let Some(c) = choices.get(i as usize).filter(|c| c.key == "UIScale") {
+                    live_preview(c);
+                }
+            }
             if hover_w == Some(w) {
                 activate(st, top, w, false, &mut *cx.hud, &mut *cx.assets, acts);
             }
@@ -3870,7 +3912,7 @@ fn screen_typing(cx: &mut InCx, k: &KeyCode, text: &Option<String>) -> bool {
     }
     // An edit with the focus takes typing (MenuUIEditWindow; the new-game name keeps to its filter).
     if let (Some(W::Edit(0)), Body::NewGame(ng)) = (win.focus, &mut win.body) {
-        let filter = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz1234567890 ";
+        let filter = NAME_CHARS;
         let t = text.as_deref().map(|t| t.chars().filter(|c| filter.contains(*c)).collect::<String>());
         if !matches!(k, KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Tab) {
             ng.name.key(*k, t.as_deref().filter(|t| !t.is_empty()), shift, ctrl);

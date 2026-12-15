@@ -1010,6 +1010,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "bevy_horizon"
+version = "0.1.0"
+dependencies = [
+ "bevy_app",
+ "bevy_asset",
+ "bevy_ecs",
+ "bevy_input",
+ "bevy_mesh",
+ "bevy_render",
+ "bevy_tasks",
+ "bevy_window",
+ "raw-window-handle",
+ "tracing",
+]
+
+[[package]]
 name = "bevy_image"
 version = "0.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2795,6 +2811,7 @@ version = "0.1.0"
 dependencies = [
  "avian3d",
  "bevy",
+ "bevy_horizon",
  "bincode",
  "cpal",
  "dx-level",
@@ -2810,7 +2827,9 @@ dependencies = [
  "raw-window-handle",
  "ron",
  "serde",
+ "switch-update",
  "unreal-pkg",
+ "wgpu",
  "windows-sys 0.59.0",
  "winresource",
 ]
@@ -5777,6 +5796,16 @@ dependencies = [
  "skrifa 0.44.0",
  "yazi",
  "zeno",
+]
+
+[[package]]
+name = "switch-update"
+version = "0.1.0"
+dependencies = [
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

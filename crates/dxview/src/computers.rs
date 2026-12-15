@@ -2651,6 +2651,7 @@ fn term_mouse(t: &mut Term, wx: &mut Wx, binds: &Bindings, fr: &CompFrame, hover
                     }
                     Wid::Edit(n) => {
                         t.focus = Some(w);
+                        let (header, secret) = edit_label(t, n);
                         let e = edit_mut(t, n);
                         if let Some(e) = e {
                             let font = wx.hud.font(wx.assets, "FontMenuSmall");
@@ -2661,6 +2662,8 @@ fn term_mouse(t: &mut Term, wx: &mut Wx, binds: &Bindings, fr: &CompFrame, hover
                                     e.anchor = i;
                                 }
                             }
+                            // On the Switch there are no keys to type with: the click opens its keyboard.
+                            crate::horizon::type_into(e, header, secret, None);
                         }
                     }
                     Wid::Row(l, r) => {
@@ -3287,6 +3290,18 @@ fn draw_side_windows(
                 v.set_if_neq(Visibility::Hidden);
             }
         }
+    }
+}
+
+/// The edit's title and whether it hides its text (the Switch keyboard's header).
+fn edit_label(t: &Term, n: u8) -> (&'static str, bool) {
+    match (t.screen.as_ref(), n) {
+        (Some(Screen::Login { .. }), 0) => ("User name", false),
+        (Some(Screen::Login { .. }), 1) => ("Password", true),
+        (Some(Screen::Atm { .. }), 0) => ("Account number", false),
+        (Some(Screen::Atm { .. }), 1) => ("PIN", true),
+        (Some(Screen::Withdraw { .. }), 0) => ("Amount", false),
+        _ => ("", false),
     }
 }
 

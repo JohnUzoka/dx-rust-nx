@@ -758,13 +758,17 @@ fn load_first_level(root: &String, map: &String) -> Level {
 }
 
 fn main() {
+    horizon::init();
     prof::init();
     // DXT1 textures go to the GPU compressed (desktop GPUs and the Steam Deck take BC formats; checked again once
     // the render device exists). DXVIEW_NO_BC1 decodes them as before.
     dx_level::set_bc1_supported(!env_on!("DXVIEW_NO_BC1"));
     let args: Vec<String> = std::env::args().collect();
     let root = game_root(&args);
+    // The Switch: the game folder found under another name or a level too deep (horizon.rs).
+    let root = horizon::game_folder(root);
     setup_mods(&root);
+    horizon::prefetch_classes(std::path::Path::new(&root));
     remaster::fill_new_modern_keys();
     setup_relief_dirs(&root);
     unreal_pkg::paths::set_hd_textures_on(setting!("HDTextures") > 0.5);
@@ -1967,7 +1971,12 @@ fn spawn_open_sea(
         .collect();
     let mut ocean_geom: Option<(Vec<[f32; 3]>, Vec<u32>)> = None;
     let mut ring_mat: Option<Handle<water::WaterMaterial>> = None;
-    if let Some((mesh, mat)) = water::ocean_ring(&lb.mirrors, &level.batches, &lb.sheet_pts, &edge_walls) {
+    // Lean Rendering (perf.rs): Modern Water's fine sheets, dark backings and open sea are built only when Modern
+    // Water is on as the map loads (now, or in the Modern mix Classic / Modern remembers), or with Open Sea on.
+    // Classic water doesn't move, so its own triangles draw the same picture.
+    let modern_water = !perf::lean_rendering() || water::modern() || settings::get("Modern.ModernWater") > 0.5;
+    let open_sea = modern_water || water::open_sea();
+    if let Some((mesh, mat)) = open_sea.then(|| water::ocean_ring(&lb.mirrors, &level.batches, &lb.sheet_pts, &edge_walls)).flatten() {
         ring_mat = Some(mat.clone());
         if let (Some(bevy::mesh::VertexAttributeValues::Float32x3(p)), Some(Indices::U32(i))) = (mesh.attribute(Mesh::ATTRIBUTE_POSITION), mesh.indices()) {
             ocean_geom = Some((p.clone(), i.clone()));
