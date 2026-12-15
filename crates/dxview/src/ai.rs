@@ -524,6 +524,9 @@ impl PlayerHealth {
     }
 
     /// With `best_arm` (GMDX Ambidextrous perk, pistols) only the healthier arm counts.
+    // uc: DeusExWeapon.CalculateAccuracy (wounds)
+    // Each arm adds 0.5 when gone, 0.2 under a third of its health, 0.1 under two thirds; the head adds 0.1 under
+    // two thirds. (Parts are kept out of 100, the player's defaults.)
     pub fn accuracy_penalty_with(&self, best_arm: bool) -> f32 {
         let p = &self.parts;
         let mut a = 0.0;
@@ -643,6 +646,10 @@ pub enum Orders {
     /// Following: keep within 180 of the order actor (the player when untagged) for good, backing off when closer
     /// than 60 for a second.
     Following,
+    /// Dancing: at home, facing the home direction, looping Dance; now and then a full turn in quarter turns.
+    Dancing,
+    /// Shadowing: tailing the player (or the order actor) from a distance, stopping to stare when he can see it.
+    Shadowing,
 }
 
 /// A target: the player or another pawn (blocker index).
@@ -811,6 +818,8 @@ pub struct Npc {
     pub base_accuracy: f32,
     pub surprise: f32,
     pub enemy_timeout: f32,
+    /// Seconds with the same enemy (EnemyTimer): past 5 the pawn weighs up who to fight again.
+    pub enemy_timer: f32,
     pub yaw_rate: f64,
     pub anim: &'static str,
     pub think: f32,
@@ -929,6 +938,8 @@ pub struct Npc {
     /// Bodies already reacted to (Carcasses[4], by blocker), and CarcassCheckTimer.
     pub carcasses_seen: Vec<usize>,
     pub carcass_check: f32,
+    /// Seconds to the next look for the player's flashlight beams (CheckBeamPresence's 1 s timer).
+    pub beam_check: f32,
     /// PotentialEnemyAlliance / PotentialEnemyTimer (bHateCarcass): the killers' alliance, hated on sight.
     pub potential_enemy: Option<(String, f32)>,
     /// For our body: KillerAlliance, and bEmitCarcass (killed, not knocked out, not a robot).
@@ -972,6 +983,27 @@ pub struct Npc {
     pub startle_timer: f32,
     /// Rat: every second, a 5% chance to squeak.
     pub squeak_timer: f32,
+    pub food_scan: f32,
+    pub dog_timer: f32,
+    /// Leaving orders (or done fleeing with bLeaveAfterFleeing): gone once nobody has seen it for 5 seconds.
+    pub disappear: bool,
+    /// bLeaveAfterFleeing, and whether it has been fleeing.
+    pub leave_after_fleeing: bool,
+    pub fled: bool,
+    pub vanishing: bool,
+    /// Orders given during a conversation, held until it ends.
+    pub conv_orders: Option<(String, String)>,
+    /// Never the *2H poses (Anna, MJ12 commandos).
+    pub no_two_handed: bool,
+    /// Hostile to the player last frame (for the calming-down bark).
+    pub hostile_to_player: bool,
+    /// Cowering: seconds to the next think, a short scurry under way, the crouch-down played, time into it.
+    pub cower_t: f32,
+    pub cower_move: Option<DVec3>,
+    pub cower_begun: bool,
+    pub cower_since: f32,
+    /// Damage a body has taken (bites); at the body's limit it comes apart.
+    pub body_damage: f32,
     pub service_shown: bool,
     /// bCanCrouch / CrouchRate: on stopping to fire at a distant enemy, the pawn may drop to a crouch
     /// (CrouchShoot, 65% height) for at least 1-1.5 s.
@@ -1038,6 +1070,24 @@ pub struct Npc {
     pub nightmare: bool,
     /// A scripted state looping one animation and ignoring everything (WorldReq::LoopAnim).
     pub script_loop: Option<&'static str>,
+    /// Placed orders the constructor can't start (they need the order actor or the player): handed to set_orders on
+    /// the first tick, as the original's FollowOrders does at PostBeginPlay.
+    pub pending_orders: Option<(String, String)>,
+    /// Dancing: seconds to the next chance of a turn, and a turn in progress (direction, quarter turns done).
+    pub dance_timer: f32,
+    pub dance_spin: Option<(f64, u8)>,
+    /// A hard landing (speed down, units/s) waiting to become 'fell' damage on the next damage pass.
+    pub fall_speed: Option<f64>,
+    /// Walking round something it bumped into (see `steer_round`).
+    pub avoid: Avoid,
+    /// Wandering: the spot it's walking to (None = pick one).
+    pub wander_dest: Option<DVec3>,
+    /// In a conversation last frame (to notice one starting).
+    pub in_con: bool,
+    /// Sitting orders, up: reached the spot in front of the seat, sit this frame.
+    pub reseat: bool,
+    /// Dying: the body's slide with the fall (velocity, seconds left), see `death_slide`.
+    pub death_slide: Option<(DVec3, f32)>,
     /// Died in water: the floating carcass (CarcassType's Mesh3) takes the body's place once it has fallen.
     pub water_carcass: Option<(String, f32)>,
     /// That floating body's entity (taken away with the body when it's picked up).
@@ -1061,6 +1111,23 @@ pub struct Npc {
     pub bark_seek: Option<(SeekKind, bool)>,
     pub play_idle: bool,
     pub idle_bark: f32,
+    /// A robot's own speech sounds (it says these instead of bark conversations); None for everyone else.
+    pub robot_speech: Option<Box<RobotSpeech>>,
+    /// Patrolling just paused at a point: the scanning bark is due.
+    pub scan_due: bool,
+    /// Karkians, Greasels and Grays: their own cries instead of bark conversations.
+    pub creature: Option<Creature>,
+    /// EMP has started the robot sparking.
+    pub sparking: bool,
+    /// AvoidingProjectiles: safe where it stands but the danger isn't over - it stands and watches this spot.
+    pub avoid_watch: Option<DVec3>,
+    /// Seconds to the next look at the dangers while avoiding (every half second).
+    pub avoid_check: f32,
+    /// Shadowing: running this leg (else walking).
+    pub shadow_run: bool,
+    /// What an animal that eats bodies eats (its FoodClass is a body class), and its meal in progress.
+    pub diet: Option<Box<Diet>>,
+    pub meal: Option<Meal>,
     /// ScriptedPawn.ShadowScale (blob shadow size).
     pub shadow_scale: f32,
     /// Smarter AI (enhancement #38) state.
@@ -1119,6 +1186,22 @@ impl Npc {
             "ORDERS {} ({}) -> {} {} state {:?}",
             self.bind_name, lvl.actors[self.actor].class, orders, orders_tag, self.state
         );
+        // Orders given while it's in a conversation wait for the conversation to end (unless it's a forced one,
+        // a cut scene, which wants them at once); then the pawn follows them.
+        // uc: ScriptedPawn.Conversation.SetOrders
+        // uc: ScriptedPawn.Conversation.FollowOrders
+        // uc: ScriptedPawn.FirstPersonConversation.SetOrders
+        // uc: ScriptedPawn.FirstPersonConversation.FollowOrders
+        // uc: ScriptedPawn.ResetConvOrders
+        if self.in_con && !crate::consys::forced() {
+            self.conv_orders = Some((orders.to_string(), orders_tag.to_string()));
+            return;
+        }
+        // A robot knocked out by EMP takes no orders.
+        // uc: Robot.SetOrders
+        if self.hp_body.robot && self.emp_hp <= 0.0 {
+            return;
+        }
         let tagged = || {
             lvl.actors
                 .iter()
@@ -1143,6 +1226,9 @@ impl Npc {
                 }
             }
             o => {
+                if o == "leaving" {
+                    self.disappear = true;
+                }
                 self.orders = match o {
                     "patrolling" => Orders::Patrolling,
                     "wandering" => Orders::Wandering,
@@ -1151,6 +1237,9 @@ impl Npc {
                     "following" => Orders::Following,
                     "goingto" => Orders::GoingTo,
                     "waitingfor" => Orders::WaitingFor,
+                    "leaving" => Orders::Patrolling,
+                    "dancing" => Orders::Dancing,
+                    "shadowing" => Orders::Shadowing,
                     _ => Orders::Standing,
                 };
                 self.order_tag = orders_tag.to_string();
@@ -1165,6 +1254,7 @@ impl Npc {
                 self.follow_dest = None;
                 self.route = None;
                 self.patrol_dest = None;
+                self.wander_dest = None;
                 self.wander_goal = None;
                 self.pause = 0.0;
                 self.orders_failed = false;
@@ -1207,12 +1297,21 @@ impl Npc {
         params.accel_rate = fv(p, "AccelRate", 500.0) as f64;
         params.max_step_height = fv(p, "MaxStepHeight", 25.0) as f64;
 
+        let disappear = name_of(p, "Orders").eq_ignore_ascii_case("Leaving");
         let orders = match name_of(p, "Orders").to_ascii_lowercase().as_str() {
             "patrolling" => Orders::Patrolling,
             "wandering" => Orders::Wandering,
             "sitting" => Orders::Sitting,
             // Placed followers of the player (an OrderTag naming a pawn stays Standing for now).
             "following" if { let t = name_of(p, "OrderTag"); t.is_empty() || t.eq_ignore_ascii_case("None") || t.eq_ignore_ascii_case("JCDenton") || t.eq_ignore_ascii_case("Player") } => Orders::Following,
+            // uc: ScriptedPawn.Leaving.BeginState (Leaving just goes Patrolling)
+            // Leaving orders simply patrol.
+            // uc: ScriptedPawn.Leaving:Begin
+            "leaving" => Orders::Patrolling,
+            "dancing" => Orders::Dancing,
+            "shadowing" => Orders::Shadowing,
+            // (Idle, Paralyzed, Stasis: Standing for now. Attacking, RunningTo, GoingTo, WaitingFor and
+            // Fleeing start on the first tick: pending_orders.)
             _ => Orders::Standing,
         };
         let yaw = yaw_units as f64 / 65536.0 * std::f64::consts::TAU;
@@ -1253,6 +1352,7 @@ impl Npc {
             base_accuracy: fv(p, "BaseAccuracy", 0.2),
             surprise: fv(p, "SurprisePeriod", 2.0),
             enemy_timeout: fv(p, "EnemyTimeout", 5.0),
+            enemy_timer: 0.0,
             yaw_rate: rot_rate / 65536.0 * std::f64::consts::TAU,
             anim: "",
             think: (actor as f32 * 0.13) % 0.25,
@@ -1346,6 +1446,7 @@ impl Npc {
             alert: None,
             carcasses_seen: Vec::new(),
             carcass_check: 0.0,
+            beam_check: 0.0,
             potential_enemy: None,
             killer_alliance: String::new(),
             killer_bind: String::new(),
@@ -1373,6 +1474,20 @@ impl Npc {
             },
             startle_timer: 0.0,
             squeak_timer: 0.0,
+            food_scan: 0.0,
+            dog_timer: 0.0,
+            disappear,
+            leave_after_fleeing: matches!(find(p, "bLeaveAfterFleeing"), Some(Value::Bool(true))),
+            fled: false,
+            vanishing: false,
+            conv_orders: None,
+            no_two_handed: false,
+            hostile_to_player: false,
+            cower_t: 3.0,
+            cower_move: None,
+            cower_begun: false,
+            cower_since: 0.0,
+            body_damage: 0.0,
             service_shown: false,
             can_crouch: flag(p, "bCanCrouch"),
             can_strafe: flag(p, "bCanStrafe"),
@@ -1411,6 +1526,20 @@ impl Npc {
             dominated: false,
             nightmare: false,
             script_loop: None,
+            pending_orders: {
+                let o = name_of(p, "Orders").to_ascii_lowercase();
+                let deferred = matches!(o.as_str(), "attacking" | "fleeing" | "runningto" | "goingto" | "waitingfor" | "alerting" | "seeking")
+                    || (o == "following" && orders == Orders::Standing);
+                deferred.then(|| (o, name_of(p, "OrderTag")))
+            },
+            dance_timer: 5.0,
+            dance_spin: None,
+            fall_speed: None,
+            avoid: Avoid::default(),
+            wander_dest: None,
+            in_con: false,
+            reseat: false,
+            death_slide: None,
             water_carcass: None,
             float_body: None,
             aura: None,
@@ -1428,13 +1557,22 @@ impl Npc {
             play_idle: flag(p, "bPlayIdle"),
             shadow_scale: fv(p, "ShadowScale", 1.0),
             idle_bark: 8.0 + crate::sound::frand() * 14.0,
+            robot_speech: (fv(p, "EMPHitPoints", 0.0) > 0.0).then(|| Box::new(RobotSpeech::new(p))),
+            creature: Creature::of(p),
+            scan_due: false,
+            sparking: false,
+            avoid_watch: None,
+            avoid_check: 0.0,
+            shadow_run: false,
+            diet: Diet::new(p),
+            meal: None,
             smart: crate::smartai::SmartState::new(p),
         }
     }
 
     /// ScriptedPawn's Play<Mode>Sound calls (StartAIBarkConversation), from the state changes they sit on.
     /// uc: ScriptedPawn.PlayIdleSound, ScriptedPawn.PlaySurpriseSound, ScriptedPawn.PlayTargetAcquiredSound, ScriptedPawn.PlayAreaSecureSound, ScriptedPawn.PlayTargetLostSound, ScriptedPawn.PlaySearchGiveUpSound, ScriptedPawn.PlayPreAttackSearchingSound, ScriptedPawn.PlayPreAttackSightingSound, ScriptedPawn.PlayPostAttackSearchingSound, ScriptedPawn.PlayCarcassSound, ScriptedPawn.PlayGoingForAlarmSound, ScriptedPawn.PlayOutOfAmmoSound, ScriptedPawn.PlayCriticalDamageSound, ScriptedPawn.PlayOnFireSound, ScriptedPawn.PlayTearGasSound, ScriptedPawn.Standing:Fidget
-    fn barks(&mut self, dt: f32, standing_still: bool) {
+    fn barks(&mut self, dt: f32, standing_still: bool, at: Option<DVec3>) {
         use crate::consys::BarkMode as B;
         let prev = self.bark_prev;
         let now = self.state;
@@ -1493,8 +1631,33 @@ impl Npc {
         if seek.is_some() {
             self.bark_seek = seek;
         }
+        // Patrolling, pausing at a point: PlayScanningSound.
+        if std::mem::take(&mut self.scan_due) {
+            out = out.or(Some(B::Scanning));
+        }
         if let Some(m) = out {
-            crate::consys::bark(self.blocker, m);
+            match self.robot_speech.as_deref() {
+                // Robots override the sound hooks with their own recorded lines, heard 2048 units away; the
+                // hooks they leave empty (idle, going for the alarm) say nothing, and the rest would ask for bark
+                // conversations, which no robot has.
+                Some(r) => {
+                    if let Some(at) = at {
+                        for snd in r.for_mode(m).into_iter().flatten() {
+                            crate::sound::play(snd, at, r.volume, 2048.0, 1.0);
+                        }
+                    }
+                }
+                None => match self.creature {
+                    Some(c) => {
+                        if let Some(at) = at {
+                            if let Some(snd) = c.cry(m, self.state == NpcState::Fleeing) {
+                                crate::sound::play(snd, at, 1.0, 1024.0, 1.0);
+                            }
+                        }
+                    }
+                    None => crate::consys::bark(self.blocker, m),
+                },
+            }
         }
     }
 
@@ -1569,6 +1732,7 @@ impl Npc {
         self.seek_level = 0;
         self.route = None;
         self.patrol_dest = None;
+        self.wander_dest = None;
         self.orders_failed = false;
     }
 
@@ -1586,15 +1750,30 @@ impl Npc {
     }
 
     /// uc: ScriptedPawn.SetEnemy, ScriptedPawn.Attacking:Surprise, ScriptedPawn.Attacking:BeginAttack
+    /// SetEnemy while already fighting: a new target, just seen; the enemy timer starts again.
+    fn set_enemy(&mut self, t: Target, pos: DVec3, now: f32) {
+        self.target = Some(t);
+        self.last_pos = pos;
+        self.last_seen = now;
+        self.enemy_timer = 0.0;
+        self.route = None;
+    }
+
     fn begin_attack(&mut self, t: Target, pos: DVec3, seen_at: f32) {
         self.target = Some(t);
         self.fear_flee = false;
         self.last_pos = pos;
         self.last_seen = seen_at;
         self.readiness = 1.0;
+        self.enemy_timer = 0.0;
         if matches!(self.state, NpcState::Idle | NpcState::Seeking) {
             if matches!(t, Target::Player) {
                 crate::missions::player_detected(self.actor);
+                // Turned on the player by his own provocation (a friend he hurt): the "you asked for it" line.
+                // uc: ScriptedPawn.PlayAllianceHostileSound
+                if self.alliances.agitated() {
+                    crate::consys::bark(self.blocker, crate::consys::BarkMode::AllianceHostile);
+                }
             }
             self.combat_anchor = None;
             self.stand_up();
@@ -1827,16 +2006,28 @@ impl Npc {
 
     /// ScriptedPawn.ShouldFlee: at or below MinHealth, or any limb gone (only for pawns with a MinHealth).
     /// uc: ScriptedPawn.ShouldFlee
+    /// Robots and animals only go by their health (they have no limbs to lose).
+    /// uc: Robot.ShouldFlee
+    /// uc: Animal.ShouldFlee
     fn should_flee(&self) -> bool {
         let b = &self.hp_body;
+        if b.robot || b.animal {
+            return self.min_health > 0.0 && b.health <= self.min_health;
+        }
         self.min_health > 0.0
             && (b.health <= self.min_health || b.parts[2..6].iter().any(|&h| h <= 0.0))
     }
 
     /// ShouldDropWeapon: an arm is gone.
     /// uc: ScriptedPawn.ShouldDropWeapon
+    /// Robots and animals never drop theirs.
+    /// uc: Robot.ShouldDropWeapon
+    /// uc: Animal.ShouldDropWeapon
     fn should_drop_weapon(&self) -> bool {
         let b = &self.hp_body;
+        if b.robot || b.animal {
+            return false;
+        }
         (b.parts[2] <= 0.0 || b.parts[3] <= 0.0) && b.health > 0.0
     }
 
@@ -1893,9 +2084,13 @@ impl Npc {
         self.seek = None;
     }
 
+    /// Anna and the MJ12 commandos never use the two-handed poses (their meshes have none).
     /// uc: ScriptedPawn.HasTwoHandedWeapon
+    /// uc: AnnaNavarre.HasTwoHandedWeapon
+    /// uc: MJ12Commando.HasTwoHandedWeapon
     fn two_handed(&self) -> bool {
-        self.weapon_drawn
+        !self.no_two_handed
+            && self.weapon_drawn
             && self
                 .weapon
                 .as_ref()
@@ -2011,6 +2206,8 @@ impl Sel {
 #[derive(Debug, Clone)]
 pub enum WorldReq {
     Enter(Sel),
+    /// A Leaving pawn nobody has seen for a while: gone (by blocker).
+    Vanish(usize),
     Destroy(Sel),
     Kill(Sel),
     /// Location, yaw (Unreal units): SetLocation, SetRotation, SetOrders('Standing'), SetHomeBase.
@@ -2032,6 +2229,8 @@ pub enum WorldReq {
     /// HealthTorso = 0, Health = 0, TakeDamage(1, self, 'Shot'): dies with what it carries.
     KillShot(Sel),
     /// GuntherHermann state KillswitchActivated: convulses, then explodes.
+    /// uc: GuntherHermann.KillswitchActivated.BeginState
+    /// uc: GuntherHermann.KillswitchActivated:Begin
     Killswitch(Sel),
     /// DesiredRotation = Rotator(spot - Location).
     Face(Sel, DVec3),
@@ -2053,6 +2252,240 @@ pub enum WorldReq {
 }
 
 static WORLD: std::sync::Mutex<Vec<WorldReq>> = std::sync::Mutex::new(Vec::new());
+
+/// A pawn walking round an obstacle: which way it's turning (-1 left, 1 right, 0 not), the way it would try next,
+/// what it's going round (a blocker by its place in the list; `AVOID_PLAYER` for the player), and its timers.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Avoid {
+    turn: i8,
+    next: i8,
+    actor: Option<usize>,
+    bump_t: f32,
+    give_up_t: f32,
+    cleared: bool,
+}
+
+/// The player landed on something (the world's index for it, his falling speed, his velocity then): sorted out by
+/// `stomp_step` if it was a pawn.
+static STOMPS: std::sync::Mutex<Vec<(usize, f64, DVec3)>> = std::sync::Mutex::new(Vec::new());
+/// The hop a pawn gave the player for landing on it.
+static STOMP_KICK: std::sync::Mutex<Option<DVec3>> = std::sync::Mutex::new(None);
+
+pub fn stomp(on: usize, vz: f64, vel: DVec3) {
+    if let Ok(mut s) = STOMPS.lock() {
+        // Landings on things that aren't pawns (or on pawns not updated) are never taken: keep only the latest few.
+        if s.len() >= 8 {
+            s.remove(0);
+        }
+        s.push((on, vz, vel));
+    }
+}
+
+pub fn take_stomp_kick() -> Option<DVec3> {
+    STOMP_KICK.lock().ok()?.take()
+}
+
+/// Something landing on a pawn (the player, here). A swimming pawn is shoved by half the lander's velocity scaled by
+/// the masses (lander / pawn, each at least 1). Otherwise, when the drop times the lander's mass is past 7500, the
+/// pawn takes 1 - (lander / pawn mass) x (fall speed / 100) of 'stomped' damage at the top of its head - but people
+/// don't take it from a player they aren't hostile to. Either way the lander is thrown off: its velocity plus 25..50
+/// in a random flat direction, and 50 up.
+/// uc: ScriptedPawn.SupportActor, ScriptedPawn.WillTakeStompDamage, HumanCivilian.WillTakeStompDamage, HumanMilitary.WillTakeStompDamage, HumanThug.WillTakeStompDamage
+fn stomp_step(npc: &mut Npc, lvl: &dx_level::Level, center: DVec3, player_mass: f64, hits: &mut Vec<crate::damage::PawnHit>) {
+    let mine: Vec<(f64, DVec3)> = match STOMPS.lock() {
+        Ok(mut s) => {
+            let (m, rest): (Vec<_>, Vec<_>) = s.drain(..).partition(|x| x.0 == npc.blocker);
+            *s = rest;
+            m.into_iter().map(|(_, vz, v)| (vz, v)).collect()
+        }
+        Err(_) => return,
+    };
+    let lander = player_mass.max(1.0);
+    let me = npc.params.mass.max(1.0);
+    for (vz, vel) in mine {
+        let swimming = npc.body.as_ref().is_some_and(|b| b.physics == imsim_core::movement::Physics::Swimming);
+        if swimming {
+            if let Some(b) = npc.body.as_mut() {
+                b.velocity += vel * 0.5 * lander / me;
+            }
+        } else {
+            let damage = 1.0 - (lander / me) * (vz / 100.0);
+            let human = ["HumanCivilian", "HumanMilitary", "HumanThug"]
+                .iter()
+                .any(|c| crate::classtree::is_a(&lvl.actors[npc.actor].class, c));
+            let takes = !human || npc.hates("Player");
+            if vz * lander < -7500.0 && damage > 0.0 && takes {
+                hits.push(crate::damage::PawnHit {
+                    blocker: npc.blocker,
+                    damage: damage as f32,
+                    damage_type: "stomped",
+                    hit_loc: center + DVec3::new(0.0, 0.0, npc.params.height - 1.0),
+                    attacker: None,
+                    attacker_pos: center + DVec3::new(0.0, 0.0, npc.params.height),
+                    world: false,
+                });
+            }
+        }
+        let a = crate::sound::frand() as f64 * std::f64::consts::TAU;
+        let push = DVec3::new(a.cos(), a.sin(), 0.0) * (crate::sound::frand() as f64 * 25.0 + 25.0);
+        let mut v = push + vel;
+        v.z = 50.0;
+        if let Ok(mut k) = STOMP_KICK.lock() {
+            *k = Some(v);
+        }
+    }
+}
+
+/// The player, as what a pawn is going round.
+const AVOID_PLAYER: usize = usize::MAX - 1;
+
+/// The obstacle's cylinder: a blocker by its place in the list, or the player.
+fn avoid_cylinder<'a>(blockers: &'a [Cylinder], player: Option<&'a Cylinder>, key: usize) -> Option<&'a Cylinder> {
+    if key == AVOID_PLAYER {
+        player
+    } else {
+        blockers.get(key).filter(|c| c.radius > 0.0)
+    }
+}
+
+/// Each pawn's current turn and obstacle by its blocker, so two pawns going round each other agree on sides.
+static TURNS: std::sync::Mutex<Vec<(usize, i8, Option<usize>)>> = std::sync::Mutex::new(Vec::new());
+
+fn turn_of(actor: usize) -> Option<(i8, Option<usize>)> {
+    TURNS.lock().ok()?.iter().find(|t| t.0 == actor).map(|t| (t.1, t.2))
+}
+
+fn note_turn(actor: usize, a: &Avoid) {
+    if let Ok(mut t) = TURNS.lock() {
+        t.retain(|x| x.0 != actor);
+        if a.turn != 0 {
+            t.push((actor, a.turn, a.actor));
+        }
+    }
+}
+
+/// Yaw of a flat direction in Unreal units (0..65536).
+fn yaw_units(v: DVec3) -> i32 {
+    ((v.y.atan2(v.x) / std::f64::consts::TAU * 65536.0).round() as i32).rem_euclid(65536)
+}
+
+/// A pawn walking into a person or a decoration (not a wall or a door) starts going round it: on the side away
+/// from where the obstacle lies relative to its way. While it does, its goal becomes a point 400 out a quarter
+/// turn off the obstacle's direction, until the way to its real goal no longer runs into it; if its goal is inside
+/// the obstacle and nearer than the obstacle's middle, it aims for the obstacle's near edge instead. It stops
+/// once it is well clear (more than twice its own size away) or the obstacle is gone, and gives up 1.5 s after the
+/// last time it was steering. A fresh bump re-aims at most every 0.2 s; two pawns going round each other take the
+/// same side. Not ported: the stuck-destination fallback (kicking a blocking decoration apart or backing off after
+/// several failed attempts), which only states that check their destination use.
+/// uc: ScriptedPawn.Bump, ScriptedPawn.AlterDestination, ScriptedPawn.HandleTurn (deviation: no stuck fallback)
+#[allow(clippy::too_many_arguments)]
+fn steer_round(npc: &mut Npc, blockers: &[Cylinder], player: Option<&Cylinder>, loc: DVec3, radius: f64, height: f64, wish: DVec3, dt: f32) -> DVec3 {
+    let a = &mut npc.avoid;
+    a.bump_t -= dt;
+    a.give_up_t -= dt;
+    let speed = DVec3::new(wish.x, wish.y, 0.0).length();
+    if speed < 1e-6 {
+        return wish;
+    }
+    let dest = loc + DVec3::new(wish.x, wish.y, 0.0) / speed * 160.0;
+    let obstacle = a.actor.and_then(|k| avoid_cylinder(blockers, player, k));
+    let old = a.turn;
+    if a.turn != 0 {
+        let gone = match obstacle {
+            None => true,
+            Some(o) => a.cleared || !in_cylinder(o, loc, radius * 2.0, height * 2.0),
+        };
+        if gone {
+            a.turn = 0;
+        }
+    }
+    let mut goal = dest;
+    if let (true, Some(o)) = (a.turn != 0, obstacle) {
+        let flat = |v: DVec3| DVec3::new(v.x, v.y, 0.0);
+        let dest_inside = in_cylinder(o, dest, radius - 8.0, height - 8.0);
+        let edge_first = dest_inside && flat(loc - o.center).length() > flat(loc - dest).length();
+        if edge_first {
+            let out = flat(dest - o.center).normalize_or_zero() * (o.radius + radius);
+            goal = if out == DVec3::ZERO { loc } else { DVec3::new(o.center.x + out.x, o.center.y + out.y, dest.z) };
+        } else {
+            let to_obstacle = yaw_units(o.center - loc);
+            let to_dest = yaw_units(dest - loc);
+            let swing = if a.turn < 0 { to_obstacle - to_dest } else { to_dest - to_obstacle }.rem_euclid(65536);
+            if dest_inside || !(16384..=32768).contains(&swing) {
+                let side = to_obstacle + if a.turn < 0 { -16384 } else { 16384 };
+                let r = side as f64 / 65536.0 * std::f64::consts::TAU;
+                goal = loc + DVec3::new(r.cos(), r.sin(), 0.0) * 400.0;
+            } else {
+                a.turn = 0;
+            }
+        }
+    }
+    if a.turn == 0 && a.give_up_t > 0.0 {
+        // Recently steering: keep the side for a moment (the obstacle may still be in the way).
+        a.turn = old;
+        a.cleared = true;
+    } else if a.turn != 0 {
+        a.give_up_t = 1.5;
+    }
+    if a.turn == 0 {
+        *a = Avoid { bump_t: a.bump_t, ..Avoid::default() };
+        return wish;
+    }
+    let dir = DVec3::new(goal.x - loc.x, goal.y - loc.y, 0.0).normalize_or_zero();
+    if dir == DVec3::ZERO {
+        return DVec3::new(0.0, 0.0, wish.z);
+    }
+    dir * speed + DVec3::new(0.0, 0.0, wish.z)
+}
+
+fn in_cylinder(c: &Cylinder, p: DVec3, extra_r: f64, extra_h: f64) -> bool {
+    let d = p - c.center;
+    (d.x * d.x + d.y * d.y).sqrt() <= c.radius + extra_r && d.z.abs() <= c.height + extra_h
+}
+
+/// The bump that starts (or re-aims) going round: see `steer_round`.
+fn bumped_into(npc: &mut Npc, blockers: &[Cylinder], player: Option<&Cylinder>, loc: DVec3, wish: DVec3) {
+    let a = &mut npc.avoid;
+    let Some(body) = npc.body.as_ref() else { return };
+    if body.physics != imsim_core::movement::Physics::Walking || DVec3::new(wish.x, wish.y, 0.0).length_squared() < 1e-6 {
+        return;
+    }
+    if a.turn != 0 && a.bump_t > 0.0 {
+        return;
+    }
+    let me = npc.blocker;
+    // Hits name a blocker by its place in the list; the extras swept after it start with the player (when alive).
+    let n = blockers.len();
+    let Some((key, o)) = body.bumped.iter().find_map(|&b| {
+        let key = if b == n && player.is_some() { AVOID_PLAYER } else { b };
+        avoid_cylinder(blockers, player, key).map(|c| (key, c))
+    }) else {
+        return;
+    };
+    if a.turn == 0 {
+        let off = (yaw_units(wish) - yaw_units(o.center - loc)).rem_euclid(65536);
+        let off = if off > 32767 { off - 65536 } else { off };
+        (a.turn, a.next) = if off < 0 { (-1, 1) } else { (1, -1) };
+        a.cleared = false;
+        if env_on!("DXVIEW_AVOIDLOG") {
+            println!("AVOID blocker {} goes {} round {}", me, if a.turn < 0 { "left" } else { "right" }, if key == AVOID_PLAYER { "the player".to_string() } else { format!("blocker {key}") });
+        }
+    }
+    if a.bump_t <= 0.0 {
+        a.bump_t = 0.2;
+        a.actor = Some(key);
+        a.cleared = false;
+        // Going round a pawn that is going round us: take the same side it took.
+        if let Some((their, Some(theirs))) = turn_of(key) {
+            if theirs == me && their != 0 && their != a.turn {
+                a.turn = their;
+                if a.next != 0 {
+                    a.next = -their;
+                }
+            }
+        }
+    }
+}
 
 /// The placed actor (index + 1, 0 = none) whose shot last hit the player: Level.Game's PlayerKiller for the mission
 /// scripts (The Nameless Mod's capture in the ABI ruins).
@@ -2160,6 +2593,14 @@ pub fn world_system(
                         crate::scriptworld::mark_hidden(npc.actor, false);
                         println!("ENTERWORLD {}", npc.bind_name);
                     }
+                }
+                WorldReq::Vanish(b) if *b == npc.blocker && !dead => {
+                    if let Some(c) = blockers.list.get_mut(npc.blocker) {
+                        c.radius = 0.0;
+                        c.height = 0.0;
+                    }
+                    npc.state = NpcState::Dead;
+                    commands.entity(e).despawn();
                 }
                 WorldReq::Destroy(sel) if sel_matches_tag(sel, class, &npc.bind_name, &tag) && !dead => {
                     if let Some(c) = blockers.list.get_mut(npc.blocker) {
@@ -2323,6 +2764,12 @@ fn eye_of(c: &Cylinder) -> DVec3 {
     c.center + DVec3::new(0.0, 0.0, c.height * 0.8)
 }
 
+// native: Pawn.TurnTo
+// native: Pawn.TurnToward
+// native: Pawn.physicsRotation (deviation: yaw only; pawns stay upright, the original also levels pitch within MaxPitch)
+// native: Actor.fixedTurn
+// Spec (our words): each tick a pawn's yaw moves toward the one it wants by at most RotationRate.Yaw x dt, the short
+// way round the circle, and stops exactly on it.
 fn turn_toward(yaw: f64, want: f64, max_step: f64) -> f64 {
     let mut d = (want - yaw) % std::f64::consts::TAU;
     if d > std::f64::consts::PI {
@@ -2370,6 +2817,8 @@ fn flat_dist(a: DVec3, b: DVec3) -> f64 {
 }
 
 /// Clear walking line between two points for a pawn of this size (world geometry only).
+// native: Pawn.pointReachable
+// native: Pawn.actorReachable
 fn clear_line(level: &dx_level::Level, from: DVec3, to: DVec3, radius: f64) -> bool {
     let e = DVec3::new(radius * 0.6, radius * 0.6, 8.0);
     let up = DVec3::new(0.0, 0.0, 12.0);
@@ -2410,6 +2859,8 @@ fn segment_hits_cylinder(a: DVec3, b: DVec3, c: DVec3, r: f64, h: f64) -> bool {
 
 /// Plan a route to `goal`: straight there if the way is clear, else over the path network
 /// (nearest visible nav point at each end, A* in between).
+// native: Pawn.MoveTo
+// native: Pawn.MoveToward
 fn plan_route(
     level: &dx_level::Level,
     from: DVec3,
@@ -2556,7 +3007,8 @@ fn do_orders(
     player: DVec3,
     sees_player: bool,
 ) -> (DVec3, bool) {
-    let run = matches!(npc.orders, Orders::RunningTo | Orders::WaitingFor | Orders::Following);
+    let run = matches!(npc.orders, Orders::RunningTo | Orders::WaitingFor | Orders::Following)
+        || (npc.orders == Orders::Shadowing && npc.shadow_run);
     (
         do_orders_inner(level, npc, me, dt, player, sees_player),
         run,
@@ -2582,7 +3034,8 @@ fn do_orders_inner(
         return DVec3::ZERO;
     }
     match npc.orders {
-        Orders::Sitting => DVec3::ZERO,
+        Orders::Sitting if npc.sitting => DVec3::ZERO,
+        Orders::Sitting => orders_back_to_seat(level, npc, me, dt, &p),
         Orders::WaitingFor if !sees_player => {
             let to = player - me;
             npc.yaw = turn_toward(npc.yaw, to.y.atan2(to.x), npc.yaw_rate * dt as f64 * 0.25);
@@ -2590,11 +3043,62 @@ fn do_orders_inner(
         }
         Orders::RunningTo | Orders::GoingTo | Orders::WaitingFor => orders_follow(level, npc, me, dt, player, &p),
         Orders::Following => orders_following(level, npc, me, dt, player, &p),
+        Orders::Shadowing => orders_shadowing(level, npc, me, dt, player, &p),
         Orders::Standing => orders_standing(level, npc, me, dt, &p),
+        Orders::Dancing => orders_dancing(level, npc, me, dt, &p),
         Orders::Wandering if npc.cleaner => orders_cleaner_wander(level, npc, me, dt, &p),
         Orders::Wandering if npc.animal => orders_animal_wander(level, npc, me, &p),
-        Orders::Patrolling | Orders::Wandering => orders_patrol(level, npc, me, dt, &p),
+        Orders::Wandering => orders_wander(level, npc, me, dt, &p),
+        Orders::Patrolling => orders_patrol(level, npc, me, dt, &p),
     }
+}
+
+/// Sitting orders but standing (disturbed, or the seat was taken): walk back to the spot in front of the seat
+/// (its facing, out by both radii), circling round to the front when coming from behind (the spot 16 further out
+/// first), then sit (`reseat`, done by `sit_down` with the pawn's body). The seat is the one its OrderTag names,
+/// else the nearest within 600; with none, it stands.
+/// uc: ScriptedPawn.Sitting.GetDestinationPosition, ScriptedPawn.Sitting:MoveToSeat, ScriptedPawn.Sitting:CircleToFront
+fn orders_back_to_seat(level: &dx_level::Level, npc: &mut Npc, me: DVec3, dt: f32, p: &MoveParams) -> DVec3 {
+    let seat_of = |a: &dx_level::actors::ActorInfo| find(&a.props, "sitPoint").is_some();
+    let loc = |a: &dx_level::actors::ActorInfo| {
+        let l = a.location();
+        DVec3::new(l[0] as f64, l[1] as f64, l[2] as f64)
+    };
+    let seat = level
+        .actors
+        .iter()
+        .find(|a| !npc.order_tag.is_empty() && seat_of(a) && name_of(&a.props, "Tag").eq_ignore_ascii_case(&npc.order_tag))
+        .or_else(|| {
+            level
+                .actors
+                .iter()
+                .filter(|a| seat_of(a))
+                .map(|a| (a, loc(a).distance(me)))
+                .filter(|(_, d)| *d < 600.0)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(a, _)| a)
+        });
+    let Some(seat) = seat else { return DVec3::ZERO };
+    let at = loc(seat);
+    let yaw = match find(&seat.props, "Rotation") {
+        Some(Value::Rotator(r)) => (r[1] - 16384) as f64 / 65536.0 * std::f64::consts::TAU,
+        _ => 0.0,
+    };
+    let facing = DVec3::new(yaw.cos(), yaw.sin(), 0.0);
+    let seat_r = fv(&seat.props, "CollisionRadius", 20.0) as f64;
+    let front = |extra: f64| DVec3::new(at.x, at.y, me.z) + facing * (seat_r + p.radius + extra);
+    // Behind the seat: go round to the front first.
+    let goal = if (me - at).dot(facing) < 0.0 { front(16.0) } else { front(0.0) };
+    if flat_dist(me, front(0.0)) <= 16.0 || (flat_dist(me, goal) <= 16.0 && goal == front(0.0)) {
+        npc.route = None;
+        npc.reseat = true;
+        return DVec3::ZERO;
+    }
+    if npc.route.as_ref().is_none_or(|r| r.stuck > 6) {
+        npc.route = Some(plan_route(level, me, goal, p, None));
+    }
+    let r = npc.route.as_mut().unwrap();
+    follow(level, r, me, p, dt)
 }
 
 /// RunningTo / GoingTo / WaitingFor: follow the order actor (or the player) until touching it (IsOverlapping),
@@ -2728,6 +3232,46 @@ fn orders_following(level: &dx_level::Level, npc: &mut Npc, me: DVec3, dt: f32, 
 
 /// Standing: back to where we were placed, then face the way we were facing.
 /// uc: ScriptedPawn.Standing:MoveToBase, ScriptedPawn.Standing:StartStand, ScriptedPawn.Standing:Stand
+// uc: ScriptedPawn.Dancing:Begin
+// uc: ScriptedPawn.Dancing:MoveToBase
+// uc: ScriptedPawn.Dancing:StartDance
+// uc: ScriptedPawn.Dancing:Dance
+// uc: ScriptedPawn.Dancing:Spin
+// uc: ScriptedPawn.Dancing:DoNothing
+// Spec (our words): go home and face the home direction (as Standing), dance there (PlayDancing: Dance looped at
+// 0.9..1.1 speed, Tread in water); every 5..10 s, half the time, turn all the way round in quarter turns (either way)
+// and end facing home again.
+fn orders_dancing(level: &dx_level::Level, npc: &mut Npc, me: DVec3, dt: f32, p: &MoveParams) -> DVec3 {
+    let at_home = flat_dist(me, npc.home) <= 48.0 || npc.orders_failed;
+    if !at_home {
+        npc.dance_spin = None;
+        return orders_standing(level, npc, me, dt, p);
+    }
+    npc.route = None;
+    let quarter = std::f64::consts::FRAC_PI_2;
+    match npc.dance_spin {
+        Some((dir, done)) => {
+            let want = npc.home_yaw + dir * quarter * (done as f64 + 1.0);
+            npc.yaw = turn_toward(npc.yaw, want, npc.yaw_rate * dt as f64);
+            let off = (npc.yaw - want + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+            if off.abs() < 0.01 {
+                npc.dance_spin = if done >= 3 { None } else { Some((dir, done + 1)) };
+            }
+        }
+        None => {
+            npc.yaw = turn_toward(npc.yaw, npc.home_yaw, npc.yaw_rate * dt as f64);
+            npc.dance_timer -= dt;
+            if npc.dance_timer <= 0.0 {
+                npc.dance_timer = 5.0 + crate::sound::frand() * 5.0;
+                if crate::sound::frand() > 0.5 {
+                    npc.dance_spin = Some((if crate::sound::frand() > 0.5 { 1.0 } else { -1.0 }, 0));
+                }
+            }
+        }
+    }
+    DVec3::ZERO
+}
+
 fn orders_standing(level: &dx_level::Level, npc: &mut Npc, me: DVec3, dt: f32, p: &MoveParams) -> DVec3 {
     // Go back to where we were placed, then face the way we were facing.
     if flat_dist(me, npc.home) > 48.0 && !npc.orders_failed {
@@ -2752,6 +3296,12 @@ fn orders_standing(level: &dx_level::Level, npc: &mut Npc, me: DVec3, dt: f32, p
 
 /// CleanerBot.Wandering: lawnmower strips (PickDestination via AIDirectionReachable), MoveTo at walking speed.
 /// uc: CleanerBot.Wandering.PickDestination
+/// uc: CleanerBot.Wandering.RotationDir
+/// uc: CleanerBot.Wandering.GetReverseDirection
+/// uc: CleanerBot.Wandering:Begin
+/// uc: CleanerBot.Wandering:Wander
+/// uc: CleanerBot.Wandering:Moving
+/// uc: CleanerBot.Wandering:Pausing
 fn orders_cleaner_wander(level: &dx_level::Level, npc: &mut Npc, me: DVec3, dt: f32, p: &MoveParams) -> DVec3 {
     // CleanerBot.Wandering: PickDestination, MoveTo at walking speed, a second's pause if it gave up.
     if npc.wander_goal.is_none() {
@@ -2864,8 +3414,8 @@ fn orders_animal_wander(level: &dx_level::Level, npc: &mut Npc, me: DVec3, p: &M
     DVec3::new(d.x, d.y, 0.0).normalize_or_zero()
 }
 
-/// Patrolling (along the PatrolPoint chain) / Wandering (to random path points near home), pausing on arrival.
-/// uc: ScriptedPawn.Patrolling.PickStartPoint, ScriptedPawn.Patrolling.PickDestination, ScriptedPawn.Patrolling:Patrol, ScriptedPawn.Patrolling:Moving, ScriptedPawn.Patrolling:Pausing, ScriptedPawn.Wandering.PickDestination, ScriptedPawn.Wandering:Wander, ScriptedPawn.Wandering:Moving, ScriptedPawn.Wandering:Pausing
+/// Patrolling: along the PatrolPoint chain, pausing where a point says.
+/// uc: ScriptedPawn.Patrolling.PickStartPoint, ScriptedPawn.Patrolling.PickDestination, ScriptedPawn.Patrolling:Patrol, ScriptedPawn.Patrolling:Moving, ScriptedPawn.Patrolling:Pausing
 fn orders_patrol(level: &dx_level::Level, npc: &mut Npc, me: DVec3, dt: f32, p: &MoveParams) -> DVec3 {
     if npc.patrol_dest.is_none() {
         npc.patrol_dest = if npc.orders == Orders::Patrolling {
@@ -2914,6 +3464,7 @@ fn orders_patrol(level: &dx_level::Level, npc: &mut Npc, me: DVec3, dt: f32, p: 
             if pt.pause_time > 0.0 || pt.next_patrol.is_none() {
                 npc.pause = pt.pause_time * (1.0 - 0.9 * npc.restlessness);
                 npc.pause_yaw = Some(pt.yaw as f64 / 65536.0 * std::f64::consts::TAU);
+                npc.scan_due = true;
             }
             npc.patrol_dest = pt.next_patrol;
             if npc.patrol_dest.is_none() {
@@ -2925,10 +3476,65 @@ fn orders_patrol(level: &dx_level::Level, npc: &mut Npc, me: DVec3, dt: f32, p: 
             npc.pause = 2.0 + npc.rand() * 5.0 * (1.0 - npc.restlessness * 0.5);
             npc.pause_yaw = None;
             npc.patrol_dest = None;
+            npc.wander_dest = None;
         }
         return DVec3::ZERO;
     }
     w
+}
+
+/// Wandering: first walk back home if it keeps a home and is outside it. Then pick a spot: none of the game's maps
+/// place wander markers, so it is always a random one - up to six tries at a distance set by Wanderlust (200 to 600,
+/// give or take a tenth), in any direction, or with a home: no farther than its extent and leaning toward home, kept
+/// only if it is reachable in a straight walk and near home; if every try fails it stays put. It walks there, then
+/// pauses 6 seconds (less the more restless it is, down to a tenth) and picks again.
+/// uc: ScriptedPawn.Wandering.GoHome, ScriptedPawn.Wandering.PickDestination, ScriptedPawn.Wandering:GoHome, ScriptedPawn.Wandering:MoveHome, ScriptedPawn.Wandering:Wander, ScriptedPawn.Wandering:Moving, ScriptedPawn.Wandering:Pausing (deviation: no WanderPoint markers - no map places one)
+fn orders_wander(level: &dx_level::Level, npc: &mut Npc, me: DVec3, dt: f32, p: &MoveParams) -> DVec3 {
+    if npc.wander_dest.is_none() {
+        npc.route = None;
+        npc.wander_dest = Some(if npc.use_home && !is_near_home(level, npc, me) {
+            npc.home
+        } else {
+            let mut spot = me;
+            for _ in 0..6 {
+                let mut mag = (npc.wanderlust as f64 * 400.0 + 200.0) * (npc.rand() as f64 * 0.2 + 0.9);
+                let (min, yaw) = if npc.use_home {
+                    if mag > npc.home_extent {
+                        mag = npc.home_extent * (npc.rand() as f64 * 0.2 + 0.9);
+                    }
+                    let to = npc.home - me;
+                    let toward = to.y.atan2(to.x);
+                    (50.0, toward + imsim_core::rotation::biased_offset(0.25, npc.rand() as f64))
+                } else {
+                    (100.0, npc.rand() as f64 * std::f64::consts::TAU)
+                };
+                let dir = DVec3::new(yaw.cos(), yaw.sin(), 0.0);
+                if let Some(at) = direction_reachable_v(level, me, p, dir, min, mag) {
+                    if is_near_home(level, npc, at) {
+                        spot = at;
+                        break;
+                    }
+                }
+            }
+            spot
+        });
+    }
+    let goal = npc.wander_dest.unwrap();
+    if flat_dist(me, goal) >= 24.0 {
+        if npc.route.is_none() {
+            npc.route = Some(plan_route(level, me, goal, p, None));
+        }
+        let r = npc.route.as_mut().unwrap();
+        let w = follow(level, r, me, p, dt);
+        if !(r.nodes.is_empty() && w.length_squared() < 1e-6) && r.stuck <= 6 {
+            return w;
+        }
+    }
+    npc.route = None;
+    npc.wander_dest = None;
+    npc.pause = 6.0 * (1.0 - 0.9 * npc.restlessness);
+    npc.pause_yaw = None;
+    DVec3::ZERO
 }
 
 /// ScriptedPawn state Seeking: go to where the enemy was seen or heard (sight: just turn to look), look around
@@ -3106,6 +3712,7 @@ fn do_seek(
 /// Pawn.AIDirectionReachable(Location, Yaw, 0, minDist, maxDist, bestDest) for CleanerBot's ECleanDirection
 /// (North = yaw 0 = +X, South, East = +Y, West): how far the pawn can walk that way, up to `max` - stopped by
 /// walls and by ledges (no floor within MaxStepHeight below its feet); reachable if at least `min`.
+// native: ScriptedPawn.AIDirectionReachable
 fn direction_reachable(
     level: &dx_level::Level,
     me: DVec3,
@@ -3174,13 +3781,27 @@ fn sit_down(level: &dx_level::Level, npc: &mut Npc, deco: &mut Deco, p: &[Proper
     });
     // FindBestSeat: no seat ordered, so the nearest free one (the original looks 10000 units out and walks there;
     // a pawn is placed on one close by).
+    let taken = TAKEN.lock().map(|t| t.clone()).unwrap_or_default();
+    // A seat's free slot nearest the pawn (couches seat two): slot points at -1000 are unused.
+    let free_slot = |i: usize| -> Option<(usize, [f32; 3])> {
+        level.actors[i]
+            .props
+            .iter()
+            .filter(|p| p.name.eq_ignore_ascii_case("sitPoint"))
+            .filter_map(|p| match p.value {
+                Value::Vector(v) if v[0] > -999.0 => Some((p.index as usize, v)),
+                _ => None,
+            })
+            .filter(|(k, _)| !taken.contains(&(i * 8 + k)))
+            .min_by(|a, b| slot_dist(level, i, a.1, npc.home).total_cmp(&slot_dist(level, i, b.1, npc.home)))
+    };
+    let ordered = ordered.filter(|&i| free_slot(i).is_some());
     let seat_i = ordered.or_else(|| {
-        let taken = TAKEN.lock().map(|t| t.clone()).unwrap_or_default();
         level
             .actors
             .iter()
             .enumerate()
-            .filter(|(i, a)| find(&a.props, "sitPoint").is_some() && !taken.contains(i))
+            .filter(|(i, a)| find(&a.props, "sitPoint").is_some() && free_slot(*i).is_some())
             .map(|(i, a)| {
                 let l = a.location();
                 (i, DVec3::new(l[0] as f64, l[1] as f64, l[2] as f64).distance(npc.home))
@@ -3189,18 +3810,14 @@ fn sit_down(level: &dx_level::Level, npc: &mut Npc, deco: &mut Deco, p: &[Proper
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
     });
-    let Some(seat_i) = seat_i else {
+    let Some((seat_i, (slot, sp))) = seat_i.and_then(|i| free_slot(i).map(|s| (i, s))) else {
         npc.orders = Orders::Standing;
         return;
     };
     if let Ok(mut t) = TAKEN.lock() {
-        t.push(seat_i);
+        t.push(seat_i * 8 + slot);
     }
     let seat = &level.actors[seat_i];
-    let sp = match find(&seat.props, "sitPoint") {
-        Some(Value::Vector(v)) => *v,
-        _ => [0.0; 3],
-    };
     let rot = match find(&seat.props, "Rotation") {
         Some(Value::Rotator(r)) => *r,
         _ => [0; 3],
@@ -3265,6 +3882,8 @@ struct Snap {
     emit_carcass: bool,
     /// Any body (dead or unconscious, not a robot) - for the Bodies Raise Alarms enhancement.
     any_body: bool,
+    /// A body an animal could eat: dead or unconscious, not carried, not a robot (animals too).
+    meat: bool,
     killer_alliance: String,
     on_ground: bool,
     vel: DVec3,
@@ -3280,6 +3899,12 @@ struct Snap {
     stunned: bool,
     on_fire: bool,
     wrange: Option<(f32, f32)>,
+    /// What it's doing, for another pawn weighing it as a threat (FindBestEnemy): 0 calm and unarmed, fleeing or
+    /// burning; 1 armed; 2 attacking (whom: `target`); 3 sounding an alarm.
+    combat: u8,
+    robot: bool,
+    /// In a conversation: ignored by other pawns until it ends (MakePawnIgnored).
+    talking: bool,
 }
 
 /// npc_system's working buffers, kept between frames so a frame allocates nothing once they're warm.
@@ -3392,6 +4017,7 @@ fn fleeing_state(npc: &mut Npc, _an: &mut Animated, cx: &mut ActCx) -> (DVec3, b
         npc.route = None;
         npc.flee_dest = None;
         npc.patrol_dest = None;
+        npc.wander_dest = None;
         npc.orders_failed = false;
     } else {
         let enemy_pos = target_pos(
@@ -3400,10 +4026,38 @@ fn fleeing_state(npc: &mut Npc, _an: &mut Animated, cx: &mut ActCx) -> (DVec3, b
             &blockers.list,
         );
         // bCower: crouch and cover up where it stands, facing the danger (Fleeing's Cower label).
+        // Every few seconds it may get up and scurry a short way to another spot, then cower again.
+        // uc: ScriptedPawn.Fleeing:CowerContinue
+        // uc: ScriptedPawn.Fleeing:Surprise
         if npc.cower {
             npc.route = None;
-            let to = enemy_pos - me.center;
-            npc.yaw = turn_toward(npc.yaw, to.y.atan2(to.x), npc.yaw_rate * dt as f64);
+            npc.cower_t -= dt;
+            if let Some(spot) = npc.cower_move {
+                let to = (spot - me.center).truncate();
+                if to.length() < 16.0 || npc.cower_t < -3.0 {
+                    npc.cower_move = None;
+                    npc.cower_begun = false;
+                    npc.cower_t = 3.0 + crate::sound::frand() * 4.0;
+                } else {
+                    wish = to.extend(0.0).normalize();
+                    running = true;
+                    npc.yaw = turn_toward(npc.yaw, to.y.atan2(to.x), npc.yaw_rate * dt as f64);
+                }
+            } else {
+                let to = enemy_pos - me.center;
+                npc.yaw = turn_toward(npc.yaw, to.y.atan2(to.x), npc.yaw_rate * dt as f64);
+                if npc.cower_t <= 0.0 {
+                    npc.cower_t = 3.0 + crate::sound::frand() * 4.0;
+                    if crate::sound::frand() < 0.3 {
+                        let ang = crate::sound::frand() as f64 * std::f64::consts::TAU;
+                        let reach = 60.0 + crate::sound::frand() as f64 * 140.0;
+                        let dir = DVec3::new(ang.cos(), ang.sin(), 0.0) * reach;
+                        if let Some(d) = direction_reachable_v(lvl, me.center, &npc.params, dir, 40.0, reach) {
+                            npc.cower_move = Some(d);
+                        }
+                    }
+                }
+            }
         } else {
         let seen = now - npc.last_seen < 0.6;
         let arrived = npc
@@ -3667,7 +4321,6 @@ pub fn npc_system(
             .map(|(n, d, ..)| crate::living::StaffBody {
                 blocker: n.blocker,
                 pos: d.body.location,
-                knocked_out: n.knocked_out,
                 killer: if n.killer_bind.eq_ignore_ascii_case("JCDenton") {
                     Some(me_id)
                 } else {
@@ -3710,12 +4363,53 @@ pub fn npc_system(
         }
         let state_before = std::mem::discriminant(&npc.state);
         if npc.state == NpcState::Dead {
+            // Bitten by an animal: bites build up on the body, and at 0.8 x its mass it comes apart.
+            // uc: DeusExCarcass.TakeDamage (deviation: only bites count for now; shots at bodies don't)
+            // Bodies take no shove (the death fall / ragdoll carries the blast).
+            crate::damage::take_push(npc.blocker);
+            let bitten = take_bites(npc.blocker);
+            if bitten > 0.0 && !npc.carried {
+                npc.body_damage += bitten;
+                if npc.body_damage >= 0.8 * fv(&lvl.actors[npc.actor].props, "Mass", 150.0) {
+                    gibs.0.push((deco.body.location, npc.params.radius, npc.params.height, false));
+                    npc.carried = true;
+                    npc.searched = true;
+                    blockers.list[npc.blocker].radius = 0.0;
+                    blockers.list[npc.blocker].height = 0.0;
+                    continue;
+                }
+            }
+            if let Some((vel, left)) = npc.death_slide {
+                let step = dt.min(left);
+                let from = deco.body.location;
+                let to = from + vel * step as f64;
+                let hit = lvl.collision.trace(from, to, DVec3::new(4.0, 4.0, 4.0));
+                let at = from + (to - from) * hit.fraction;
+                npc.death_slide = (!hit.blocked() && left > dt).then_some((vel, left - dt));
+                place_pawn(npc, &mut deco, &mut tf, &mut blockers, at);
+                if npc.death_slide.is_none() && env_val!("DXVIEW_PAWNLOG").is_some_and(|n| lvl.actors[npc.actor].name.eq_ignore_ascii_case(n)) {
+                    println!("PAWNLOG {} slid with the fall to ({:.0},{:.0},{:.0})", lvl.actors[npc.actor].name, at.x, at.y, at.z);
+                }
+            }
             continue;
         }
         if killswitch_step(npc, &mut an, lvl, &blockers, &mut new_hits, dt) {
             continue;
         }
         let (con_look, con_hold) = conversation_face(npc, &mut an, dt);
+        // A friend who turned on the player calms down (the agitation drained): while still facing him in a fight
+        // it says so (its friendly-again bark) and the attack ends as the player stops being an enemy.
+        // uc: ScriptedPawn.PlayAllianceFriendlySound
+        let hostile_now = npc.hates("Player");
+        if npc.hostile_to_player && !hostile_now && npc.state == NpcState::Attacking && npc.target == Some(Target::Player) {
+            crate::consys::bark(npc.blocker, crate::consys::BarkMode::AllianceFriendly);
+        }
+        npc.hostile_to_player = hostile_now;
+        if !npc.in_con {
+            if let Some((o, t)) = npc.conv_orders.take() {
+                npc.set_orders(lvl, &o, &t, player_center, now);
+            }
+        }
         // OrdersTrigger / AllianceTrigger (and conversations' triggers) for pawns tagged so.
         if !pawn_orders.is_empty() {
             apply_pawn_orders(npc, lvl, &pawn_orders, &busy_tags, player_center, now);
@@ -3726,6 +4420,32 @@ pub fn npc_system(
             continue;
         }
 
+        {
+            let at = blockers.list[npc.blocker].center;
+            let list = hits_by.entry(npc.blocker).or_default();
+            stomp_step(npc, lvl, at, player.params.mass, list);
+        }
+
+        // uc: ScriptedPawn.FallingState.Landed
+        // Spec (our words): landing faster than 700 units/s (not into water) hurts each leg by 0.14 and the torso by
+        // 0.04 per unit/s over 700, as 'fell' damage the pawn does to itself. The original aims the leg hits at its
+        // location + (-1,0,-1) and (1,0,-1) in world space, so which leg each lands on depends on the facing.
+        if let Some(v) = npc.fall_speed.take() {
+            let at = blockers.list[npc.blocker].center;
+            let over = (v - 700.0) as f32;
+            let list = hits_by.entry(npc.blocker).or_default();
+            for (off, k) in [(DVec3::new(-1.0, 0.0, -1.0), 0.14), (DVec3::new(1.0, 0.0, -1.0), 0.14), (DVec3::new(0.0, 0.0, 1.0), 0.04)] {
+                list.push(crate::damage::PawnHit {
+                    blocker: npc.blocker,
+                    damage: over * k,
+                    damage_type: "fell",
+                    hit_loc: at + off,
+                    attacker: Some(npc.blocker),
+                    attacker_pos: at,
+                    world: true,
+                });
+            }
+        }
         // Damage taken since last frame (shots, prods), and the reaction to it.
         npc.take_hit_timer = (npc.take_hit_timer - dt).max(0.0);
         if let Some(list) = hits_by.remove(&npc.blocker) {
@@ -3744,6 +4464,22 @@ pub fn npc_system(
         let me = blockers.list[npc.blocker];
         let my_eye = eye_of(&me);
         let (check_other, check_player) = render_check(npc, lvl, &me, &cam, _player_eye, player_center, now, dt);
+        // Leaving (or done fleeing, for a pawn told to leave after it): it goes once unseen for five seconds.
+        // uc: ScriptedPawn.Leaving.BeginState
+        // uc: ScriptedPawn.Fleeing.EndState
+        // uc: ScriptedPawn.Tick
+        if npc.state == NpcState::Fleeing {
+            npc.fled = true;
+        } else if std::mem::take(&mut npc.fled) && npc.leave_after_fleeing {
+            npc.disappear = true;
+        }
+        if npc.disappear && npc.state != NpcState::Dead && now - npc.last_rendered > 5.0 && now > 5.0 {
+            if !npc.vanishing {
+                npc.vanishing = true;
+                world_req(WorldReq::Vanish(npc.blocker));
+                println!("DISAPPEAR {}", npc.bind_name);
+            }
+        }
         let world = World { level: lvl, blockers: &blockers.list, ignore: Some(npc.blocker), pushable: None, movers: Some(&mv.rt) };
         pawn_timers(npc, &mut ph, &world, &me, player_center, dt);
         let npc_class: &str = &lvl.actors[npc.actor].class;
@@ -3873,6 +4609,15 @@ pub fn npc_system(
         if let Some((w, r)) = door_wait_step(npc, lvl, &mv, dt, deco.body.location) {
             wish = w;
             running = running || r;
+        }
+        if npc.reseat {
+            npc.reseat = false;
+            if !npc.sitting && npc.orders == Orders::Sitting {
+                sit_down(lvl, npc, &mut deco, &lvl.actors[npc.actor].props);
+                if npc.sitting {
+                    blockers.list[npc.blocker].height = npc.params.height;
+                }
+            }
         }
         let solid = SolidCx { lvl, mv: &mv, player_cyl, player_dead: ph.dead, carrying: &carrying, movers_moving };
         let (before, mut moved, vel) = tick_body(npc, &mut deco, &mut blockers, &solid, solid_buf, &params, wish, dt);
@@ -4107,7 +4852,7 @@ fn puppet_dies(
         }
         Some(crate::netplay::PawnFx::Died { hit, from, damage, vel }) => {
             crate::ragdoll::request(crate::ragdoll::Death { blocker: npc.blocker, hit, from, damage, vel });
-            if let Some(snd) = crate::sound::prop(&lvl.actors[npc.actor].props, "Die") {
+            if let Some(snd) = voice(&lvl.actors[npc.actor], "Die") {
                 crate::sound::play(&snd, center, 1.0, 0.0, crate::sound::random_pitch());
             }
         }
@@ -4227,6 +4972,7 @@ fn fill_snaps<'a>(snaps: &mut Vec<Snap>, pawns: impl Iterator<Item = (&'a Npc, &
         s.pos = d.body.location;
         s.emit_carcass = n.emit_carcass && !n.carried;
         s.any_body = n.state == NpcState::Dead && !n.carried && !n.hp_body.robot && !n.animal;
+        s.meat = n.state == NpcState::Dead && !n.carried && !n.hp_body.robot;
         s.killer_alliance.clone_from(&n.killer_alliance);
         s.on_ground = d.body.physics != imsim_core::body::BodyPhysics::Falling;
         s.vel = d.body.velocity;
@@ -4241,6 +4987,14 @@ fn fill_snaps<'a>(snaps: &mut Vec<Snap>, pawns: impl Iterator<Item = (&'a Npc, &
             let (a, b, _) = w.ranges();
             (a, b)
         });
+        s.robot = n.hp_body.robot;
+        s.talking = crate::consys::conversing(n.blocker).is_some();
+        s.combat = match n.state {
+            NpcState::Attacking | NpcState::Surprised(_) => 2,
+            NpcState::Alerting => 3,
+            NpcState::Fleeing | NpcState::Burning => 0,
+            _ => u8::from(n.weapon.is_some() && n.weapon_drawn),
+        };
     }
     snaps.truncate(count);
 }
@@ -4337,11 +5091,19 @@ fn killswitch_step(
 
 /// Barks, and the conversation's hold on the pawn: who it looks at (if conversing), whether a third-person
 /// conversation holds it, and its lip sync. Returns (con_look, con_hold).
-/// uc: ScriptedPawn.Conversation.Tick, ScriptedPawn.FirstPersonConversation.Tick, ScriptedPawn.LoopBaseConvoAnim
+/// uc: ScriptedPawn.Conversation.Tick, ScriptedPawn.FirstPersonConversation.Tick, ScriptedPawn.LoopBaseConvoAnim, ScriptedPawn.Conversation.BeginState
 fn conversation_face(npc: &mut Npc, an: &mut Animated, dt: f32) -> (Option<Option<DVec3>>, bool) {
     let con_look = crate::consys::conversing(npc.blocker);
+    // Conversation.BeginState (third person only): orders to follow, run to or wait for someone with no one named
+    // (the player) stop: the pawn stands.
+    if con_look.is_some() && !npc.in_con && crate::consys::third_person() && npc.order_tag.is_empty() && matches!(npc.orders, Orders::WaitingFor | Orders::RunningTo | Orders::GoingTo) {
+        npc.orders = Orders::Standing;
+        npc.route = None;
+    }
+    npc.in_con = con_look.is_some();
     let standing = npc.orders == Orders::Standing && npc.route.is_none() && con_look.is_none();
-    npc.barks(dt, standing);
+    let at = npc.body.as_ref().map(|b| b.location);
+    npc.barks(dt, standing, at);
     let con_hold = con_look.is_some() && crate::consys::third_person();
     // LipSynch runs while the pawn is in a conversation (state Conversation / FirstPersonConversation).
     an.face.talking = con_look.is_some();
@@ -4397,6 +5159,8 @@ fn player_burn_tick(ph: &mut PlayerHealth, dt: f32) {
 /// check_player).
 /// uc: ScriptedPawn.Tick
 #[allow(clippy::too_many_arguments)]
+// native: Actor.PlayerCanSeeMe
+// native: Actor.LastRendered
 fn render_check(
     npc: &mut Npc,
     lvl: &dx_level::Level,
@@ -4413,7 +5177,7 @@ fn render_check(
     // Only when something asks (bTickVisibleOnly beyond 600 units - kept up from 450 so it is fresh there - and
     // the IAMWARREN field): no traces for pawns nothing would ask about.
     let dist_player = (me.center - player_center).length();
-    let wanted = (npc.tick_visible && dist_player > 450.0) || crate::eggs::warren_on();
+    let wanted = (npc.tick_visible && dist_player > 450.0) || npc.disappear || crate::eggs::warren_on();
     if npc.render_check <= 0.0 && wanted {
         // About every 0.2 s, each pawn on a slightly different period so they don't all trace on one frame.
         npc.render_check = 0.18 + 0.04 * ((npc.blocker as f32 * 0.618_034).fract());
@@ -4573,6 +5337,7 @@ fn reaction_steps(
     );
     react_stimuli(npc, cx, ins.stim, dt);
     let looking = react_alarms(npc, cx, alarms, dt);
+    check_beam(npc, cx, dt);
     check_carcass(npc, cx, looking, alarms, new_noises, dt);
     react_projectiles(npc, cx, ins.danger);
     animal_tick(npc, cx, cx.player.body.velocity, dt);
@@ -4735,8 +5500,49 @@ fn react_alarms(npc: &mut Npc, cx: &ReactCx, alarms: &crate::alarms::Alarms, dt:
     looking
 }
 
+/// A guard that would like to find the player notices his flashlight. Once a second, while it reacts to presence,
+/// looks for enemies and has been on screen in the last 5 s, and the player is someone it may fight: if either of
+/// the flashlight's lights (the beam where the view lands, the glow at his shoulders) is within 1200 and the guard is
+/// inside that light's reach, or faces it with a clear line from its eyes, it reacts as to seeing the player himself
+/// (goes looking where the player is, not where the light is).
+/// uc: ScriptedPawn.CheckBeamPresence
+fn check_beam(npc: &mut Npc, cx: &ReactCx, dt: f32) {
+    npc.beam_check -= dt;
+    if !npc.react_presence
+        || !cx.lf.enemy
+        || npc.beam_check > 0.0
+        || cx.now - npc.last_rendered >= 5.0
+        || !matches!(npc.state, NpcState::Idle | NpcState::Seeking)
+    {
+        return;
+    }
+    npc.beam_check = 1.0;
+    if cx.player_dead || !cx.senses.valid_enemy(npc, Target::Player) {
+        return;
+    }
+    let me = cx.me.center;
+    let lit = crate::dynlight::beams().into_iter().any(|(at, reach)| {
+        let d = (at - me).length();
+        d <= 1200.0 && (d < reach || cx.senses.sees(at, 0.0, true, None).is_some())
+    });
+    if !lit {
+        return;
+    }
+    if env_on!("DXVIEW_BEAMLOG") {
+        println!("BEAM {} notices the flashlight", cx.lvl.actors[npc.actor].name);
+    }
+    // HandleSighting(player)
+    if npc.state == NpcState::Idle {
+        npc.set_seek_location(cx.player_center, SeekKind::Sight, false);
+        npc.enter_seeking();
+    } else {
+        npc.reseek(cx.player_center, SeekKind::Sight);
+    }
+}
+
 /// CheckCarcassPresence (and the Bodies Raise Alarms enhancement).
 /// uc: ScriptedPawn.CheckCarcassPresence, ScriptedPawn.GetCarcassData, ScriptedPawn.AddCarcass
+// native: ScriptedPawn.HaveSeenCarcass
 fn check_carcass(
     npc: &mut Npc,
     cx: &ReactCx,
@@ -4849,6 +5655,45 @@ fn check_carcass(
 /// uc: ScriptedPawn.ReactToProjectiles, ScriptedPawn.HandleProjectiles, ScriptedPawn.IsProjectileDangerous, ScriptedPawn.GetProjectileList
 fn react_projectiles(npc: &mut Npc, cx: &ReactCx, danger: &[(DVec3, f64, Option<usize>)]) {
     let (blockers, me, now, player_center) = (cx.blockers, cx.me, cx.now, cx.player_center);
+    // Already getting clear: every half second look at the dangers again (AvoidingProjectiles' loop). Danger at
+    // the spot it stands on -> pick a new way out; safe here but a projectile still live -> stand and watch it;
+    // nothing left -> back to its orders.
+    // uc: ScriptedPawn.AvoidingProjectiles.PickDestination
+    // uc: ScriptedPawn.AvoidingProjectiles:Begin
+    // uc: ScriptedPawn.AvoidingProjectiles:Watch
+    // uc: ScriptedPawn.AvoidingProjectiles:Done
+    // uc: ScriptedPawn.IsLocationDangerous
+    // uc: ScriptedPawn.AddProjectileToList
+    if npc.avoiding > 0.0 {
+        npc.avoid_check -= cx.dt;
+        if npc.avoid_check > 0.0 {
+            return;
+        }
+        npc.avoid_check = 0.5;
+        let dangerous = |at: DVec3| danger.iter().any(|(pos, blast, _)| pos.distance(at) < blast.max(160.0) * 1.5);
+        let live = danger.iter().filter(|(pos, blast, _)| pos.distance(me.center) < blast.max(160.0) * 3.0).min_by(|a, b| {
+            a.0.distance(me.center).total_cmp(&b.0.distance(me.center))
+        });
+        let Some((nearest, _, _)) = live else {
+            npc.avoiding = 0.0;
+            npc.avoid_watch = None;
+            return;
+        };
+        npc.avoiding = 10.0;
+        let arrived = npc.flee_dest.is_none_or(|d| (d - me.center).truncate().length() <= 24.0);
+        if dangerous(me.center) {
+            if arrived {
+                npc.flee_dest = Some(me.center + away_vector(npc, cx, danger));
+                npc.route = None;
+            }
+            npc.avoid_watch = None;
+        } else if arrived {
+            npc.flee_dest = None;
+            npc.route = None;
+            npc.avoid_watch = Some(*nearest);
+        }
+        return;
+    }
     if (npc.react_projectiles || npc.avoid_harm)
         && !cx.stunned_now
         && !matches!(npc.state, NpcState::Dead | NpcState::Burning)
@@ -4870,17 +5715,72 @@ fn react_projectiles(npc: &mut Npc, cx: &ReactCx, danger: &[(DVec3, f64, Option<
                 npc.begin_attack(who, target_pos(who, player_center, &blockers.list), now);
             }
             if npc.avoid_harm && npc.avoiding <= 0.0 {
-                npc.avoiding = 2.5;
-                let away = (me.center - *pos).truncate().normalize_or_zero();
-                let away = if away.length_squared() < 1e-6 {
-                    DVec3::new(npc.yaw.cos(), npc.yaw.sin(), 0.0)
-                } else {
-                    DVec3::new(away.x, away.y, 0.0)
-                };
-                npc.flee_dest = Some(me.center + away * (blast.max(160.0) * 1.6 + 64.0));
+                npc.avoiding = 10.0;
+                npc.avoid_check = 0.5;
+                npc.flee_dest = Some(me.center + away_vector(npc, cx, danger));
                 npc.route = None;
             }
             break;
+        }
+    }
+}
+
+/// Where to run from the dangers in range (ComputeAwayVector): the sum of the directions away from each one, leaning
+/// toward the way the pawn is already running; then the reachable path point whose direction is nearest that way
+/// (ReachablePathnodes), else a short run (half the pawn's ground speed) that way give or take 20 degrees. With
+/// nothing in range, a short run anywhere. Returns the offset from the pawn.
+/// uc: ScriptedPawn.ComputeAwayVector
+fn away_vector(npc: &Npc, cx: &ReactCx, danger: &[(DVec3, f64, Option<usize>)]) -> DVec3 {
+    let me = cx.me.center;
+    let segment = npc.params.ground_speed * 0.5;
+    let flat = |v: DVec3| DVec3::new(v.x, v.y, 0.0);
+    let mut away = DVec3::ZERO;
+    for (pos, blast, _) in danger {
+        let d = pos.distance(me);
+        if d >= blast.max(160.0) * 1.5 {
+            continue;
+        }
+        let dir = if d > 0.0 { (*pos - me) / d } else { random_dir() };
+        away -= dir;
+    }
+    if away == DVec3::ZERO {
+        return random_dir() * segment;
+    }
+    if let Some(b) = npc.body.as_ref() {
+        away += flat(b.velocity).normalize_or_zero() * 0.9;
+    }
+    let want = away.y.atan2(away.x);
+    let lvl = cx.lvl;
+    let best = lvl
+        .nav
+        .reachable_pathnodes(me.to_array(), npc.params.radius, npc.params.height, 32, false, |i| {
+            clear_line(lvl, me, DVec3::from_array(lvl.nav.points[i].pos), npc.params.radius)
+        })
+        .into_iter()
+        .map(|(i, _)| {
+            let to = DVec3::from_array(lvl.nav.points[i].pos) - me;
+            let off = (to.y.atan2(to.x) - want + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+            (off.abs(), to)
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    match best {
+        Some((_, to)) => to,
+        None => {
+            let jitter = |r: f32| (r as f64 - 0.5) * 40f64.to_radians();
+            let yaw = want + jitter(crate::sound::frand());
+            let pitch = jitter(crate::sound::frand());
+            DVec3::new(yaw.cos() * pitch.cos(), yaw.sin() * pitch.cos(), pitch.sin()) * segment
+        }
+    }
+}
+
+fn random_dir() -> DVec3 {
+    let f = || crate::sound::frand() as f64 * 2.0 - 1.0;
+    loop {
+        let v = DVec3::new(f(), f(), f());
+        let l = v.length();
+        if l > 1e-3 && l <= 1.0 {
+            return v / l;
         }
     }
 }
@@ -4900,6 +5800,31 @@ fn animal_tick(npc: &mut Npc, cx: &ReactCx, player_vel: DVec3, dt: f32) {
     if npc.flee_big && !cleaner_dead && !cx.stunned_now && matches!(npc.state, NpcState::Idle | NpcState::Seeking) {
         let player_move = (!cx.player_dead).then_some((cx.player_center, player_vel));
         startle_check(npc, lvl, &me, cx.pawns, player_move, dt);
+    }
+    look_for_food(npc, lvl, &me, cx.pawns, cx.player_center, cx.now, dt);
+    // Dogs bark now and then: once a second a one-in-twenty chance, one of two barks of their breed.
+    // uc: Dog.Tick
+    // uc: Doberman.PlayDogBark
+    // uc: Mutt.PlayDogBark
+    if npc.state != NpcState::Dead {
+        let class = &lvl.actors[npc.actor].class;
+        let barks = if crate::classtree::is_a(class, "Doberman") {
+            Some(["DeusExSounds.Animal.DogLargeBark2", "DeusExSounds.Animal.DogLargeBark3"])
+        } else if crate::classtree::is_a(class, "Mutt") {
+            Some(["DeusExSounds.Animal.DogSmallBark2", "DeusExSounds.Animal.DogSmallBark3"])
+        } else {
+            None
+        };
+        if let Some(b) = barks {
+            npc.dog_timer += dt;
+            if npc.dog_timer > 1.0 {
+                npc.dog_timer = 0.0;
+                if crate::sound::frand() < 0.05 {
+                    let snd = if crate::sound::frand() < 0.5 { b[0] } else { b[1] };
+                    crate::sound::play(snd, me.center, 1.0, 0.0, 1.0);
+                }
+            }
+        }
     }
     if crate::tnmpawn::kind(&lvl.actors[npc.actor].class) == "Rat" && npc.state != NpcState::Dead {
         npc.squeak_timer += dt;
@@ -5064,11 +5989,18 @@ fn act_state(npc: &mut Npc, an: &mut Animated, cx: &mut ActCx, con_look: Option<
         }
         NpcState::Idle => {
             if let Some(look) = con_look {
-                // Conversation / FirstPersonConversation: stand still, look at whoever's talking.
+                // Conversation / FirstPersonConversation: stand still, look at whoever's talking - a seated pawn
+                // only within 30 degrees either side of its seat's facing.
                 npc.route = None;
                 if let Some(l) = look {
                     let to = l - me.center;
-                    npc.yaw = turn_toward(npc.yaw, to.y.atan2(to.x), npc.yaw_rate * dt as f64);
+                    let mut want = to.y.atan2(to.x);
+                    if npc.sitting {
+                        let limit = 30f64.to_radians();
+                        let off = (want - npc.home_yaw + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+                        want = npc.home_yaw + off.clamp(-limit, limit);
+                    }
+                    npc.yaw = turn_toward(npc.yaw, want, npc.yaw_rate * dt as f64);
                 }
             } else {
                 let sees = npc.orders == Orders::WaitingFor
@@ -5077,9 +6009,13 @@ fn act_state(npc: &mut Npc, an: &mut Animated, cx: &mut ActCx, con_look: Option<
                         .trace(my_eye, player_center, DVec3::ZERO)
                         .fraction
                         >= 1.0;
-                let (w, run) = do_orders(lvl, npc, me.center, dt, player_center, sees);
-                wish = w;
-                running = run;
+                if npc.meal.is_some() {
+                    wish = eat_step(npc, an, lvl, &me, cx.blood, dt);
+                } else {
+                    let (w, run) = do_orders(lvl, npc, me.center, dt, player_center, sees);
+                    wish = w;
+                    running = run;
+                }
             }
         }
         NpcState::Seeking => {
@@ -5178,6 +6114,12 @@ fn avoid_projectiles_step(npc: &mut Npc, lvl: &dx_level::Level, me: &Cylinder, d
                 | NpcState::RubbingEyes(_)
                 | NpcState::TakingHit(_)
         ) {
+            if let (None, Some(at)) = (npc.flee_dest, npc.avoid_watch) {
+                // Watching the projectile from a safe spot: stand and face it.
+                let to = at - me.center;
+                npc.yaw = turn_toward(npc.yaw, to.y.atan2(to.x), npc.yaw_rate * dt as f64);
+                out = Some(DVec3::ZERO);
+            }
             if let Some(dest) = npc.flee_dest {
                 if (dest - me.center).truncate().length() > 24.0 {
                     let replan = npc
@@ -5201,6 +6143,7 @@ fn avoid_projectiles_step(npc: &mut Npc, lvl: &dx_level::Level, me: &Cylinder, d
             }
         }
         if npc.avoiding <= 0.0 && npc.state != NpcState::Fleeing {
+            npc.avoid_watch = None;
             npc.flee_dest = None;
             npc.route = None;
         }
@@ -5355,8 +6298,43 @@ fn tick_body(
     dt: f32,
 ) -> (DVec3, DVec3, DVec3) {
     let lvl = cx.lvl;
+    // A blast's shove (ImpartMomentum): robots stand firm; seated pawns stay put. A pawn on its feet is lifted -
+    // the push turned to rise at 0.4 of its strength - and goes flying; the speed added is momentum over mass.
+    // uc: ScriptedPawn.ImpartMomentum
+    // uc: Robot.ImpartMomentum
+    // uc: ScriptedPawn.AddVelocity
+    // native: Pawn.AddVelocity
+    let push = crate::damage::take_push(npc.blocker);
+    if push.length_squared() > 1.0 && !npc.hp_body.robot && !npc.sitting {
+        let mass = fv(&lvl.actors[npc.actor].props, "Mass", 150.0).max(1.0) as f64;
+        let body = npc.body.as_mut().unwrap();
+        let mut m = push;
+        if body.physics == imsim_core::movement::Physics::Walking {
+            m.z = 0.4 * m.length();
+            body.physics = imsim_core::movement::Physics::Falling;
+        }
+        // Already rising fast: half the lift (AddVelocity).
+        if body.velocity.z > 380.0 && m.z > 0.0 {
+            m.z *= 0.5;
+        }
+        body.velocity += m / mass;
+    }
     let body = npc.body.as_mut().unwrap();
     let before = body.location;
+    // Every state's code waits for the pawn to be back on its feet before it moves it again: in the air a pawn
+    // only follows its momentum.
+    // native: Pawn.WaitForLanding
+    let wish = if body.physics == imsim_core::movement::Physics::Falling { DVec3::ZERO } else { wish };
+    let wish = if npc.sitting || body.physics != imsim_core::movement::Physics::Walking {
+        wish
+    } else {
+        let (loc, r, h) = (body.location, npc.params.radius, npc.params.height);
+        let player = (!cx.player_dead).then_some(&cx.player_cyl);
+        let w = steer_round(npc, &blockers.list, player, loc, r, h, wish, dt);
+        note_turn(npc.blocker, &npc.avoid);
+        w
+    };
+    let body = npc.body.as_mut().unwrap();
     // At rest (no wish, no speed, walking, where the last full step left it, no mover on its way): the walking
     // step would only probe the floor again and stay put, so it runs every REST_RECHECK seconds instead.
     let resting = !npc.sitting
@@ -5402,8 +6380,23 @@ fn tick_body(
             },
             extra: &extra[..],
         };
+        body.bumped.clear();
         for _ in 0..steps {
+            let vz = body.velocity.z;
             body.tick(&world, params, wish, false, dt as f64 / steps as f64);
+            if body.landed_speed.is_some() && vz < -700.0 && crate::actors::water_at(lvl, body.location).is_none() {
+                npc.fall_speed = Some(-vz);
+            }
+        }
+        // A falling pawn that leaves every zone of the level (fell through a gap in the map) is killed on the spot,
+        // its fall stopped. (Checked against its home's zone, so a map whose BSP has no zones never trips it.)
+        // native: Pawn.FellOutOfWorld
+        if body.physics == imsim_core::movement::Physics::Falling
+            && lvl.collision.zone_at(body.location) == 0
+            && lvl.collision.zone_at(npc.home) != 0
+        {
+            body.velocity = DVec3::ZERO;
+            npc.fall_speed = Some(1.0e6);
         }
         npc.rest_at = body.location;
     } else {
@@ -5421,10 +6414,26 @@ fn tick_body(
         body.location = deco.body.location;
         body.velocity = DVec3::ZERO;
     }
+    if !npc.sitting {
+        if env_on!("DXVIEW_AVOIDLOG") {
+            if let Some(b) = npc.body.as_ref().filter(|b| !b.bumped.is_empty()) {
+                println!("BUMP blocker {} hit {:?} (of {}) wish {:.0} turn {}", npc.blocker, b.bumped, blockers.list.len(), wish.length(), npc.avoid.turn);
+            }
+        }
+        let at = npc.body.as_ref().map_or(before, |b| b.location);
+        let player = (!cx.player_dead).then_some(&cx.player_cyl);
+        bumped_into(npc, &blockers.list, player, at, wish);
+    }
+    let body = npc.body.as_ref().unwrap();
     (before, body.location, body.velocity)
 }
 
 /// After the move: HitWall -> CheckOpenDoor, the stall watchdog, and facing the way we walk. Returns the speed
+/// (The watchdog stands in for the destination check: a pawn that keeps wanting to move without covering ground
+/// gives up the leg.)
+/// uc: ScriptedPawn.CheckDestLoc
+/// uc: ScriptedPawn.ResetDestLoc
+/// uc: ScriptedPawn.EnableCheckDestLoc
 /// the animation goes by (ground actually covered).
 /// uc: ScriptedPawn.HitWall
 #[allow(clippy::too_many_arguments)]
@@ -5470,6 +6479,7 @@ fn after_move(
         match npc.state {
             NpcState::Idle => {
                 npc.patrol_dest = None;
+                npc.wander_dest = None;
                 npc.wander_goal = None;
                 npc.pause = 0.5 + npc.rand();
                 if npc.stalls >= 3 && matches!(npc.orders, Orders::RunningTo | Orders::GoingTo) {
@@ -5542,6 +6552,32 @@ fn place_pawn(npc: &Npc, deco: &mut Deco, tf: &mut Transform, blockers: &mut Blo
     ));
 }
 
+/// A person falling dead slides with the fall: forward for DeathFront, backward for DeathBack, three quarters of its
+/// usual collision radius in all, over the animation less its last five frames (half of it, falling forward, or
+/// nine tenths, falling back, when it has five frames or fewer). Robots and animals don't slide.
+/// uc: ScriptedPawn.Dying.MoveFallingBody, ScriptedPawn.ComputeFallDirection
+/// uc: Robot.ComputeFallDirection
+/// uc: Animal.ComputeFallDirection
+fn death_slide(npc: &Npc, clip: &Clip, back: bool) -> Option<(DVec3, f32)> {
+    if clip.rate <= 0.0 {
+        return None;
+    }
+    let total = clip.frames as f32 / clip.rate;
+    let stop = if clip.frames > 5 {
+        total * (clip.frames - 5) as f32 / clip.frames as f32
+    } else if back {
+        total * 0.9
+    } else {
+        total * 0.5
+    };
+    if stop <= 0.0 {
+        return None;
+    }
+    let dir = DVec3::new(npc.yaw.cos(), npc.yaw.sin(), 0.0) * if back { -1.0 } else { 1.0 };
+    let dist = npc.params.radius * 0.75;
+    Some((dir * dist / stop as f64, stop))
+}
+
 /// The walk test's NAV lines (every 2 s for pawns with orders other than Standing).
 fn nav_log(npc: &Npc, lvl: &dx_level::Level, test_clock: f32, dt: f32, moved: DVec3) {
     if (test_clock / 2.0).floor() != ((test_clock - dt) / 2.0).floor()
@@ -5588,6 +6624,22 @@ fn animate_pawn(
     if matches!(npc.state, NpcState::TakingHit(_)) {
         return;
     }
+    // In the air (knocked off its feet, walked off a ledge): the jump pose until it lands.
+    // uc: ScriptedPawn.PlayFalling
+    if npc.state != NpcState::Dead
+        && !npc.sitting
+        // (not the moment's drop off a stair step)
+        && npc.body.as_ref().is_some_and(|b| b.physics == imsim_core::movement::Physics::Falling && (b.velocity.z < -250.0 || b.velocity.z > 60.0))
+    {
+        set_anim(an, level, npc, "Jump", "BreatheLight", 1.0);
+        return;
+    }
+    if let Some(m) = npc.meal.as_ref().filter(|_| npc.state == NpcState::Idle) {
+        if let Some(seq) = m.phase.anim() {
+            set_anim(an, level, npc, seq, "BreatheLight", 1.0);
+            return;
+        }
+    }
     if let Some(a) = npc.script_loop.filter(|_| npc.state != NpcState::Dead) {
         set_anim(an, level, npc, a, "BreatheLight", 1.0);
         return;
@@ -5620,9 +6672,24 @@ fn animate_pawn(
     let (walk_m, run_m) = (npc.walk_anim_mult, npc.run_anim_mult);
     if npc.sitting {
         set_anim(an, level, npc, "SitBreathe", "BreatheLight", 1.0);
-    } else if npc.state == NpcState::Fleeing && npc.cower {
-        // PlayCowering.
-        set_anim(an, level, npc, "CowerStill", "BreatheLight", 1.0);
+    } else if npc.orders == Orders::Dancing && npc.state == NpcState::Idle && speed < 10.0 {
+        // uc: ScriptedPawn.PlayDancing (Dance at 0.9..1.1 of its speed; each dancer keeps its own)
+        let rate = 0.9 + (npc.actor.wrapping_mul(2654435761) % 1000) as f32 / 5000.0;
+        set_anim(an, level, npc, "Dance", "BreatheLight", rate);
+    } else if npc.state == NpcState::Fleeing && npc.cower && npc.cower_move.is_none() {
+        // PlayCowerBegin once (it drops into the crouch), then PlayCowering.
+        // uc: ScriptedPawn.PlayCowerBegin
+        // uc: ScriptedPawn.PlayCowering
+        let begin_len = an.clip.as_ref().filter(|_| npc.anim == "CowerBegin").map(|c| c.frames as f32 / c.rate.max(1.0));
+        if !npc.cower_begun {
+            npc.cower_begun = true;
+            npc.cower_since = 0.0;
+            set_anim(an, level, npc, "CowerBegin", "CowerStill", 1.0);
+        } else if npc.anim == "CowerBegin" && begin_len.is_some_and(|l| npc.cower_since < l) {
+            npc.cower_since += dt;
+        } else {
+            set_anim(an, level, npc, "CowerStill", "BreatheLight", 1.0);
+        }
     } else if npc.state == NpcState::Burning {
         // PlayPanicRunning.
         set_anim(an, level, npc, "Panic", "Run", run_m);
@@ -5762,6 +6829,7 @@ fn lazy_init(npc: &mut Npc, deco: &mut Deco, lvl: &dx_level::Level, assets: &mut
         npc.inited = true;
         let a = &lvl.actors[npc.actor];
         npc.nightmare = crate::tnmmode::difficulty().is_some_and(|d| d.nightmare) && crate::classtree::is_a(&a.class, "TNMPawn");
+        npc.no_two_handed = crate::classtree::is_a(&a.class, "AnnaNavarre") || crate::classtree::is_a(&a.class, "MJ12Commando");
         // InitializeInventory: Count copies of each entry; ammo adds Count x AmmoAmount; a weapon whose AmmoName
         // isn't carried gets a default box of it.
         for x in a.props.iter().filter(|x| x.name == "InitialInventory") {
@@ -6032,6 +7100,8 @@ fn net_body_vis(npc: &Npc, id: u8, dist: f64) -> Option<f32> {
 
 /// Hearing (ScriptedPawn's HearNoise / HandleLoudNoise): what this pawn makes of the noises heard since last frame.
 /// uc: ScriptedPawn.HandleShot, ScriptedPawn.HandleLoudNoise, ScriptedPawn.HandleDistress, ScriptedPawn.LoudNoiseScore, ScriptedPawn.DistressScore
+// native: Pawn.AICanHear
+// native: Actor.AISetEventCallback
 fn hear_noises(npc: &mut Npc, cx: &HearCx) {
     let HearCx { senses, lvl, blockers, heard, lf, me, my_eye, now, npc_class, player_center, stunned_now } = *cx;
     let sees = |center: DVec3, height: f64, check_dir: bool, other: Option<usize>| senses.sees(center, height, check_dir, other);
@@ -6221,6 +7291,7 @@ fn attack_state(npc: &mut Npc, an: &mut Animated, cx: &mut ActCx) -> (DVec3, boo
         npc.target = None;
         npc.route = None;
         npc.patrol_dest = None;
+        npc.wander_dest = None;
         npc.orders_failed = false;
     } else if npc.should_flee()
         || npc.weapon.is_none()
@@ -6228,18 +7299,101 @@ fn attack_state(npc: &mut Npc, an: &mut Animated, cx: &mut ActCx) -> (DVec3, boo
     {
         attack_disarmed(npc, cx);
     } else if now - npc.last_seen > npc.enemy_timeout {
-        // HasEnemyTimedOut: search where they are now (SEEKTYPE_Guess, post-combat).
-        let at = target_pos(
-            npc.target.unwrap_or(Target::Player),
-            player_center,
-            &blockers.list,
-        );
+        // HasEnemyTimedOut: someone else to fight within sight, else search where they are now (SEEKTYPE_Guess,
+        // post-combat).
+        let old = npc.target.unwrap_or(Target::Player);
+        if let Some((t, pos)) = find_best_enemy(npc, cx, true) {
+            npc.set_enemy(t, pos, now);
+            return attack_engage(npc, an, cx);
+        }
+        let at = target_pos(old, player_center, &blockers.list);
         npc.set_seek_location(at, SeekKind::Guess, true);
         npc.enter_seeking();
     } else {
+        // CheckAttack: after 5 s with one enemy, weigh up who to fight again.
+        npc.enemy_timer += cx.dt;
+        if npc.enemy_timer > 5.0 {
+            if let Some((t, pos)) = find_best_enemy(npc, cx, false) {
+                if Some(t) != npc.target {
+                    npc.set_enemy(t, pos, now);
+                }
+            }
+            npc.enemy_timer = 0.0;
+        }
         return attack_engage(npc, an, cx);
     }
     (DVec3::ZERO, false, false)
+}
+
+/// Who to fight (FindBestEnemy / CheckEnemyParams): every enemy within 2000 (and the current one unless `ignore_current`)
+/// is weighed by threat - the player 2 with a weapon in hand else 1; a pawn 3 sounding an alarm, 2 attacking this pawn,
+/// 1 attacking someone else or armed, else 0 - then by distance (robots count as half as far, the current enemy as
+/// three quarters). A candidate takes the place of the best so far when there is none yet, when it's a bigger
+/// threat, or when it's nearer (the original's order: a nearer lesser threat still wins); a new one must be in plain
+/// view (cylinder and line of sight, any direction), and one hidden by camo doesn't count unless it's the current
+/// enemy. None when nobody qualifies.
+/// uc: ScriptedPawn.FindBestEnemy, ScriptedPawn.CheckEnemyParams, ScriptedPawn.ReadyForNewEnemy
+fn find_best_enemy(npc: &Npc, cx: &ActCx, ignore_current: bool) -> Option<(Target, DVec3)> {
+    let senses = cx.senses;
+    let me = cx.me.center;
+    let cur = npc.target;
+    let mut best: Option<(Target, DVec3, u8, f64)> = None;
+    let mut weigh = |t: Target, pos: DVec3, height: f64, robot: bool, threat: u8, hidden: bool| {
+        if !senses.valid_enemy(npc, t) || (hidden && cur != Some(t)) {
+            return;
+        }
+        let mut dist = (pos - me).length();
+        if robot {
+            dist *= 0.5;
+        }
+        if cur == Some(t) {
+            dist *= 0.75;
+        }
+        let replace = match best {
+            None => true,
+            Some((_, _, bt, bd)) => bt < threat || bd > dist,
+        };
+        let other = match t {
+            Target::Pawn(b) => Some(b),
+            Target::Player => None,
+        };
+        if replace && (cur == Some(t) || senses.sees(pos, height, false, other).is_some()) {
+            best = Some((t, pos, threat, dist));
+        }
+    };
+    let player_hidden = crate::abilities::invisible_to(npc.hp_body.robot, cx.ph.camo);
+    let player_threat = if crate::perks::in_hand().is_some() { 2 } else { 1 };
+    let consider = |t: Target, weigh: &mut dyn FnMut(Target, DVec3, f64, bool, u8, bool)| match t {
+        Target::Player => {
+            if (cx.player_center - me).length() <= 2000.0 || cur == Some(t) {
+                weigh(t, cx.player_center, cx.player.params.height, false, player_threat, player_hidden);
+            }
+        }
+        Target::Pawn(b) => {
+            let Some(p) = senses.snap_of(b) else { return };
+            if p.dead || ((p.pos - me).length() > 2000.0 && cur != Some(t)) {
+                return;
+            }
+            let threat = match p.combat {
+                2 if p.target == Some(Target::Pawn(npc.blocker)) => 2,
+                2 => 1,
+                c => c,
+            };
+            weigh(t, p.pos, p.height, p.robot, threat, false);
+        }
+    };
+    if !ignore_current {
+        if let Some(t) = cur {
+            consider(t, &mut weigh);
+        }
+    }
+    consider(Target::Player, &mut weigh);
+    for p in senses.pawns {
+        if p.blocker != npc.blocker {
+            consider(Target::Pawn(p.blocker), &mut weigh);
+        }
+    }
+    best.map(|(t, pos, _, _)| (t, pos))
 }
 
 /// RAISEALARM: the nearest alarm this pawn can reach and wants to sound becomes its errand (state Alerting).
@@ -6936,6 +8090,7 @@ fn firing_position(npc: &Npc, cx: &ActCx, e: &Engage, w: &crate::weapons::Weapon
         let mag = d.length();
         direction_reachable_v(lvl, me.center, &params, d, min.min(mag), mag).filter(|p| home_ok(*p))
     };
+    // native: Pawn.AIPickRandomDestination
     let mut random_dest = |yaw: f64, max: f64| -> Option<DVec3> {
         // AIPickRandomDestination: two tries, biased toward `yaw`.
         for _ in 0..2 {
@@ -7130,6 +8285,7 @@ fn attack_phase_step(
         wish = DVec3::ZERO;
         running = false;
     }
+    // native: Pawn.StrafeFacing
     // StrafeFacing (bCanStrafe and a shot to take) runs facing the enemy; MoveToward faces the way it
     // goes; standing, turning and firing face the enemy. Smarter AI: a picked firing position says for itself, and
     // a smart strafe keeps facing an enemy just lost round a corner (within 1536).
@@ -7409,6 +8565,10 @@ fn apply_pawn_orders(
     player_center: DVec3,
     now: f32,
 ) {
+    // uc: ScriptedPawn.FollowOrders (placed orders that need the order actor, on the first tick)
+    if let Some((orders, tag)) = npc.pending_orders.take() {
+        npc.set_orders(lvl, &orders, &tag, player_center, now);
+    }
     let my_tag = actor_tag(&lvl.actors[npc.actor]);
     for o in pawn_orders {
         match o {
@@ -7530,7 +8690,15 @@ fn fire_weapon(npc: &mut Npc, an: &mut Animated, w: &crate::weapons::WeaponStats
         Some(p) if f.classic && !w.instant => p,
         _ => f.target_pos + DVec3::new(0.0, 0.0, 10.0),
     };
-    let fwd = (aim_at - cx.my_eye).normalize_or_zero();
+    let mut fwd = (aim_at - cx.my_eye).normalize_or_zero();
+    if w.thrown() {
+        // ai_can_shoot's point for a throw is already the floor spot.
+        let floor = match f.clear {
+            Some(p) => p,
+            None => f.target_pos - DVec3::new(0.0, 0.0, 30.0),
+        };
+        fwd = throw_dir(cx, w, cx.my_eye, floor);
+    }
     let player_mod = match npc.target {
         Some(Target::Player) => crate::smartai::accuracy_mod(cx.player.body.velocity, cx.player.body.physics == Physics::Falling, &w.kind),
         _ => 0.0,
@@ -7570,7 +8738,12 @@ fn fire_weapon(npc: &mut Npc, an: &mut Animated, w: &crate::weapons::WeaponStats
 /// uc: ScriptedPawn.Attacking.FireIfClearShot, ScriptedPawn.HandToHandAttack
 fn begin_shot(npc: &mut Npc, an: &Animated, w: &crate::weapons::WeaponStats, cx: &ActCx, moving: bool) -> bool {
     let lvl = cx.lvl;
-    npc.shot_timer = if npc.nightmare { (w.shot_time / 2.0).max(0.05) } else { w.shot_time.max(0.1) };
+    // uc: DeusExWeapon.GetShotTime
+    // Spec (our words): a pawn's time between shots is the weapon's ShotTime x (2 x the pawn's BaseAccuracy + 1), so a
+    // poor shot also fires more slowly (the same factor GetReloadTime puts on reloads); the player's is the plain
+    // ShotTime, divided by Combat Strength for melee (WeaponStats::player_shot_time).
+    let shot_time = w.shot_time * (npc.base_accuracy * 2.0 + 1.0);
+    npc.shot_timer = if npc.nightmare { (shot_time / 2.0).max(0.05) } else { shot_time.max(0.1) };
     // The Nameless Mod: a pawn's combat augmentation swings hand-to-hand weapons faster.
     if w.hand_to_hand {
         if let Some(t) = npc.hp_body.tnm.as_ref() {
@@ -7624,7 +8797,7 @@ fn use_shot_ammo(npc: &mut Npc, w: &crate::weapons::WeaponStats, at: DVec3) {
         // Out of ammo: switch to something else (a knife) straight away.
         npc.switch_check = 0.0;
     } else if npc.loaded == 0 {
-        // Reload.GetReloadTime for pawns: ReloadTime * (BaseAccuracy * 2 + 1).
+        // uc: DeusExWeapon.Reload.GetReloadTime (pawns): ReloadTime x (BaseAccuracy x 2 + 1).
         npc.reload_timer = w.reload_time * (npc.base_accuracy * 2.0 + 1.0);
         if let Some(snd) = &w.snd.reload_begin {
             crate::sound::play(snd, at, 1.0, 1024.0, 1.0);
@@ -7806,11 +8979,80 @@ fn ai_can_shoot(npc: &Npc, cx: &ActCx, lead: bool, discount_min: bool) -> Option
     let safe = if w.instant {
         ai_safe_to_shoot(npc, cx, start, end, DVec3::ZERO, true)
     } else {
-        let p = w.proj.unwrap_or(crate::weapons::ProjInfo { blast_radius: 0.0, accurate: 0.0, max: 0.0, radius: 0.0, height: 0.0, thrown, damage_type: "None" });
-        let ext = DVec3::new(p.radius as f64, p.radius as f64, p.height as f64) * 3.0;
-        ai_safe_to_shoot(npc, cx, start, end, ext, false)
+        let p = w.proj.unwrap_or(crate::weapons::ProjInfo { blast_radius: 0.0, accurate: 0.0, max: 0.0, radius: 0.0, height: 0.0, thrown, damage_type: "None", elasticity: 0.0, bounces: false });
+        if thrown {
+            // A throw: judged by where its arc comes down (AISafeToThrow, at AICanShoot's 0.025 accuracy).
+            safe_throw(cx, w, start, end, 0.025).is_some()
+        } else {
+            let ext = DVec3::new(p.radius as f64, p.radius as f64, p.height as f64) * 3.0;
+            ai_safe_to_shoot(npc, cx, start, end, ext, false)
+        }
     };
     safe.then_some(end)
+}
+
+/// A safe arc for a throw at `target` from `start` (AISafeToThrow): of the flat and the lobbed launch that reach it,
+/// the one that comes down first, else the other, must settle within the grenade's blast radius of the target with a
+/// clear line from there to the target, and not within half that radius of the thrower unless a wall is between
+/// them. `accuracy` is the trace's step in seconds. Returns the launch direction.
+/// uc: ScriptedPawn.AISafeToThrow
+fn safe_throw(cx: &ActCx, w: &crate::weapons::WeaponStats, start: DVec3, target: DVec3, accuracy: f64) -> Option<DVec3> {
+    let p = w.proj?;
+    let speed = w.projectile_speed as f64;
+    if speed <= 0.0 {
+        return None;
+    }
+    let (flat, lob) = imsim_core::ballistic::throw_angles(start, target, speed, GRAVITY)?;
+    let yaw_dir = DVec3::new(target.x - start.x, target.y - start.y, 0.0).normalize_or_zero();
+    let spec = imsim_core::ballistic::Throw {
+        extent: DVec3::new(p.radius as f64, p.radius as f64, p.height as f64),
+        max_time: 5.0,
+        elasticity: p.elasticity as f64,
+        bounces: p.bounces,
+        landing_speed: 60.0,
+        step: accuracy.max(0.01),
+        gravity: GRAVITY,
+        terminal_velocity: 2500.0,
+    };
+    let world: &dyn imsim_core::movement::CollisionWorld = cx.world;
+    let mut arcs: Vec<(f64, DVec3, DVec3)> = [flat, lob]
+        .into_iter()
+        .filter_map(|pitch| {
+            let dir = yaw_dir * pitch.cos() + DVec3::Z * pitch.sin();
+            imsim_core::ballistic::trace_throw(world, start, dir * speed, &spec).map(|(at, t)| (t, at, dir))
+        })
+        .collect();
+    arcs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let blast = p.blast_radius as f64;
+    let me = cx.me.center;
+    let clear = |a: DVec3, b: DVec3| !cx.lvl.collision.trace(a, b, DVec3::ZERO).blocked();
+    arcs.into_iter()
+        .find(|&(_, at, _)| {
+            (at - target).length() <= blast && clear(target, at) && ((at - me).length() > blast * 0.5 || !clear(me, at))
+        })
+        .map(|(_, _, dir)| dir)
+}
+
+/// The world's gravity (ZoneGravity.Z, 950 down) for throws.
+const GRAVITY: f64 = 950.0;
+
+/// AdjustAim for a thrown weapon: the target's floor spot (where it will be in 1.5 s when leading) and two random
+/// spots round it at 1.2x the thrower's radius are tried in turn; the first with a safe arc gives the launch
+/// direction, else it's thrown straight at the floor spot.
+/// uc: ScriptedPawn.AdjustAim
+fn throw_dir(cx: &ActCx, w: &crate::weapons::WeaponStats, start: DVec3, floor: DVec3) -> DVec3 {
+    for i in 0..3 {
+        let spot = if i == 0 {
+            floor
+        } else {
+            let a = crate::sound::frand() as f64 * std::f64::consts::TAU;
+            floor + DVec3::new(a.cos(), a.sin(), 0.0) * cx.me.radius * 1.2
+        };
+        if let Some(dir) = safe_throw(cx, w, start, spot, 0.025) {
+            return dir;
+        }
+    }
+    (floor - start).normalize_or_zero()
 }
 
 /// One traced slug (TraceFire / TraceHitSpawner): what it meets first - a carried crate held as cover, the player,
@@ -7849,7 +9091,8 @@ fn trace_shot(npc: &Npc, w: &crate::weapons::WeaponStats, cx: &mut ActCx, dir: D
         if cx.walk_test.is_some() {
             println!("AI {} hit player for {dmg:.1}", lvl.actors[npc.actor].name);
         }
-        let at = my_eye + (end - my_eye) * p.fraction;
+        // uc: DeusExWeapon.TraceFire (range drop, NPC shooters)
+        let at = crate::weapons::range_drop(w, my_eye + (end - my_eye) * p.fraction, me.center, me.height);
         if let Some(snd) = w.snd.misc[0].as_ref().filter(|_| w.hand_to_hand) {
             crate::sound::play(snd, me.center, 1.0, 1024.0, 1.0);
         }
@@ -7862,9 +9105,10 @@ fn trace_shot(npc: &Npc, w: &crate::weapons::WeaponStats, cx: &mut ActCx, dir: D
     if wh.fraction >= 1.0 {
         return;
     }
-    let at = my_eye + dir * range * wh.fraction;
     let props = wh.actor.map(|b| &lvl.actors[blockers.list[b].actor].props);
     let pawn = props.is_some_and(|p| find(p, "GroundSpeed").is_some());
+    let at = my_eye + dir * range * wh.fraction;
+    let at = if pawn { crate::weapons::range_drop(w, at, me.center, me.height) } else { at };
     let robot = props.is_some_and(|p| find(p, "EMPHitPoints").is_some());
     if w.hand_to_hand {
         // Hit sounds: flesh, wall, object.
@@ -7940,6 +9184,9 @@ impl Senses<'_> {
     /// With the direction checked (a first sighting: bCheckDir + bCheckCylinder) the view is a cone AIHorizontalFov
     /// wide and AIHorizontalFov / AspectRatio high, looking level - a pawn doesn't see someone on a ledge high above
     /// it or right below - and the target has to look at least AngularResolution across (MinAngularSize).
+    // native: Pawn.LineOfSightTo
+    // native: Pawn.CanSee
+    // native: ScriptedPawn.AICanSee
     fn sees(&self, center: DVec3, height: f64, check_dir: bool, other: Option<usize>) -> Option<f64> {
         let my_eye = self.my_eye;
         let dist = (center - my_eye).length();
@@ -7974,18 +9221,23 @@ impl Senses<'_> {
     }
 
     /// A living enemy: the player (not dead, hated) or another living pawn of a hostile alliance.
+    // native: ScriptedPawn.IsValidEnemy
     fn valid_enemy(&self, npc: &Npc, t: Target) -> bool {
         match t {
             Target::Player => !self.player_dead && npc.hates("Player"),
             // Optional Fixes: an EMP-disabled robot is never taken as an enemy (SetEnemy / CheckCycle).
             Target::Pawn(b) => {
                 b != npc.blocker
-                    && self.snap_of(b).is_some_and(|p| !p.dead && !(p.disabled && crate::optfixes::fixes()))
+                    // A pawn in a conversation is ignored (Conversation / FirstPersonConversation BeginState:
+                    // MakePawnIgnored; SetEnemy refuses an ignored target).
+                    && self.snap_of(b).is_some_and(|p| !p.dead && !p.talking && !(p.disabled && crate::optfixes::fixes()))
                     && self.hostile(npc, t)
             }
         }
     }
 
+    // uc: ScriptedPawn.MakePawnIgnored
+    // native: ScriptedPawn.GetPawnAllianceType
     fn alliance_of(&self, t: Target) -> String {
         match t {
             Target::Player => "Player".to_string(),
@@ -8156,6 +9408,7 @@ fn apply_hits(list: Vec<crate::damage::PawnHit>, npc: &mut Npc, deco: &mut Deco,
                 }
                 continue;
             }
+            // uc: ScriptedPawn.ShieldDamage
             // Class overrides of ShieldDamage / ModifyDamage / IgnoreDamageType (bosses and commandos).
             let mut h = h;
             {
@@ -8163,19 +9416,46 @@ fn apply_hits(list: Vec<crate::damage::PawnHit>, npc: &mut Npc, deco: &mut Deco,
                 if scale <= 0.0 {
                     continue;
                 }
+                // A shield that soaks part of a hit flashes round the pawn.
+                // uc: ScriptedPawn.DrawShield
+                if scale < 1.0 && h.damage > 0.0 {
+                    crate::missions::fx(crate::missions::Fx::Shield(center));
+                }
                 h.damage *= scale;
             }
             // A wound mark on a rebuilt body where the shot went in (bodyfx.rs).
-            if !npc.hp_body.robot && matches!(h.damage_type, "Shot" | "Sabot" | "Exploded" | "Burned" | "Flamed") {
-                crate::bodyfx::wound(npc.blocker, h.hit_loc, h.hit_loc - h.attacker_pos, h.damage_type);
+            if !npc.hp_body.robot && matches!(h.damage_type, "Shot" | "Sabot" | "Exploded" | "Burned" | "Flamed" | "KnockedOut" | "Poison") {
+                crate::bodyfx::wound(npc.blocker, h.hit_loc, h.hit_loc - h.attacker_pos, h.damage_type, h.damage);
             }
             let stunned = matches!(npc.state, NpcState::Stunned(_) | NpcState::RubbingEyes(_));
             // EMP: robots lose EMPHitPoints and shut down (Robot state Disabled) at zero; people don't care.
             if h.damage_type == "EMP" {
                 if npc.hp_body.robot && npc.emp_hp > 0.0 {
                     npc.emp_hp -= h.damage;
+                    let mid = center + DVec3::Z * npc.params.height * 0.5;
+                    if npc.emp_hp > 0.0 {
+                        // Hurt but still running: a shower of sparks from its middle, kept up for the rest of
+                        // its life (deviation: ours gives out after a minute rather than at its destruction).
+                        // uc: Robot.InitGenerator
+                        // uc: Robot.DestroyGenerator
+                        if !npc.sparking {
+                            npc.sparking = true;
+                            robot_smoke(mid, npc.blocker, center, false);
+                        }
+                    }
                     if npc.emp_hp <= 0.0 {
+                        // Shut down: the zap, a thin smoke plume for six seconds, its ambient hum off.
+                        crate::sound::play("DeusExSounds.Weapons.EMPZap", center, 1.0, ((npc.params.radius + npc.params.height) * 8.0) as f32, 2.0);
+                        robot_smoke(mid, npc.blocker, center, true);
+                        // Its own hum stops: the ambient loop no longer plays it.
+                        crate::sound::own_ambient(npc.actor);
                         npc.emp_hp = 0.0;
+                        // Disabled for good: stands where it is, holds its shut-down pose (Disabled1), reacts to
+                        // nothing and can't be talked to (consys treats a disabled robot as busy).
+                        // uc: Robot.Disabled.BeginState
+                        // uc: Robot.Disabled.EndState
+                        // uc: Robot.Disabled:Begin
+                        // uc: Robot.Disabled:Disabled
                         npc.state = NpcState::Stunned(1.0e9);
                         npc.target = None;
                         npc.anim = "";
@@ -8238,7 +9518,11 @@ fn apply_hits(list: Vec<crate::damage::PawnHit>, npc: &mut Npc, deco: &mut Deco,
             }
             // Robot.TakeDamageBase, NanoVirus (scramble grenade): CrazedTimer += damage / 2 - its alliances are
             // reversed until it runs out.
-            if npc.hp_body.robot && h.damage_type == "NanoVirus" {
+            // Only a robot still running is scrambled; dropping its target makes it pick the best enemy afresh
+            // from its reversed alliances on the next look (the new-target sound hook is empty).
+            // uc: Robot.ReactToInjury
+            // uc: ScriptedPawn.PlayNewTargetSound
+            if npc.hp_body.robot && h.damage_type == "NanoVirus" && npc.emp_hp > 0.0 {
                 npc.crazed += 0.5 * h.damage;
                 npc.target = None;
                 println!("PAWN {} scrambled for {:.0} s", lvl.actors[npc.actor].name, npc.crazed);
@@ -8302,6 +9586,22 @@ fn pawn_died(npc: &mut Npc, deco: &mut Deco, an: &mut Animated, h: &crate::damag
     // out bodies stay): 100 damage over 256, LoudNoise, explosions, scorch, rock and flesh chips.
     let self_destruct = crate::pawnclass::explodes_on_death(cls) && !(knocked_out || stunned);
     if self_destruct {
+        // Agents and augmented bosses blow themselves up: heard right across the map, a scorch on the floor under
+        // them (as big as the blast allows), and their remains thrown about by the gib code below.
+        // uc: MIB.Explode
+        // uc: WIB.Explode
+        // uc: AnnaNavarre.Explode
+        // uc: GuntherHermann.Explode
+        new_noises.push(Noise {
+            pos: center,
+            volume: 1.0,
+            radius: 256.0 * 16.0,
+            maker: Some(Target::Pawn(npc.blocker)),
+            instigator: Some(Target::Pawn(npc.blocker)),
+            kind: NoiseKind::Loud,
+        });
+        let floor = center - DVec3::Z * npc.params.height;
+        crate::impacts::mark(floor + DVec3::Z, DVec3::Z, "DeusExItems.Skins.FlatFXTex38", 3.0);
         crate::sound::play("DeusExSounds.Generic.LargeExplosion1", center, 1.0, 256.0 * 16.0, 1.0);
         booms.0.push(crate::explosion::Boom { world: true,
             pos: center,
@@ -8435,6 +9735,10 @@ fn pawn_died(npc: &mut Npc, deco: &mut Deco, an: &mut Animated, h: &crate::damag
         damage: h.damage,
         vel: deco.body.velocity,
     });
+    // Dismemberment: a killing blow heavy enough takes off what it hit (dismember.rs).
+    if !knocked_out && !npc.hp_body.robot {
+        crate::dismember::death_blow(npc.blocker, h.hit_loc, h.hit_loc - h.attacker_pos, h.damage, h.damage_type);
+    }
     npc.weapon_drawn = false;
     // DeusExCarcass.InitFor: the body alerts others only if dead (not unconscious), not a robot.
     npc.killer_alliance = match h.attacker {
@@ -8484,6 +9788,13 @@ fn pawn_died(npc: &mut Npc, deco: &mut Deco, an: &mut Animated, h: &crate::damag
         };
         an.clip = Clip::named(&anim.mesh, name, false);
         an.time = 0.0;
+        if let Some(c) = an.clip.as_ref() {
+            npc.death_slide = match npc.creature {
+                Some(k @ (Creature::Karkian | Creature::Gray)) => creature_death_slide(npc, k, c, name == "DeathBack"),
+                _ if !npc.hp_body.robot && !npc.animal => death_slide(npc, c, name == "DeathBack"),
+                _ => None,
+            };
+        }
         // Animal.bPlayDying False (rats, birds...): no death animation; the carcass appears at once.
         if an.clip.is_none() {
             if let Some(Value::Path(c)) =
@@ -8517,7 +9828,7 @@ fn pawn_died(npc: &mut Npc, deco: &mut Deco, an: &mut Animated, h: &crate::damag
     }
     // PlayDyingSound: the Die cry, a LoudNoise and a Distress call (bEmitDistress; friends only answer it if this
     // pawn had an enemy it had seen, so a silent takedown from behind stays silent).
-    if let Some(snd) = crate::sound::prop(&lvl.actors[npc.actor].props, "Die") {
+    if let Some(snd) = voice(&lvl.actors[npc.actor], "Die") {
         crate::sound::play_owned(
             crate::sound::npc_owner(npc.blocker),
             crate::sound::slot::PAIN,
@@ -8621,7 +9932,7 @@ fn pawn_hurt(npc: &mut Npc, an: &mut Animated, aff: &mut Afflictions, h: &crate:
         };
         // The Nameless Mod's LookAtThisDood cheat: TNMPawn.PlayTakeHitSound plays its bruhSound instead (volume 3).
         // uc: TNMPawn.PlayTakeHitSound
-        let snd = if crate::tnmcheats::bruh() { Some("TNM.BruhSound".to_string()) } else { crate::sound::prop(props, which) };
+        let snd = if crate::tnmcheats::bruh() { Some("TNM.BruhSound".to_string()) } else { voice(&lvl.actors[npc.actor], which) };
         if let Some(snd) = snd {
             let vol = crate::sound::fprop(props, "TransientSoundVolume", 1.0)
                 .max(2.0);
@@ -9665,4 +10976,568 @@ mod affliction_tests {
         assert!(out.is_empty());
         assert_eq!(b.bleed_counter, 0);
     }
+}
+
+/// A robot's speech: the sounds its class names for each line.
+/// uc: Robot.PlayIdleSound
+/// uc: Robot.PlayScanningSound
+/// uc: Robot.PlaySearchingSound
+/// uc: Robot.PlayTargetAcquiredSound
+/// uc: Robot.PlayTargetLostSound
+/// uc: Robot.PlayGoingForAlarmSound
+/// uc: Robot.PlayOutOfAmmoSound
+/// uc: Robot.PlayCriticalDamageSound
+/// uc: Robot.PlayAreaSecureSound
+pub struct RobotSpeech {
+    searching: Option<String>,
+    scanning: Option<String>,
+    acquired: Option<String>,
+    lost: Option<String>,
+    out_of_ammo: Option<String>,
+    critical: Option<String>,
+    area_secure: Option<String>,
+    volume: f32,
+}
+
+impl RobotSpeech {
+    fn new(p: &[Property]) -> RobotSpeech {
+        let path = |n: &str| match find(p, n) {
+            Some(Value::Path(s)) if !s.is_empty() => Some(s.clone()),
+            _ => None,
+        };
+        RobotSpeech {
+            searching: path("SearchingSound"),
+            scanning: path("SpeechScanning"),
+            acquired: path("SpeechTargetAcquired"),
+            lost: path("SpeechTargetLost"),
+            out_of_ammo: path("SpeechOutOfAmmo"),
+            critical: path("SpeechCriticalDamage"),
+            area_secure: path("SpeechAreaSecure"),
+            volume: fv(p, "TransientSoundVolume", 1.0),
+        }
+    }
+
+    /// The sounds for a bark (scanning plays the searching beep and the spoken line together).
+    fn for_mode(&self, m: crate::consys::BarkMode) -> [Option<&str>; 2] {
+        use crate::consys::BarkMode as B;
+        let one = match m {
+            B::Scanning => return [self.searching.as_deref(), self.scanning.as_deref()],
+            B::TargetAcquired => &self.acquired,
+            B::TargetLost => &self.lost,
+            B::OutOfAmmo => &self.out_of_ammo,
+            B::CriticalDamage => &self.critical,
+            B::AreaSecure => &self.area_secure,
+            _ => return [None, None],
+        };
+        [one.as_deref(), None]
+    }
+}
+
+/// The particle stream on a robot hit by EMP: sparks thrown out with gravity while it still runs, or a slow plume
+/// of smoke for six seconds once it shuts down. Both crackle as they spawn.
+fn robot_smoke(at: DVec3, blocker: usize, centre: DVec3, shut_down: bool) {
+    crate::particles::add_generator(crate::particles::GenSpec {
+        pos: at,
+        dir: DVec3::Z,
+        tex: if shut_down { "Effects.Smoke.SmokePuff1" } else { "Effects.Fire.SparkFX1" }.into(),
+        draw_scale: if shut_down { 0.3 } else { 0.2 },
+        check: 0.1,
+        frequency: if shut_down { 0.3 } else { 0.2 },
+        rise: if shut_down { 3.0 } else { 10.0 },
+        eject: if shut_down { 10.0 } else { 100.0 },
+        life: 4.0,
+        random: !shut_down,
+        follow: Some((blocker, at - centre)),
+        gravity: !shut_down,
+        lifespan: Some(if shut_down { 6.0 } else { 60.0 }),
+        spawn_sound: Some("DeusExSounds.Generic.Spark2".into()),
+    });
+}
+
+/// An animal that eats bodies (Animal with a FoodClass: Karkians and Greasels): how much a bite takes off the
+/// body, how much it gives back, whether it spills blood, and whether it stops now and then between bites.
+pub struct Diet {
+    bite: f32,
+    heal: f32,
+    messy: bool,
+    pauses: bool,
+    full_health: f32,
+}
+
+impl Diet {
+    fn new(p: &[Property]) -> Option<Box<Diet>> {
+        let eats_bodies = matches!(find(p, "FoodClass"), Some(Value::Path(c)) if c.to_ascii_lowercase().ends_with("carcass"));
+        if !eats_bodies {
+            return None;
+        }
+        let iv = |n: &str, d: f32| match find(p, n) {
+            Some(Value::Int(v)) => *v as f32,
+            Some(Value::Float(v)) => *v,
+            _ => d,
+        };
+        let bv = |n: &str| matches!(find(p, n), Some(Value::Bool(true)));
+        Some(Box::new(Diet {
+            bite: iv("FoodDamage", 5.0),
+            heal: iv("FoodHealth", 2.0),
+            messy: bv("bMessyEater"),
+            pauses: bv("bPauseWhenEating"),
+            full_health: iv("Health", 100.0),
+        }))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum MealPhase {
+    /// Walking up to the body.
+    GoTo,
+    /// Turning to face it.
+    Turn,
+    Begin,
+    Chew,
+    End,
+    /// Looking up from the meal for a moment.
+    Pause,
+}
+
+impl MealPhase {
+    fn anim(self) -> Option<&'static str> {
+        match self {
+            MealPhase::GoTo | MealPhase::Turn => None,
+            MealPhase::Begin => Some("EatBegin"),
+            MealPhase::Chew => Some("Eat"),
+            MealPhase::End => Some("EatEnd"),
+            MealPhase::Pause => Some("BreatheLight"),
+        }
+    }
+}
+
+/// A meal in progress: which body (its blocker), where it lies, how close is close enough, the phase and its
+/// clock, and how long the walk there has taken.
+pub struct Meal {
+    body: usize,
+    at: DVec3,
+    reach: f64,
+    phase: MealPhase,
+    t: f32,
+    walking: f32,
+}
+
+/// Bites taken out of bodies this frame: (the body's blocker, damage). Drained by the dead pawn's own tick.
+static BITES: std::sync::Mutex<Vec<(usize, f32)>> = std::sync::Mutex::new(Vec::new());
+
+/// Looking for a meal (Animal.Tick): while going about its orders (and seen by the player lately - deviation:
+/// or within 2500 of him, as ours only times pawns far off), every half second, the nearest body on dry ground
+/// within 400, or within 800 if it can see it, that it can walk up to. A meal under way is dropped when its body
+/// is gone, in water or falling.
+// uc: Animal.Tick
+// uc: Animal.InterestedInFood
+// uc: Animal.IsValidFood
+// uc: Animal.GetFeedSpot
+// uc: Animal.GetMaxDistance
+// uc: Animal.IsInRange
+fn look_for_food(npc: &mut Npc, lvl: &dx_level::Level, me: &Cylinder, pawns: &[Snap], player: DVec3, now: f32, dt: f32) {
+    if npc.diet.is_none() || npc.state == NpcState::Dead {
+        npc.meal = None;
+        return;
+    }
+    let valid = |s: &Snap| s.meat && s.on_ground && crate::actors::water_at(lvl, s.pos).is_none();
+    if let Some(m) = npc.meal.as_mut() {
+        match pawns.iter().find(|s| s.blocker == m.body).filter(|s| valid(s)) {
+            Some(s) => m.at = s.pos,
+            None => {
+                npc.meal = None;
+                npc.anim = "";
+            }
+        }
+        if npc.state != NpcState::Idle {
+            npc.meal = None;
+        }
+        return;
+    }
+    let interested = npc.state == NpcState::Idle
+        && !npc.sitting
+        && matches!(npc.orders, Orders::Wandering | Orders::Standing | Orders::Patrolling)
+        && (now - npc.last_rendered < 10.0 || me.center.distance(player) < 2500.0);
+    if !interested {
+        npc.food_scan = 0.0;
+        return;
+    }
+    npc.food_scan += dt;
+    if npc.food_scan <= 0.5 {
+        return;
+    }
+    npc.food_scan = 0.0;
+    let eye = me.center + DVec3::Z * me.height * 0.8;
+    let mut best: Option<(f64, &Snap)> = None;
+    for s in pawns.iter().filter(|s| valid(s)) {
+        let d = s.pos.distance(me.center);
+        let near = d < 400.0 || (d < 800.0 && lvl.collision.trace(eye, s.pos, DVec3::ZERO).fraction >= 1.0);
+        if near && best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, s));
+        }
+    }
+    let Some((d, s)) = best else { return };
+    // Close enough to eat: touching it (its radius and ours) plus a little.
+    let reach = DEFAULT_BODY_RADIUS + npc.params.radius;
+    if d > reach + 20.0 && direction_reachable_v(lvl, me.center, &npc.params, s.pos - me.center, 0.0, reach).is_none() {
+        return;
+    }
+    if env_on!("DXVIEW_EATLOG") {
+        println!("EAT {} goes for body {} ({:.0} away)", lvl.actors[npc.actor].name, s.blocker, d);
+    }
+    npc.meal = Some(Meal { body: s.blocker, at: s.pos, reach, phase: MealPhase::GoTo, t: 0.0, walking: 0.0 });
+    npc.route = None;
+}
+
+/// A body's collision radius (DeusExCarcass), for how close an animal gets to eat it.
+const DEFAULT_BODY_RADIUS: f64 = 20.0;
+
+/// The meal (Animal state Eating): walk up, turn to the body, EatBegin, then Eat over and over - each bite
+/// takes FoodDamage off the body, spills blood if messy and gives FoodHealth back, up to full health. One that
+/// pauses while eating stops one time in ten after a bite (EatEnd, a look round, then back at it).
+// uc: Animal.Eating.BeginState
+// uc: Animal.Eating:Begin
+// uc: Animal.Eating:GoToFood
+// uc: Animal.Eating:TurnToFood
+// uc: Animal.Eating:PauseEating
+// uc: Animal.Eating:StartEating
+// uc: Animal.Eating:Eat
+// uc: Animal.Eating:StopEating
+// uc: Animal.Chomp
+// uc: Animal.Munch
+// uc: Animal.SpewBlood
+// uc: Animal.GetChompPosition
+// uc: Animal.PlayStartEating
+// uc: Animal.PlayEating
+// uc: Animal.PlayStopEating
+// uc: Animal.PlayPauseWhenEating
+// uc: Animal.PlayEatingSound
+// uc: Animal.Eating.Tick
+// uc: Animal.Eating.EndState
+// uc: Karkian.PlayEatingSound
+// uc: Karkian.GetChompPosition
+// uc: Karkian.PlayPauseWhenEating
+// uc: Greasel.PlayEating
+// uc: Greasel.PlayEatingSound
+// uc: Greasel.GetChompPosition
+// uc: Greasel.SpewBlood
+fn eat_step(npc: &mut Npc, an: &mut Animated, lvl: &dx_level::Level, me: &Cylinder, blood: &mut crate::effects::BloodFx, dt: f32) -> DVec3 {
+    let clip_len = |name: &str| {
+        lvl.mesh_actors[an.mesh_actor]
+            .anim
+            .as_ref()
+            .and_then(|a| Clip::named(&a.mesh, name, false))
+            .map(|c| (c.frames as f32 - 1.0).max(1.0) / c.rate.max(1.0))
+            .unwrap_or(0.8)
+    };
+    let pauses = diet_pauses(npc);
+    let Some(m) = npc.meal.as_mut() else { return DVec3::ZERO };
+    let to = m.at - me.center;
+    let dist = to.truncate().length();
+    let want = to.y.atan2(to.x);
+    m.t += dt;
+    match m.phase {
+        MealPhase::GoTo => {
+            m.walking += dt;
+            if dist <= m.reach + 20.0 {
+                m.phase = MealPhase::Turn;
+                m.t = 0.0;
+            } else if m.walking > 8.0 {
+                // Couldn't get there.
+                npc.meal = None;
+                return DVec3::ZERO;
+            } else {
+                npc.yaw = turn_toward(npc.yaw, want, npc.yaw_rate * dt as f64);
+                return to.truncate().extend(0.0).normalize_or_zero();
+            }
+        }
+        MealPhase::Turn => {
+            npc.yaw = turn_toward(npc.yaw, want, npc.yaw_rate * dt as f64);
+            let off = (want - npc.yaw + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+            if off.abs() < 0.15 || m.t > 2.0 {
+                m.phase = MealPhase::Begin;
+                m.t = 0.0;
+            }
+        }
+        MealPhase::Begin => {
+            if dist > m.reach + 20.0 {
+                m.phase = MealPhase::GoTo;
+                m.walking = 0.0;
+            } else if m.t >= clip_len("EatBegin") {
+                m.phase = MealPhase::Chew;
+                m.t = 0.0;
+            }
+        }
+        MealPhase::Chew => {
+            if m.t >= clip_len("Eat") {
+                m.t = 0.0;
+                let diet = npc.diet.as_deref().unwrap();
+                if dist <= m.reach + 20.0 {
+                    // The chewing sound each kind plays (PlayEatingSound).
+                    let class = crate::tnmpawn::kind(&lvl.actors[npc.actor].class).to_ascii_lowercase();
+                    let snd = if class.contains("karkian") {
+                        Some("DeusExSounds.Animal.KarkianEat")
+                    } else if class.contains("greasel") {
+                        Some("DeusExSounds.Animal.GreaselEat")
+                    } else {
+                        None
+                    };
+                    if let Some(snd) = snd {
+                        crate::sound::play(snd, me.center, 1.0, 1024.0, 1.0);
+                    }
+                    if let Ok(mut b) = BITES.lock() {
+                        b.push((m.body, diet.bite));
+                    }
+                    if env_on!("DXVIEW_EATLOG") {
+                        println!("EAT {} bites body {} for {}", lvl.actors[npc.actor].name, m.body, diet.bite);
+                    }
+                    if diet.messy {
+                        // In front of its mouth: where it stands, one radius ahead.
+                        let mouth = me.center + DVec3::new(npc.yaw.cos(), npc.yaw.sin(), 0.0) * npc.params.radius;
+                        blood.0.push((mouth, DVec3::Z));
+                    }
+                    let b = &mut npc.hp_body;
+                    b.health = (b.health + diet.heal).min(diet.full_health);
+                }
+                if diet.pauses && crate::sound::frand() <= 0.1 {
+                    m.phase = MealPhase::End;
+                }
+            }
+        }
+        MealPhase::End => {
+            if m.t >= clip_len("EatEnd") {
+                m.phase = if pauses && crate::sound::frand() < 0.4 { MealPhase::Pause } else { MealPhase::GoTo };
+                m.t = 0.0;
+                m.walking = 0.0;
+            }
+        }
+        MealPhase::Pause => {
+            if m.t >= 1.0 + crate::sound::frand() * 2.0 {
+                m.phase = MealPhase::Begin;
+                m.t = 0.0;
+            }
+        }
+    }
+    DVec3::ZERO
+}
+
+fn diet_pauses(npc: &Npc) -> bool {
+    npc.diet.as_deref().is_some_and(|d| d.pauses)
+}
+
+/// Bites taken out of this body since last frame.
+fn take_bites(blocker: usize) -> f32 {
+    let Ok(mut b) = BITES.lock() else { return 0.0 };
+    let mut sum = 0.0;
+    b.retain(|(k, d)| {
+        if *k == blocker {
+            sum += d;
+            false
+        } else {
+            true
+        }
+    });
+    sum
+}
+
+/// The creatures with their own cries (by mesh): what each says when idle, when looking round, when it spots
+/// an enemy, and when badly hurt. The rest of the bark hooks say nothing for them.
+/// uc: Karkian.PlayIdleSound
+/// uc: Karkian.PlayScanningSound
+/// uc: Karkian.PlayTargetAcquiredSound
+/// uc: Karkian.PlayCriticalDamageSound
+/// uc: Greasel.PlayIdleSound
+/// uc: Greasel.PlayScanningSound
+/// uc: Greasel.PlayTargetAcquiredSound
+/// uc: Greasel.PlayCriticalDamageSound
+/// uc: Gray.PlayIdleSound
+/// uc: Gray.PlayScanningSound
+/// uc: Gray.PlayTargetAcquiredSound
+/// uc: Gray.PlayCriticalDamageSound
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Creature {
+    Karkian,
+    Greasel,
+    Gray,
+}
+
+impl Creature {
+    fn of(p: &[Property]) -> Option<Creature> {
+        let mesh = match find(p, "Mesh") {
+            Some(Value::Path(m)) => m.to_ascii_lowercase(),
+            _ => return None,
+        };
+        if mesh.contains("karkian") {
+            Some(Creature::Karkian)
+        } else if mesh.contains("greasel") {
+            Some(Creature::Greasel)
+        } else if mesh.ends_with(".gray") {
+            Some(Creature::Gray)
+        } else {
+            None
+        }
+    }
+
+    fn cry(self, m: crate::consys::BarkMode, fleeing: bool) -> Option<&'static str> {
+        use crate::consys::BarkMode as B;
+        let pick = |a: &'static str, b: &'static str| if crate::sound::frand() < 0.5 { a } else { b };
+        let (idle, idle2, alert, flee) = match self {
+            Creature::Karkian => ("DeusExSounds.Animal.KarkianIdle", "DeusExSounds.Animal.KarkianIdle2", "DeusExSounds.Animal.KarkianAlert", "DeusExSounds.Animal.KarkianFlee"),
+            Creature::Greasel => ("DeusExSounds.Animal.GreaselIdle", "DeusExSounds.Animal.GreaselIdle2", "DeusExSounds.Animal.GreaselAlert", "DeusExSounds.Animal.GreaselFlee"),
+            Creature::Gray => ("DeusExSounds.Animal.GrayIdle", "DeusExSounds.Animal.GrayIdle2", "DeusExSounds.Animal.GrayAlert", "DeusExSounds.Animal.GrayFlee"),
+        };
+        match m {
+            B::Idle => Some(pick(idle, idle2)),
+            // Looking round: now and then a low call.
+            B::Scanning => (crate::sound::frand() < 0.3).then(|| pick(idle, idle2)),
+            // Spotting an enemy: the alert cry (deviation: the frightened one while it's running away).
+            B::TargetAcquired => Some(if fleeing { flee } else { alert }),
+            B::CriticalDamage => Some(flee),
+            _ => None,
+        }
+    }
+}
+
+/// Shadowing orders (the shady man tailing JC in Hell's Kitchen): keep the target (the order actor, else the
+/// player) at a distance. Out of sight or further than 700, it closes in by the nav graph to about 400 away,
+/// running when further than 900; inside that band it stands. When the target can see it, it stops and stares
+/// back for a few seconds; otherwise now and then it drifts to another spot 150..450 from the target, so it
+/// doesn't stand rooted in plain view.
+// uc: ScriptedPawn.Shadowing.Tick
+// uc: ScriptedPawn.Shadowing.PickDestination
+// uc: ScriptedPawn.Shadowing.DistanceToTarget
+// uc: ScriptedPawn.Shadowing.BeginState
+// uc: ScriptedPawn.Shadowing.EndState
+// uc: ScriptedPawn.Shadowing:Begin
+// uc: ScriptedPawn.Shadowing:Shadow
+// uc: ScriptedPawn.Shadowing:Moving
+// uc: ScriptedPawn.Shadowing:Pausing
+// uc: ScriptedPawn.Shadowing:StopPausing
+// uc: ScriptedPawn.Shadowing:Staring
+// uc: ScriptedPawn.Shadowing:StopStaring
+// Spec in our own words; the numbers (band 400..700, run past 900, drift 150..450) are the original's.
+fn orders_shadowing(level: &dx_level::Level, npc: &mut Npc, me: DVec3, dt: f32, player: DVec3, p: &MoveParams) -> DVec3 {
+    let goal = npc.order_goal.unwrap_or(player);
+    let flat = |v: DVec3| DVec3::new(v.x, v.y, 0.0);
+    let dist = flat(goal - me).length();
+    let eye = DVec3::new(0.0, 0.0, p.height * 0.75);
+    let in_view = !level.collision.trace(me + eye, goal, DVec3::ZERO).blocked();
+    npc.backpedal += dt; // time since the last drift / stare decision
+    // A leg under way: run when far, else walk.
+    if let Some(d) = npc.follow_dest {
+        let to = flat(d - me);
+        let close_in = dist > 700.0 || !in_view;
+        if to.length() > 12.0 && npc.route.as_ref().is_none_or(|r| r.stuck < 4) && (close_in || dist > 150.0) {
+            let w = match npc.route.as_mut() {
+                Some(r) => follow(level, r, me, p, dt),
+                None => to.normalize(),
+            };
+            if w.length_squared() > 1e-6 {
+                npc.yaw = turn_toward(npc.yaw, w.y.atan2(w.x), npc.yaw_rate * dt as f64);
+            }
+            npc.shadow_run = dist > 900.0 || !in_view;
+            return w;
+        }
+        npc.follow_dest = None;
+        npc.route = None;
+    }
+    npc.shadow_run = false;
+    if dist > 700.0 || !in_view {
+        // Close in to the band, by the nav graph when the way isn't clear.
+        let want = goal - flat(goal - me).normalize_or_zero() * 400.0;
+        if clear_line(level, me, want, p.radius) {
+            npc.follow_dest = Some(want);
+        } else {
+            let r = plan_route(level, me, goal, p, None);
+            if let Some(&n) = r.nodes.first() {
+                let q = level.nav.points[n].pos;
+                npc.follow_dest = Some(DVec3::new(q[0], q[1], q[2]));
+                npc.route = Some(r);
+            }
+        }
+        return DVec3::ZERO;
+    }
+    // In the band. Stare back while the target can see it; else drift now and then.
+    let to = goal - me;
+    npc.yaw = turn_toward(npc.yaw, to.y.atan2(to.x), npc.yaw_rate * dt as f64 * 0.5);
+    if npc.backpedal > 3.0 + crate::sound::frand() * 3.0 {
+        npc.backpedal = 0.0;
+        if crate::sound::frand() < 0.4 {
+            let ang = crate::sound::frand() as f64 * std::f64::consts::TAU;
+            let r = 150.0 + crate::sound::frand() as f64 * 300.0;
+            let spot = goal + DVec3::new(ang.cos(), ang.sin(), 0.0) * r;
+            if let Some(d) = direction_reachable_v(level, me, p, spot - me, 0.0, flat(spot - me).length()) {
+                npc.follow_dest = Some(d);
+            }
+        }
+    }
+    DVec3::ZERO
+}
+
+/// Where a seat's slot is in the world (its sitPoint turned by the seat's rotation), and how far that is from `to`.
+/// uc: ScriptedPawn.Sitting.FindBestSlot
+/// uc: ScriptedPawn.IsSeatValid
+fn slot_dist(level: &dx_level::Level, seat: usize, sp: [f32; 3], to: DVec3) -> f64 {
+    let a = &level.actors[seat];
+    let rot = match find(&a.props, "Rotation") {
+        Some(Value::Rotator(r)) => *r,
+        _ => [0; 3],
+    };
+    let ax = dx_level::actors::rotator_axes(rot);
+    let l = a.location();
+    let w = DVec3::new(
+        (l[0] + ax[0][0] * sp[0] + ax[1][0] * sp[1] + ax[2][0] * sp[2]) as f64,
+        (l[1] + ax[0][1] * sp[0] + ax[1][1] * sp[1] + ax[2][1] * sp[2]) as f64,
+        (l[2] + ax[0][2] * sp[0] + ax[1][2] * sp[1] + ax[2][2] * sp[2]) as f64,
+    );
+    w.distance(to)
+}
+
+/// A pawn's pain / death cry (HitSound1, HitSound2, Die). Civilians and thugs set their voice at start: women
+/// get the female cries, boys the child's, whatever their class defaults say (Female2's are the male ones).
+/// uc: HumanCivilian.PostBeginPlay
+/// uc: HumanThug.PostBeginPlay
+fn voice(a: &dx_level::actors::ActorInfo, which: &str) -> Option<String> {
+    let civilian = crate::classtree::is_a(&a.class, "HumanCivilian");
+    let thug = crate::classtree::is_a(&a.class, "HumanThug");
+    if civilian || thug {
+        let female = matches!(find(&a.props, "bIsFemale"), Some(Value::Bool(true)));
+        let kind = if female {
+            Some("Female")
+        } else if civilian && crate::classtree::is_a(&a.class, "ChildMale") {
+            Some("Child")
+        } else {
+            None
+        };
+        if let Some(k) = kind {
+            let tail = match which {
+                "HitSound1" => "PainMedium",
+                "HitSound2" => "PainLarge",
+                _ => "Death",
+            };
+            return Some(format!("DeusExSounds.Player.{k}{tail}"));
+        }
+    }
+    crate::sound::prop(&a.props, which)
+}
+
+/// The two big creatures fall their own way. A Karkian rolls over sideways (to its left) whichever way it dies,
+/// 1.2 radii, over the first 70% of the animation; a Gray pitches forward two radii (falling forward, over 70%) or
+/// back 1.8 radii (falling back, over 65%).
+/// uc: Karkian.ComputeFallDirection
+/// uc: Gray.ComputeFallDirection
+fn creature_death_slide(npc: &Npc, kind: Creature, clip: &Clip, back: bool) -> Option<(DVec3, f32)> {
+    if clip.rate <= 0.0 {
+        return None;
+    }
+    let total = clip.frames as f32 / clip.rate;
+    let fwd = DVec3::new(npc.yaw.cos(), npc.yaw.sin(), 0.0);
+    let (dir, radii, frac) = match (kind, back) {
+        (Creature::Karkian, _) => (DVec3::new(-fwd.y, fwd.x, 0.0), 1.2, 0.7),
+        (Creature::Gray, false) => (fwd, 2.0, 0.7),
+        (Creature::Gray, true) => (-fwd, 1.8, 0.65),
+        _ => return None,
+    };
+    let stop = total * frac;
+    (stop > 0.0).then(|| (dir * npc.params.radius * radii / stop as f64, stop))
 }

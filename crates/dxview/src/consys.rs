@@ -102,7 +102,14 @@ enum Wait {
     Input,
     /// Third person: the letterbox sliding away (WaitForConWin).
     Closing,
+    /// Ours: the line's recording is still being decoded in the background. The line waits for it (a little), so
+    /// the words, the voice and the lips start together - on a phone, a line could otherwise begin silent and its
+    /// voice come in late, out of step with the cut scene.
+    Decode,
 }
+
+/// How long a line waits for its recording to be decoded before it starts without it (seconds of game time).
+const DECODE_HOLD: f32 = 2.5;
 
 /// ConCamera state.
 #[derive(Clone, Debug)]
@@ -314,6 +321,8 @@ pub struct Play {
     /// ConPlay.bForcePlay (intro / endgame cut scenes): no ConCamera, no distance checks, no history, keys
     /// ignored, speech heard through the player when the speaker is far, the text centred in a 16:9 letterbox.
     pub forced: bool,
+    /// Wait::Decode: how long this line has waited for its recording.
+    decode_held: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -412,6 +421,18 @@ pub fn third_person() -> bool {
     lock()
         .as_ref()
         .is_some_and(|s| s.play.as_ref().is_some_and(|p| !p.first_person))
+}
+
+/// consys_system's frames, and the one a cut scene's line last waited for its recording in (Wait::Decode).
+static CON_FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DECODE_HOLD_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// A cut scene's line is waiting for its recording this frame or the last: its cameras hold too (cinematic.rs).
+/// Held lines only ever waited for the speech, so on a phone (slow to decode The Nameless Mod's speech packages)
+/// the camera paths ran on ahead of the conversation they belong to - the intro drifted out of step.
+pub fn cut_scene_decode_hold() -> bool {
+    let at = DECODE_HOLD_AT.load(std::sync::atomic::Ordering::Relaxed);
+    at != u64::MAX && CON_FRAME.load(std::sync::atomic::Ordering::Relaxed) <= at + 1
 }
 
 /// An infolink (DataLinkPlay) is on screen (the DualSense mic LED pulses).
@@ -524,7 +545,7 @@ pub(crate) fn cached_db(sys: &std::path::Path) -> Option<std::sync::Arc<ConDb>> 
     Some(db)
 }
 
-/// EBarkModes (the original's whole list; Scanning and the alliance barks have no caller yet).
+/// EBarkModes (the original's whole list; the alliance barks have no caller yet).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[allow(dead_code)]
 pub enum BarkMode {
@@ -1644,6 +1665,7 @@ impl ConState {
             ending: false,
             no_played_flag: false,
             forced: std::mem::take(&mut self.force_next),
+            decode_held: 0.0,
         });
         true
     }
@@ -2148,6 +2170,22 @@ impl ConState {
                 continued,
                 ..
             } => {
+                // Ours: hold the line until its recording is decoded (Wait::Decode).
+                if sound_id >= 0 {
+                    if let Some(path) = self.speech_path(con, sound_id) {
+                        let ready = crate::sound::cached(&path).is_some();
+                        let p = self.play.as_mut().unwrap();
+                        if !ready && p.decode_held < DECODE_HOLD {
+                            crate::sound::prefetch([path]);
+                            p.wait = Wait::Decode;
+                            return;
+                        }
+                        if env_on!("DXVIEW_CINELOG") {
+                            println!("CONLINE sound {sound_id} at {:.2} waited {:.2} ready {ready}", self.time, p.decode_held);
+                        }
+                        p.decode_held = 0.0;
+                    }
+                }
                 let sw = self.who(&speaker);
                 let tw = self.who(&speaking_to);
                 {
@@ -2252,7 +2290,9 @@ impl ConState {
                                 ..
                             })
                         );
-                        if p.passive || p.first_person {
+                        // (Ours: a cut scene's line with no recording reads for its length too - waiting for a
+                        // click there held the intro on one line.)
+                        if p.passive || p.first_person || p.forced {
                             p.wait = Wait::Text((p.last_len as f32 * 0.1).max(3.0));
                             p.restrict = p.first_person;
                         } else if chained {
@@ -2964,6 +3004,7 @@ pub fn consys_system(
     }
     let mut g = lock();
     let Some(st) = g.as_mut() else { return };
+    CON_FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dt = time.delta_secs();
     st.time += dt;
     st.player_dead = ph.dead;
@@ -3046,6 +3087,7 @@ pub fn consys_system(
                 && !n.knocked_out
                 && blockers.list.get(n.blocker).is_some_and(|c| c.radius > 0.0);
             a.hostile = n.hates("Player");
+            // uc: ScriptedPawn.CanConverseWithPlayer
             // ScriptedPawn.CanConverse / CanConverseWithPlayer: every state takes a conversation except the ones
             // that clear bInterruptState (TakingHit, Stunned, RubbingEyes, Dying) and Fleeing from a live enemy that
             // isn't the player (the cowering subway hostages are Fleeing, and talk once the terrorists are dead).
@@ -3288,6 +3330,14 @@ pub fn consys_system(
                     // open forever - win_pos is pinned to 1 below - so the intro never ended).
                     if p.win_pos <= 0.0 || p.forced {
                         st.finish_play(fl, false);
+                    }
+                }
+                Wait::Decode => {
+                    p.decode_held += dt;
+                    p.wait = Wait::Process;
+                    // A cut scene's cameras wait with the line (cinematic.rs).
+                    if p.forced {
+                        DECODE_HOLD_AT.store(CON_FRAME.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
                     }
                 }
                 Wait::Process => {}
@@ -3850,6 +3900,10 @@ mod tests {
                     return;
                 }
                 Wait::Input => return,
+                Wait::Decode => {
+                    p.decode_held = DECODE_HOLD;
+                    p.wait = Wait::Process;
+                }
                 Wait::Process => {}
             }
         }

@@ -50,6 +50,7 @@ impl Spec {
     }
 }
 
+/// uc: DeusExWeapon.MuzzleFlashLight
 /// DeusExWeapon.MuzzleFlashLight: MuzzleFlash (hue 28, saturation 160, brightness 255, radius 3, 0.1 s).
 pub const MUZZLE_FLASH: Spec = Spec::new(28, 160, 255, 3.0);
 /// A lit flare: hue 16, saturation 96, brightness 255, radius 8 (LE_TorchWaver).
@@ -308,6 +309,14 @@ pub fn flashlight_cone() -> bool {
 /// The flashlight's light this frame (with the Flashlight Cone): where it shines from, its direction and how far
 /// it reaches before a wall (metres). Light Shafts' beam follows it so the two make one pool.
 static FLASH: Mutex<Option<(Vec3, Vec3, f32)>> = Mutex::new(None);
+/// The flashlight's two Beam lights this frame, as (where, light reach in units): what guards notice
+/// (ai::check_beam). Empty while the aug is off.
+static BEAMS: Mutex<Vec<(DVec3, f64)>> = Mutex::new(Vec::new());
+
+/// The flashlight's Beam lights (where, reach in units).
+pub fn beams() -> Vec<(DVec3, f64)> {
+    BEAMS.lock().map(|b| b.clone()).unwrap_or_default()
+}
 pub fn flashlight() -> Option<(Vec3, Vec3, f32)> {
     FLASH.lock().ok().and_then(|f| *f)
 }
@@ -376,9 +385,13 @@ pub struct DynLights {
 }
 
 const POOL: usize = 24;
+/// Mali phones (gpuinit::safe_gpu): every GPU light costs each lit pixel in Bevy's clustered pass, which those tilers
+/// pay dearly for - the eight nearest (muzzle flashes, explosions, flares, the flashlight) are kept.
+const POOL_SMALL: usize = 8;
 
 pub fn setup_dynlights(mut commands: Commands) {
-    for _ in 0..POOL {
+    let pool = if crate::gpuinit::safe_gpu() { POOL_SMALL } else { POOL };
+    for _ in 0..pool {
         commands.spawn((
             PointLight {
                 intensity: 0.0,
@@ -780,6 +793,9 @@ pub fn aug_light_system(
     if let Ok(mut f) = FLASH_SPOT.lock() {
         *f = None;
     }
+    if let Ok(mut b) = BEAMS.lock() {
+        b.clear();
+    }
     if !on {
         return;
     }
@@ -864,6 +880,11 @@ pub fn aug_light_system(
     let glow_at = player.body.location
         + DVec3::new(0.0, 0.0, player.eye_height)
         + flat * player.params.radius * 1.5;
+    if let Ok(mut b) = BEAMS.lock() {
+        // LightRadius is a byte: the beam's grows in whole steps.
+        b.push((beam_at, 25.0 * (beam.radius.floor() as f64 + 1.0)));
+        b.push((glow_at, 25.0 * 5.0));
+    }
     hold(
         crate::sound::key_of("aug-light-glow"),
         glow_at,
@@ -894,6 +915,11 @@ pub struct Brightness {
     pub nv_t: f32,
     pub nv_ir: f32,
     pub nv_box: f32,
+    /// Tonemapping (tonemap.rs): 0 none, 1 filmic, 2 AgX; and the eye adaptation's exposure (1 = none).
+    pub tm: f32,
+    pub exposure: f32,
+    pub pad0: f32,
+    pub pad1: f32,
 }
 
 pub const GAMMA_SHADER: Handle<Shader> =

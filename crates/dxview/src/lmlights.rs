@@ -41,7 +41,9 @@ pub fn active() -> bool {
 }
 
 fn enabled() -> bool {
-    env_val!("DXVIEW_LIGHTMAP_LIGHTS") != Some("0") && !env_on!("DXVIEW_BSP_WALK_ALL")
+    env_val!("DXVIEW_LIGHTMAP_LIGHTS") != Some("0")
+        && !env_on!("DXVIEW_BSP_WALK_ALL")
+        && !env_on!("DXVIEW_NO_LMLIGHTS")
 }
 
 /// A map's lit lightmap, the blocks it can light and what was last drawn into it.

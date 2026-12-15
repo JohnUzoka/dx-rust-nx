@@ -122,6 +122,8 @@ pub struct WeaponStats {
     pub ai_fire_delay: f32,
     /// ProjectileSpeed: AICanShoot leads a moving target by it (ComputeTargetLead).
     pub projectile_speed: f32,
+    /// The weapon's own firing values, kept the first time another ammo type is loaded (see `load_ammo`).
+    pub ammo_base: Option<Box<AmmoBase>>,
     /// The projectile class's defaults (GetWeaponRanges, AICanShoot's extent, IsThrownWeapon); set by
     /// `fill_projectile` where pawns' arsenals are built.
     pub proj: Option<ProjInfo>,
@@ -143,6 +145,9 @@ pub struct ProjInfo {
     pub thrown: bool,
     /// The projectile class's DamageType (WeaponDamageType for projectile weapons).
     pub damage_type: &'static str,
+    /// Elasticity and bBounce (how a thrown one bounces, for the AI's throw check).
+    pub elasticity: f32,
+    pub bounces: bool,
 }
 
 /// Mods fitted to one of the player's weapons (DeusExWeapon.Mod* travel vars), applied whenever it's drawn.
@@ -159,7 +164,69 @@ pub struct ModState {
 }
 
 /// WeaponMod*.ApplyMod on a weapon's default stats.
+/// A weapon's firing values from its class defaults, restored when it goes back to an ammo type without a projectile.
+#[derive(Clone, Debug)]
+pub struct AmmoBase {
+    instant: bool,
+    automatic: bool,
+    shot_time: f32,
+    reload_time: f32,
+    fire: Option<String>,
+    projectile_speed: f32,
+}
+
 impl WeaponStats {
+    /// Loading another ammo type changes how the weapon fires. An ammo with no projectile of its own fires the
+    /// weapon's way (its defaults); one with a projectile (the assault rifle's 20mm) fires that projectile at its
+    /// speed, one shot at a time, a shot every second and two seconds to reload (the reload mod still applies:
+    /// `reload_mod`), with no fire sound of the weapon's - the projectile makes its own - except the 20mm and the two
+    /// rocket types, which have theirs.
+    /// uc: DeusExWeapon.LoadAmmo, DeusExWeapon.LoadAmmoType, DeusExWeapon.LoadAmmoClass, DeusExWeapon.CanLoadAmmoType
+    pub fn load_ammo(&mut self, ammo: &str, reload_mod: f32, mut projectile_speed_of: impl FnMut(&str) -> Option<f32>) {
+        let base = self
+            .ammo_base
+            .get_or_insert_with(|| {
+                Box::new(AmmoBase {
+                    instant: self.instant,
+                    automatic: self.automatic,
+                    shot_time: self.shot_time,
+                    reload_time: self.reload_time / (1.0 + reload_mod).max(0.01),
+                    fire: self.snd.fire.clone(),
+                    projectile_speed: self.projectile_speed,
+                })
+            })
+            .clone();
+        let i = self.ammo_names.iter().position(|n| n.eq_ignore_ascii_case(ammo));
+        let proj = i.and_then(|i| self.projectile_names.get(i)).filter(|p| !p.is_empty()).cloned();
+        match proj {
+            None => {
+                self.instant = base.instant;
+                self.automatic = base.automatic;
+                self.shot_time = base.shot_time;
+                self.reload_time = base.reload_time * (1.0 + reload_mod);
+                self.snd.fire = base.fire.clone();
+                self.projectile_speed = base.projectile_speed;
+            }
+            Some(p) => {
+                self.instant = false;
+                self.automatic = false;
+                self.shot_time = 1.0;
+                self.reload_time = 2.0 * (1.0 + reload_mod);
+                self.snd.fire = None;
+                self.projectile_speed = projectile_speed_of(&p).unwrap_or(base.projectile_speed);
+            }
+        }
+        let a = ammo.to_ascii_lowercase();
+        if a.ends_with("ammo20mm") {
+            self.snd.fire = Some("DeusExSounds.Weapons.AssaultGunFire20mm".into());
+        } else if a.ends_with("ammorocketwp") {
+            self.snd.fire = Some("DeusExSounds.Weapons.GEPGunFireWP".into());
+        } else if a.ends_with("ammorocket") {
+            self.snd.fire = Some("DeusExSounds.Weapons.GEPGunFire".into());
+        }
+        self.ammo_class = Some(ammo.to_string());
+    }
+
     /// Dev aid (DXVIEW_WEAPON_MODS): these mods on.
     pub fn scope_or(&mut self, scope: bool, laser: bool, silencer: bool) {
         self.has_scope |= scope;
@@ -168,6 +235,14 @@ impl WeaponStats {
     }
 }
 
+// uc: WeaponModAccuracy.ApplyMod
+// uc: WeaponModClip.ApplyMod
+// uc: WeaponModRange.ApplyMod
+// uc: WeaponModRecoil.ApplyMod
+// uc: WeaponModReload.ApplyMod
+// Spec (our words): each mod moves a value by its modifier times the weapon's default: accuracy down (by the bare
+// modifier when the default is 0), accurate range up, recoil and reload time down (never below 0); a clip mod adds
+// 10% of the default clip (at least one round). Installed mods add up; ModState keeps the totals.
 pub fn apply_mods(w: &mut WeaponStats, m: &ModState) {
     let base_acc = w.base_accuracy;
     if m.accuracy > 0.0 {
@@ -194,6 +269,9 @@ pub fn apply_mods(w: &mut WeaponStats, m: &ModState) {
     w.has_laser |= m.laser;
 }
 
+/// The has-a-mod / mod-at-maximum tests are our ModState values: a mod is fitted when its value isn't 0 and maxed
+/// at 0.5 (the reload mod counts down to -0.5).
+/// uc: DeusExWeapon.HasReloadMod, DeusExWeapon.HasMaxReloadMod, DeusExWeapon.HasClipMod, DeusExWeapon.HasMaxClipMod, DeusExWeapon.HasRangeMod, DeusExWeapon.HasMaxRangeMod, DeusExWeapon.HasAccuracyMod, DeusExWeapon.HasMaxAccuracyMod, DeusExWeapon.HasRecoilMod, DeusExWeapon.HasMaxRecoilMod
 /// WeaponMod.CanUpgradeWeapon + ApplyMod bookkeeping. Returns false if this mod doesn't fit or is maxed out (0.5).
 pub fn fit_mod(mod_class: &str, w: &WeaponStats, m: &mut ModState) -> bool {
     let ok = fit_mod_inner(mod_class, w, m);
@@ -254,7 +332,10 @@ impl WeaponStats {
         (combat - 2.0 * self.skill) * crate::tnmpower::damage_mult()
     }
 
+    // uc: DeusExWeapon.GetShotTime (player)
     /// GetShotTime for the player: Combat Strength makes melee swings faster.
+    /// The player's time between shots: ShotTime, a melee weapon's divided by the Combat Strength aug's level.
+    /// uc: DeusExWeapon.NormalFire.GetShotTime
     pub fn player_shot_time(&self) -> f32 {
         match (self.hand_to_hand, crate::abilities::aug("AugCombat")) {
             (true, Some(v)) if v > 0.0 => self.shot_time / v,
@@ -270,6 +351,10 @@ impl WeaponStats {
         crate::legendary::damage_type(self.legendary, self.base_damage_type(ammo))
     }
 
+    /// A traced weapon's damage type: 'Stunned' with a stun duration, 'Sabot' with sabot shells loaded, else 'Shot'
+    /// (the baton's own class says 'KnockedOut'). A projectile weapon's hits take their projectile's type, which
+    /// the projectile carries (ProjInfo.damage_type).
+    /// uc: DeusExWeapon.WeaponDamageType
     fn base_damage_type(&self, ammo: Option<&str>) -> &'static str {
         if let Some(t) = crate::tnmweapon::damage_type(&self.class, ammo, false) {
             return t;
@@ -349,6 +434,8 @@ impl WeaponStats {
                 Some(Value::Name(n)) | Some(Value::Str(n)) => crate::util::intern(n),
                 _ => "None",
             },
+            elasticity: fp(&d, "Elasticity", 0.0),
+            bounces: matches!(d.iter().find(|x| x.name == "bBounce").map(|x| &x.value), Some(Value::Bool(true))),
         });
     }
 
@@ -403,9 +490,7 @@ impl WeaponStats {
                 .iter()
                 .position(|n| n.eq_ignore_ascii_case(a))
             {
-                if let Some(p) = self.projectile_names.get(i) {
-                    return Some(p.clone());
-                }
+                return self.projectile_names.get(i).filter(|p| !p.is_empty()).cloned();
             }
         }
         self.projectile.clone()
@@ -414,6 +499,22 @@ impl WeaponStats {
 
 fn short_class(p: &str) -> String {
     p.rsplit('.').next().unwrap_or(p).to_string()
+}
+
+/// An array property by slot: gaps stay as empty strings, so slot i lines up with another array's slot i (the
+/// assault rifle names a projectile only for its second ammo type).
+fn path_slots(p: &[Property], n: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for x in p.iter().filter(|x| x.name == n) {
+        if let Value::Path(s) = &x.value {
+            let i = x.index as usize;
+            if v.len() <= i {
+                v.resize(i + 1, String::new());
+            }
+            v[i] = short_class(s);
+        }
+    }
+    v
 }
 
 fn path_array(p: &[Property], n: &str) -> Vec<String> {
@@ -456,6 +557,7 @@ pub fn weapon_stats(class: &str, p: &[Property]) -> Option<WeaponStats> {
         _ => [20.0, -10.0, -14.0],
     };
     Some(WeaponStats {
+        ammo_base: None,
         shake: [fp(p, "ShakeTime", 0.1), fp(p, "ShakeMag", 300.0), fp(p, "ShakeVert", 5.0)],
         class: class.to_string(),
         kind: crate::tnmweapon::canon(class).to_string(),
@@ -507,7 +609,7 @@ pub fn weapon_stats(class: &str, p: &[Property]) -> Option<WeaponStats> {
         item: (!class.starts_with("Weapon") || class.starts_with("WeaponMod"))
             && class != "POVCorpse",
         ammo_names: path_array(p, "AmmoNames"),
-        projectile_names: path_array(p, "ProjectileNames"),
+        projectile_names: path_slots(p, "ProjectileNames"),
         area_of_effect: match find(p, "AreaOfEffect") {
             Some(Value::Byte(b)) => *b,
             _ => 0,
@@ -560,6 +662,9 @@ pub struct Clip {
 }
 
 impl Clip {
+    // native: Actor.PlayAnim
+    // native: Actor.LoopAnim
+    // native: Actor.HasAnim
     pub fn named(mesh: &AnimMesh, name: &str, looping: bool) -> Option<Clip> {
         let s = mesh
             .seqs
@@ -581,6 +686,8 @@ impl Clip {
             f.min(self.frames as f32 - 1.0)
         }
     }
+    // native: Actor.FinishAnim
+    // native: Actor.IsAnimating
     pub fn done(&self) -> bool {
         !self.looping && self.t * self.rate >= self.frames as f32 - 1.0
     }
@@ -615,6 +722,10 @@ pub struct Held {
     pub beep_timer: f32,
     /// The sawed-off's Shoot animation notify (SawedOffCockSound at 40%) has fired for this shot.
     pub racked: bool,
+    /// The last shot took the clip's last round (NormalFire's auto-reload starts at once).
+    pub emptied: bool,
+    /// The scope was up when a reload started: it goes back up once the reload is done.
+    pub rescope: bool,
     /// FlameThrowerOn.flameShotCount: the fire sound and firing anim come every seventh shot of a held burst.
     pub flame_shots: u32,
     /// A melee swing whose hit hasn't landed yet: the Attack animations call HandToHandAttack halfway through.
@@ -733,6 +844,7 @@ fn bash_step(h: &mut Held, cx: &mut WeaponCx) {
             blockers: &cx.blockers.list,
             movers: &cx.mv.rt,
             player_at: cx.player.body.location,
+            player_height: cx.player.params.height,
             pawn_hits: &mut cx.pawn_hits.0,
             deco_hits: &mut cx.deco_hits.0,
             blood: &mut cx.blood.0,
@@ -1148,6 +1260,7 @@ pub fn spawn_view_camera(commands: &mut Commands) {
         // The last 3D camera to draw: brightness (gamma) applies to the whole picture here.
         crate::dynlight::Brightness {
             gamma: crate::dynlight::default_gamma(),
+            exposure: 1.0,
             ..default()
         },
     ));
@@ -1665,6 +1778,7 @@ impl Drop for LogOnDrop {
 /// at a rate that makes it last the reload time plus the vanilla begin + end (1.14 s pistol, 1.5 s rifle), and the
 /// reload is done when it ends - looping it for the reload time cut it off half way.
 fn begin_reload_clip(h: &mut Held) {
+    // uc: DeusExWeapon.Reload.GetReloadTime (player): ReloadTime + skill value x ReloadTime (skill values are negative).
     h.timer = h.stats.reload_time + h.stats.skill * h.stats.reload_time;
     let has = |n: &str| h.mesh.seqs.iter().any(|s| s.name.eq_ignore_ascii_case(n));
     if !has("ReloadBegin") && !has("ReloadEnd") {
@@ -1783,6 +1897,8 @@ fn build_held(
         crate::sound::play_player(snd, stats.snd.volume, 1024.0);
     }
     Some(Held {
+        emptied: false,
+        rescope: false,
         sight,
         scope_eye,
         shown: Vec::new(),
@@ -2170,6 +2286,12 @@ pub fn select_system(
             && mouse.just_pressed(MouseButton::Left)
             && !crate::keybinds::UI_MODE.load(std::sync::atomic::Ordering::Relaxed)
             && !crate::radish::active()
+            // (Not in a cut scene or a conversation, nor on the intro map: a tap to move a phone's intro on raised
+            // the fists over it.)
+            && !crate::cinematic::active()
+            && !crate::consys::third_person()
+            && !crate::menus::intro_map()
+            && !crate::tnmmode::on_intro_map()
             && inv.0.items.iter().any(|i| i.def.class.eq_ignore_ascii_case("WeaponFists"))
         {
             weapons.pending_class = Some("WeaponFists".into());
@@ -2201,8 +2323,12 @@ pub fn select_system(
                     crate::legendary::acquire(&mut assets.classes, &class, crate::legendary::mission(), None);
                     crate::legendary::apply_stats(&mut stats, crate::legendary::mask_of(&class), false);
                 }
+                // A weapon brought back (from another map or a save) fires the ammo it had loaded.
+                // uc: DeusExWeapon.TravelPostAccept
                 if let Some(a) = weapons.loaded_ammo.get(&class) {
-                    stats.ammo_class = Some(a.clone());
+                    let reload_mod = weapons.mods.get(&class).map_or(0.0, |m| m.reload);
+                    let speed_of = |p: &str| Some(fp(&assets.classes.defaults(p), "Speed", 0.0)).filter(|v| *v > 0.0);
+                    stats.load_ammo(&a.clone(), reload_mod, speed_of);
                 }
                 if let Ok(ch) = children.get(*root) {
                     for c in ch.iter() {
@@ -2275,6 +2401,21 @@ pub fn penetrate(level: &dx_level::Level, rts: &[crate::movers::MoverRt], at: DV
 }
 
 /// Distance-scaled spread like DeusExWeapon.TraceFire: the end point is jittered by accuracy * 1000 units.
+/// TraceFire's range drop (see trace_fire): the hit point lowered by 0.5 x alpha^2 x the shooter's foot height
+/// between AccurateRange (alpha 0) and MaxRange (alpha 1).
+pub fn range_drop(stats: &WeaponStats, at: DVec3, shooter: DVec3, shooter_height: f64) -> DVec3 {
+    let dist = (at - shooter).length();
+    let (near, far) = (stats.accurate_range as f64, stats.max_range as f64);
+    if dist > near && dist <= far && far > near {
+        let alpha = (dist - near) / (far - near);
+        return at + DVec3::Z * (0.5 * alpha * alpha * (shooter.z - shooter_height));
+    }
+    at
+}
+
+// Spec (our words, TraceFire): the end point is the aim direction at max(1024, MaxRange) plus a random offset of up
+// to +-500 x accuracy units along the view's right and up axes, so the same accuracy is a tighter angle for a
+// longer-ranged gun.
 pub fn spread_dir(
     forward: DVec3,
     right: DVec3,
@@ -2477,6 +2618,8 @@ fn light_view_model(h: &mut Held, meshes: &mut Assets<Mesh>, level: &dx_level::L
 /// A hand-to-hand blow at the HandToHandAttack notify (TraceFire along the view out to MaxRange): birds, the level
 /// (breakable movers only get marked), decorations and pawns (GMDX Piercing against bots and security), the hit
 /// sounds by what it met; and the Melee Sweeps An Arc enhancement.
+// uc: DeusExWeapon.HandToHandAttack (TraceFire with perfect accuracy at the notify)
+// uc: DeusExWeapon.OwnerHandToHandAttack (the owner's animation notify fires the blow)
 fn melee_blow(stats: &WeaponStats, cx: &mut ShotCx, eye: DVec3, fw: DVec3, dmg_type: Option<&'static str>) {
     // The Nameless Mod's fists: the glove worn sets the blow (trestkon.rs), and a punch presses a button.
     let fist = stats.class.eq_ignore_ascii_case("WeaponFists") && crate::trestkon::active() && dmg_type.is_none();
@@ -2537,6 +2680,9 @@ fn melee_blow(stats: &WeaponStats, cx: &mut ShotCx, eye: DVec3, fw: DVec3, dmg_t
 }
 
 /// What the blow along the aim met (melee_blow).
+// A melee blow's sound by what it struck: a decoration (Misc3), a pawn (Misc1), breakable glass, a Glass-group wall
+// (BulletProofHit), anything else (Misc2).
+// uc: DeusExWeapon.SpawnEffectSounds
 fn melee_hit(stats: &WeaponStats, cx: &mut ShotCx, hit: &imsim_core::movement::Hit, eye: DVec3, fw: DVec3, base_dmg: f32, dmg_type: &'static str) {
     let at = eye + fw * stats.max_range as f64 * hit.fraction;
     if hit.actor.is_none() {
@@ -2578,7 +2724,7 @@ fn melee_hit(stats: &WeaponStats, cx: &mut ShotCx, hit: &imsim_core::movement::H
 // uc: TNMWeapon.ProcessTraceHit
 fn legendary_hit(stats: &WeaponStats, cx: &mut ShotCx, b: usize, dmg: f32, dmg_type: &'static str, at: DVec3, robot: bool) {
     let mask = stats.legendary;
-    let mut push = |cx: &mut ShotCx, damage: f32, damage_type: &'static str| {
+    let push = |cx: &mut ShotCx, damage: f32, damage_type: &'static str| {
         cx.pawn_hits.push(crate::damage::PawnHit { world: false, blocker: b, damage, damage_type, hit_loc: at, attacker: None, attacker_pos: cx.player_at });
     };
     if mask == 0 {
@@ -2608,6 +2754,14 @@ fn legendary_hit(stats: &WeaponStats, cx: &mut ShotCx, b: usize, dmg: f32, dmg_t
 
 /// DeusExWeapon.Tick lock-on (bCanTrack) for what's in the sights (blocker, range, a living pawn): the lock state,
 /// its beeps / held tone, and the HUD line (LockText) with its colour.
+// uc: DeusExWeapon.AcquireTarget (the first decoration or pawn along the view, 10000 out)
+// uc: DeusExWeapon.PlayLockSound
+// uc: DeusExWeapon.Tick (lock-on)
+// uc: DeusExWeapon.SetLockMode
+// Spec (our words): with a living pawn in the sights and within MaxRange the lock timer counts up to
+// max(LockTime + 3 x skill value, 0) and locks; anything else (no target, not a pawn, out of range) counts it down.
+// A lock drops when the sights move to another pawn. The original's grace period after losing the target
+// (MaintainLockTimer) is only used in network games; single player drops the lock at once, as here.
 fn lock_on(h: &mut Held, target: Option<(usize, f64, bool)>, dt: f32) -> (String, Color) {
     match target {
         None => {
@@ -2681,6 +2835,8 @@ struct ShotCx<'a> {
     blockers: &'a [dx_level::collision::Cylinder],
     movers: &'a [crate::movers::MoverRt],
     player_at: DVec3,
+    /// The shooter's collision half-height (TraceFire's range drop uses his feet).
+    player_height: f64,
     pawn_hits: &'a mut Vec<crate::damage::PawnHit>,
     deco_hits: &'a mut Vec<crate::destruct::DecoHit>,
     blood: &'a mut Vec<(DVec3, DVec3)>,
@@ -2698,6 +2854,8 @@ struct Aim3 {
 /// DeusExWeapon.TraceFire for a firearm: each slug traced from the eye within the accuracy cone (aimmode::shot_dir),
 /// birds first, then ProcessTraceHit on what it meets (level / mover / decoration / pawn), ricochets, tracers, and the
 /// GMDX Stopping Power bonus on a blast that put every slug into one pawn.
+// uc: DeusExWeapon.TraceFire
+// uc: DeusExWeapon.ProcessTraceHit
 fn trace_fire(stats: &WeaponStats, cx: &mut ShotCx, aim: Aim3, acc: f64, scoped: bool, seed: &mut u64) {
     let Aim3 { eye, fw, rt, up } = aim;
     let range = stats.max_range as f64;
@@ -2763,6 +2921,12 @@ fn trace_fire(stats: &WeaponStats, cx: &mut ShotCx, aim: Aim3, acc: f64, scoped:
             cx.deco_hits.push(crate::destruct::DecoHit { blocker: b, damage: base_dmg, damage_type: dmg_type });
             continue;
         }
+        // uc: DeusExWeapon.TraceFire (range drop)
+        // Spec (our words): past AccurateRange (up to MaxRange) the hit point is lowered by 0.5 x alpha^2 x the
+        // shooter's foot height in world Z, alpha going 0..1 across that band. It's the original's stand-in for
+        // bullet drop, and it does depend on where in the map you stand (as in the original); it decides which body
+        // part a long shot hits.
+        let at = range_drop(stats, at, cx.player_at, cx.player_height);
         if stats.penetrating && !robot {
             cx.blood.push((at - dir, dir));
         }
@@ -2980,6 +3144,7 @@ pub fn weapon_system(
     if !item_or_scope(&mut cx, &mut weapons, root, &mouse, &keys, locked) {
         return;
     }
+    let reload_mod = weapons.held.as_ref().and_then(|h| weapons.mods.get(&h.stats.class)).map_or(0.0, |m| m.reload);
     let Some(h) = weapons.held.as_mut() else {
         return;
     };
@@ -2990,7 +3155,7 @@ pub fn weapon_system(
     if !pulled {
         h.flame_shots = 0;
     }
-    weapon_keys(h, &mut cx, &keys, loaded, &mut pending_ammo);
+    weapon_keys(h, &mut cx, &keys, loaded, &mut pending_ammo, reload_mod);
     if locked {
         bash_start(h, &cx, &keys);
     }
@@ -3141,6 +3306,9 @@ fn use_requests(cx: &mut WeaponCx, weapons: &mut Weapons) {
 /// The weapon skill (GetWeaponSkill) and the view model's place: Weapon.SetHand / Inventory.CalcDrawOffset, Modern
 /// Aiming's sights, the Diegetic Scope's eyepiece, GMDX viewmodel inertia. Returns the scope eyepiece when the eye
 /// is in it (for the lens, placed after the pose).
+// The weapon in the player's hand sits at its PlayerViewOffset from the eye, turned with the view (pawns hold
+// theirs at the hand: npc_weapon_models).
+// uc: DeusExWeapon.CalcDrawOffset
 fn place_view_model(h: &mut Held, cx: &WeaponCx, root: &mut Transform) -> Option<ScopeEye> {
     let (cam, zoom, dt) = (cx.cam, &cx.zoom, cx.dt);
     // GetWeaponSkill: the governing skill's value plus the Targeting aug's.
@@ -3148,6 +3316,7 @@ fn place_view_model(h: &mut Held, cx: &WeaponCx, root: &mut Transform) -> Option
         .stats
         .governing_skill
         .as_deref()
+        // uc: DeusExWeapon.GetWeaponSkill (the governing skill's value plus the Targeting aug's)
         .map_or(0.0, crate::abilities::skill)
         + crate::abilities::aug("AugTarget").unwrap_or(0.0)
         // The Nameless Mod's Faithful weapons get better with their kills (-0.34 a level).
@@ -3344,6 +3513,7 @@ fn tool_anims(h: &mut Held, picking: &crate::movers::Picking, hacking: &crate::d
 /// Mesh notifies partway through the firing animation: the sawed-off's rack (SawedOffCockSound), the melee blow
 /// (HandToHandAttack) and the grenade leaving the hand.
 fn anim_notifies(h: &mut Held, cx: &mut WeaponCx) {
+    // uc: DeusExWeapon.SawedOffCockSound
     // Shotgun mesh notify: Shoot at 0.40 calls SawedOffCockSound (the pump rack, if there's ammo left).
     if h.state == WState::Firing
         && !h.racked
@@ -3376,6 +3546,7 @@ fn anim_notifies(h: &mut Held, cx: &mut WeaponCx) {
             blockers: &cx.blockers.list,
             movers: &cx.mv.rt,
             player_at: cx.player.body.location,
+            player_height: cx.player.params.height,
             pawn_hits: &mut cx.pawn_hits.0,
             deco_hits: &mut cx.deco_hits.0,
             blood: &mut cx.blood.0,
@@ -3418,9 +3589,17 @@ fn anim_notifies(h: &mut Held, cx: &mut WeaponCx) {
 
 /// The weapon's state script moving on when its animation / timer ends: Select -> Idle, NormalFire, Reload's
 /// phases, PutDown, Idle fidgets (PlayIdleAnim). False when the weapon is gone (thrown away or put down).
+/// Spec (our words): a weapon brought up with an empty clip reloads at once when auto reload is on (Active); after
+/// a shot, an automatic weapon fires on while the trigger is held, others wait for their animation; a melee weapon
+/// that uses ammo and has none left is gone (throwing knives); then the weapon idles, playing one of its fidgets
+/// (Idle1 / 2 / 3, a tenth of the time each) every three seconds.
+/// uc: DeusExWeapon.Finish, DeusExWeapon.Active:Begin, DeusExWeapon.NormalFire.AnimEnd, DeusExWeapon.NormalFire:Done, DeusExWeapon.FinishFire:Begin, DeusExWeapon.Idle:Begin, DeusExWeapon.Idle.Timer, DeusExWeapon.Idle.AnimEnd, DeusExWeapon.PlayIdleAnim
 fn advance_state(h: &mut Held, cx: &mut WeaponCx, loaded: u32) -> bool {
     match h.state {
         WState::Selecting if h.clip.done() => {
+            if loaded == 0 && h.stats.reload_count > 0 && !h.stats.hand_to_hand && crate::settings::auto_reload() {
+                h.emptied = true;
+            }
             h.state = WState::Idle;
             h.clip = Clip::named(&h.mesh, "Idle1", false).unwrap_or(h.clip.clone());
             h.timer = 3.0;
@@ -3623,6 +3802,10 @@ fn item_or_scope(
             }
         }
     } else if h.stats.has_scope {
+        // uc: DeusExWeapon.ScopeToggle
+        // uc: DeusExWeapon.ScopeOn
+        // uc: DeusExWeapon.ScopeOff
+        // uc: DeusExWeapon.RefreshScopeDisplay (the scope view follows bScopeOn at its ScopeFOV)
         // ScopeToggle ('[' in the default keys): only from Idle; reloading or switching takes the scope off.
         if (keys.just_pressed(KeyCode::BracketLeft) || keys.just_pressed(KeyCode::KeyZ))
             && h.state == WState::Idle
@@ -3637,7 +3820,19 @@ fn item_or_scope(
         if env_on!("DXVIEW_FORCE_SCOPE") && h.state == WState::Idle && cx.zoom.0.is_none() {
             cx.zoom.0 = Some(h.stats.scope_fov);
         }
+        // A reload takes the scope down and, once done, puts it back up if it was up (Reload: bWasZoomed).
+        // uc: DeusExWeapon.Reload:Begin
+        if h.state == WState::Reloading && cx.zoom.0.is_some() {
+            h.rescope = true;
+        }
+        if h.state == WState::Idle && h.rescope {
+            h.rescope = false;
+            cx.zoom.0 = Some(h.stats.scope_fov);
+        }
         if !matches!(h.state, WState::Idle | WState::Firing) {
+            if h.state != WState::Reloading {
+                h.rescope = false;
+            }
             cx.zoom.0 = None;
         }
         // Looking through the scope (the original's picture, or the diegetic lens: its tube rings the glass) the
@@ -3662,6 +3857,7 @@ fn weapon_keys(
     keys: &ButtonInput<KeyCode>,
     loaded: u32,
     pending_ammo: &mut Option<(String, String)>,
+    reload_mod: f32,
 ) {
     // Optional Fixes: a conversation turns the laser off (a stray dot stayed on the speakers).
     if h.lasing && crate::optfixes::fixes() && crate::consys::third_person() {
@@ -3669,6 +3865,8 @@ fn weapon_keys(
     }
     // ToggleLaser (']'): only with a laser mod fitted.
     if keys.just_pressed(KeyCode::BracketRight) && h.stats.has_laser {
+        // uc: DeusExWeapon.LaserToggle (LaserOn / LaserOff: only with bHasLaser)
+        // uc: DeusExWeapon.LaserOn, DeusExWeapon.LaserOff
         h.lasing = !h.lasing;
         cx.hud.text = if h.lasing {
             "Laser sight on".into()
@@ -3722,6 +3920,7 @@ fn weapon_keys(
             return;
         }
     }
+    // uc: DeusExWeapon.CycleAmmo, DeusExWeapon.AmmoAvailable, DeusExWeapon.NumAmmoTypesAvailable
     // CycleAmmo (' in the default keys, also T): load the next ammo type this weapon takes that we have. The
     // rounds left in the clip go back to their box, then the weapon reloads with the new type.
     if (keys.just_pressed(KeyCode::Quote) || keys.just_pressed(KeyCode::KeyT) || crate::tnmaugs::take_cycle())
@@ -3743,7 +3942,8 @@ fn weapon_keys(
                     }
                 }
                 cx.clips.0.insert(h.stats.class.clone(), 0);
-                h.stats.ammo_class = Some(n.clone());
+                let speed_of = |p: &str| Some(fp(&cx.rt_assets.classes.defaults(p), "Speed", 0.0)).filter(|v| *v > 0.0);
+                h.stats.load_ammo(&n, reload_mod, speed_of);
                 weapons_loaded_ammo_set(pending_ammo, &h.stats.class, &n);
                 let pretty = cx.rt_assets.classes.defaults(&n);
                 let pretty = match find(&pretty, "ItemName") {
@@ -3788,13 +3988,25 @@ fn reload_or_fire(
     tr: TriggerPull,
 ) {
     let TriggerPull { loaded, pool, locked, pulled } = tr;
-    // Reload on R, or automatically when the clip is empty and ammo remains.
+    // uc: DeusExWeapon.CanReload
+    // uc: DeusExWeapon.MustReload
+    // uc: DeusExWeapon.ReloadAmmo
+    // Spec (our words): a reloadable weapon may reload when it has fired from its clip and reserve ammo remains
+    // (our `pool` is the reserve, the original's AmmoAmount minus what's loaded); an empty clip with reserve reloads.
+    // Reload on R, or automatically when the clip is empty and ammo remains: at once after the shot that emptied it
+    // (NormalFire's Begin with bAutoReload), or on the next pull.
+    // uc: DeusExWeapon.NormalFire:Begin (deviation: no switch back to the first ammo type when the loaded one runs out)
     let can_reload =
         h.stats.reload_count > 0 && (loaded < h.stats.reload_count || crate::tnmmode::option("bParanoidReload")) && pool.unwrap_or(0) > 0;
+    if h.emptied && !can_reload {
+        // Nothing to reload with: the weapon just goes idle (ammo picked up later doesn't reload it by itself).
+        h.emptied = false;
+    }
     if h.state == WState::Idle
         && can_reload
-        && (keys.just_pressed(KeyCode::KeyR) || crate::tnmaugs::take_reload() || (loaded == 0 && locked && pulled && crate::settings::auto_reload()))
+        && (keys.just_pressed(KeyCode::KeyR) || crate::tnmaugs::take_reload() || (loaded == 0 && (h.emptied || (locked && pulled)) && crate::settings::auto_reload()))
     {
+        h.emptied = false;
         h.state = WState::Reloading;
         if let Some(s) = &h.stats.snd.reload_begin {
             crate::sound::play_player(s, 1.0, 1024.0);
@@ -3804,6 +4016,27 @@ fn reload_or_fire(
         // Enhancement (Dragon's Tooth energy, after GMDX's ChargeManager): no bioenergy, no blade.
         cx.hud.text = "Not enough bioelectric energy".into();
         cx.hud.time_left = 1.5;
+    } else if h.state == WState::Idle
+        && locked
+        && pulled
+        && !crate::tnmmode::active()
+        && matches!(h.stats.enviro, 1 | 3 | 5)
+        && crate::actors::water_at(cx.level, cx.player.body.location).is_some()
+    {
+        // uc: DeusExWeapon.Fire (EnviroEffective)
+        // Spec (our words): a weapon that only works in air or vacuum (EnviroEffective Air / Vacuum / AirVacuum: the
+        // pistol, flamethrower, GEP gun and plasma rifle) doesn't fire in a water zone; it clicks dry (melee doesn't).
+        thread_local!(static LAST: std::cell::Cell<f64> = const { std::cell::Cell::new(-1.0) });
+        static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let now = T0.get_or_init(std::time::Instant::now).elapsed().as_secs_f64();
+        if now - LAST.get() > 0.3 {
+            LAST.set(now);
+            if !h.stats.hand_to_hand {
+                if let Some(s) = &h.stats.snd.misc[0] {
+                    crate::sound::play_player(s, h.stats.snd.volume * 2.0, 1024.0);
+                }
+            }
+        }
     } else if h.state == WState::Idle
         && locked
         && pulled
@@ -3866,11 +4099,13 @@ fn fire_effects(h: &mut Held, cx: &mut WeaponCx, flashes: &mut Query<&mut Muzzle
         // Legendary: a Resourceful weapon's shot costs nothing one time in ten.
         if !crate::legendary::free_shot(h.stats.legendary) {
             cx.clips.0.insert(h.stats.class.clone(), loaded - 1);
+            h.emptied = loaded == 1;
         }
     }
     h.state = WState::Firing;
     h.timer = h.stats.player_shot_time();
     h.racked = false;
+    // uc: DeusExWeapon.PlayFiringSound (silenced: StealthPistolFire, radius 2048)
     // PlayFiringSound: a silencer swaps in StealthPistolFire.
     let fire = if h.stats.silenced && !h.stats.hand_to_hand {
         Some("DeusExSounds.Weapons.StealthPistolFire".to_string())
@@ -3944,6 +4179,8 @@ fn fire_effects(h: &mut Held, cx: &mut WeaponCx, flashes: &mut Query<&mut Muzzle
         cx.noises.0.push(n);
         cx.noises.0.push(loud);
     }
+    // uc: DeusExWeapon.PlaySelectiveFiring
+    // (deviation: the assault rifle plays Shoot for a 20mm grenade too; the original skips the animation for that ammo)
     // PlaySelectiveFiring: Shoot, or one of Attack/Attack2/Attack3 at random for hand-to-hand.
     *cx.seed = cx
         .seed
@@ -3962,6 +4199,9 @@ fn fire_effects(h: &mut Held, cx: &mut WeaponCx, flashes: &mut Query<&mut Muzzle
         .unwrap_or(h.clip.clone());
 }
 
+// uc: DeusExWeapon.Fire
+// Spec (our words): a loaded shot uses a round (a thrown melee weapon uses one of itself), shakes the view by
+// ShakeMag x (accuracy + 1) and ShakeVert x accuracy for ShakeTime, then traces or launches; an empty clip clicks.
 /// DeusExWeapon.Fire, the shot: the view shake, ammo used per throw, then a grenade thrown or placed
 /// (NearWallCheck), projectiles launched (ProjectileFire), a melee swing begun, or TraceFire from the eye.
 fn launch_shot(h: &mut Held, cx: &mut WeaponCx, aim: &crate::hud::Aim) {
@@ -4046,6 +4286,8 @@ fn launch_shot(h: &mut Held, cx: &mut WeaponCx, aim: &crate::hud::Aim) {
         && h.stats.projectile.as_deref().is_some_and(|p| crate::classtree::is_a(p, "ThrownProjectile")));
     let grenade = h.stats.projectile.clone().filter(|_| thrown);
     if let Some(class) = grenade {
+        // uc: DeusExWeapon.NearWallCheck (deviation: traced from the current eye; the original uses the standing BaseEyeHeight even when crouched)
+        // uc: DeusExWeapon.PlaceGrenade
         // Thrown weapons (LAM, gas, EMP): placed on a wall within a foot (NearWallCheck), else thrown.
         // NearWallCheck's Trace has bTraceActors off: only the level and movers count, so a crate, a pawn
         // or an invisible blocker in front of the wall doesn't turn the placement into a throw.
@@ -4117,6 +4359,7 @@ fn launch_shot(h: &mut Held, cx: &mut WeaponCx, aim: &crate::hud::Aim) {
             blockers: &cx.blockers.list,
             movers: &cx.mv.rt,
             player_at: cx.player.body.location,
+            player_height: cx.player.params.height,
             pawn_hits: &mut cx.pawn_hits.0,
             deco_hits: &mut cx.deco_hits.0,
             blood: &mut cx.blood.0,
@@ -4260,6 +4503,9 @@ pub struct FireTest {
     pub searched_at: Option<f32>,
 }
 
+/// A test step took the camera over (loader GOTO "gore"): the fire test lets go of it and doesn't end the run.
+pub static FIRETEST_RELEASED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn fire_test_cfg() -> Option<FireTest> {
     let v = env_val!("DXVIEW_FIRETEST").map(str::to_owned)?;
     let p: Vec<&str> = v.split(';').collect();
@@ -4298,6 +4544,9 @@ pub fn fire_test(
     bodies: Query<&crate::ai::Npc>,
 ) {
     let Some(mut ft) = ft else { return };
+    if FIRETEST_RELEASED.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let dt = time.delta_secs().min(0.05);
     if ft.t == 0.0 {
         player.noclip = false;
@@ -4593,6 +4842,7 @@ pub struct MuzzleFlashPart {
     pub mats: Vec<Handle<StandardMaterial>>,
 }
 
+/// uc: DeusExWeapon.SwapMuzzleFlashTexture
 /// DeusExWeapon.SwapMuzzleFlashTexture: weapons with a muzzle flash have a translucent, unlit slot (BlackMaskTex,
 /// so invisible) that shows FlatFXTex34 or FlatFXTex37 for a tenth of a second per shot. We draw a second copy
 /// of that part with the flash texture and show it when firing. Returns the flash entity.
@@ -4794,6 +5044,9 @@ pub fn activate_pickup(
         crate::tnmitems::Used::No => {}
     }
     match kind.as_str() {
+        // uc: MedKit.Activated.Activate
+        // uc: MedKit.Activated.BeginState
+        // uc: MedKit.Activated:Begin
         "MedKit" => {
             // HealPlayer(healAmount, bUseMedicineSkill): x the Medicine skill's value.
             let n = (d.unwrap_or(30.0) * crate::abilities::skill("SkillMedicine")).floor();
@@ -4816,27 +5069,45 @@ pub fn activate_pickup(
                 ph.cure_poison();
             }
         }
+        // uc: Sodacan.Activated.Activate
+        // uc: Sodacan.Activated.BeginState
+        // uc: Sodacan.Activated:Begin
         "Sodacan" => {
             heal(ph, crate::perks::food(2.0));
             crate::stamina::eat(20.0);
             crate::sound::play_player(&crate::travel::voice("DeusExSounds.Player.MaleBurp"), 1.0, 0.0);
         }
+        // uc: Candybar.Activated.Activate
+        // uc: Candybar.Activated.BeginState
+        // uc: Candybar.Activated:Begin
         "Candybar" => {
             heal(ph, crate::perks::food(2.0));
             crate::stamina::eat(30.0);
         }
+        // uc: SoyFood.Activated.Activate
+        // uc: SoyFood.Activated.BeginState
+        // uc: SoyFood.Activated:Begin
         "SoyFood" => {
             heal(ph, crate::perks::food(5.0));
             crate::stamina::eat(45.0);
         }
+        // uc: Liquor40oz.Activated.Activate
+        // uc: Liquor40oz.Activated.BeginState
+        // uc: Liquor40oz.Activated:Begin
         "Liquor40oz" => {
             heal(ph, crate::perks::food(2.0));
             ph.drug_timer += 10.0;
         }
+        // uc: WineBottle.Activated.Activate
+        // uc: WineBottle.Activated.BeginState
+        // uc: WineBottle.Activated:Begin
         "WineBottle" => {
             heal(ph, crate::perks::food(2.0));
             ph.drug_timer += 5.0;
         }
+        // uc: Cigarettes.Activated.Activate
+        // uc: Cigarettes.Activated.BeginState
+        // uc: Cigarettes.Activated:Begin
         "Cigarettes" => {
             // 5 PoisonGas to JC, and a puff of smoke in front of his face.
             ph.damage(5.0, "PoisonGas", DVec3::ZERO);
@@ -4867,6 +5138,9 @@ pub fn activate_pickup(
                 speed: None,
                 ownerless: false, legendary: 0 });
         }
+        // uc: LiquorBottle.Activated.Activate
+        // uc: LiquorBottle.Activated.BeginState
+        // uc: LiquorBottle.Activated:Begin
         "LiquorBottle" => {
             heal(ph, crate::perks::food(2.0));
             ph.drug_timer += 5.0;
@@ -4883,12 +5157,21 @@ pub fn activate_pickup(
             ph.drug_timer += 6.0;
             crate::tnmach::set_flag("USED_Zyme", 0);
         }
+        // uc: VialCrack.Activated.Activate
+        // uc: VialCrack.Activated.BeginState
+        // uc: VialCrack.Activated:Begin
         "VialCrack" => {
             // Zyme: a minute of the drug effect and 10 health off.
             ph.drug_timer += 60.0;
             ph.heal(-10.0);
         }
+        // uc: VialAmbrosia.Activated.Activate
+        // uc: VialAmbrosia.Activated.BeginState
+        // uc: VialAmbrosia.Activated:Begin
         "VialAmbrosia" => msg = "Strange...nothing happens...".into(),
+        // uc: BioelectricCell.Activated.Activate
+        // uc: BioelectricCell.Activated.BeginState
+        // uc: BioelectricCell.Activated:Begin
         "BioelectricCell" => {
             // GMDX Biogenic: PerkValue (5) more.
             let n = class_int("rechargeAmount", 25.0) + crate::perks::value_if("PerkBiogenic").unwrap_or(0.0);
@@ -4896,10 +5179,16 @@ pub fn activate_pickup(
             crate::sound::play_player("DeusExSounds.Generic.BioElectricHiss", 1.0, 256.0);
             msg = format!("Recharged {} points", n as i32);
         }
+        // uc: FireExtinguisher.Activated.Activate
+        // uc: FireExtinguisher.Activated.BeginState
+        // uc: FireExtinguisher.Activated:Begin
         "FireExtinguisher" => {
             ph.on_fire = None;
             weapons_spray = true;
         }
+        // uc: Flare.Activated.Activate
+        // uc: Flare.Activated.BeginState
+        // uc: Flare.Activated:Begin
         "Flare" => {
             // LightFlare: thrown from eye height at view x 500 + 220 up; burns for 30 s.
             let f = cam.forward().as_vec3();
@@ -4919,6 +5208,9 @@ pub fn activate_pickup(
             consumed = false;
             msg = "Augmentations arrive with the augmentation screen".into();
         }
+        // uc: Binoculars.Activated.Activate
+        // uc: Binoculars.Activated.BeginState
+        // uc: Binoculars.Activated:Begin
         "Binoculars" => {
             zoom.0 = if zoom.0.is_some() { None } else { Some(20.0) };
             consumed = false;
@@ -5132,6 +5424,8 @@ mod bash_tests {
 }
 
 /// Put the item in hand away (PutInHand(None)): it lowers and nothing comes up after it.
+/// Putting the weapon away (DownWeapon: the scope off, its Down animation, then nothing in hand).
+/// uc: DeusExWeapon.DownWeapon:Begin
 pub fn put_away(w: &mut Weapons) {
     if let Some(h) = w.held.as_mut() {
         if h.state != WState::Lowering {
@@ -5140,5 +5434,46 @@ pub fn put_away(w: &mut Weapons) {
             h.clip = Clip::named(&h.mesh, "Down", false).unwrap_or(h.clip.clone());
             h.clip.t = 0.0;
         }
+    }
+}
+
+#[cfg(test)]
+mod ammo_tests {
+    use super::*;
+
+    fn prop(name: &str, index: u32, value: Value) -> Property {
+        Property { name: name.into(), index, value }
+    }
+
+    /// A rifle like the assault rifle: bullets, and a second ammo type that fires a grenade.
+    fn rifle() -> WeaponStats {
+        let p = vec![
+            prop("PlayerViewMesh", 0, Value::Path("X.Y".into())),
+            prop("bInstantHit", 0, Value::Bool(true)),
+            prop("bAutomatic", 0, Value::Bool(true)),
+            prop("ShotTime", 0, Value::Float(0.1)),
+            prop("ReloadTime", 0, Value::Float(3.0)),
+            prop("ReloadCount", 0, Value::Int(30)),
+            prop("AmmoNames", 0, Value::Path("DeusEx.Ammo762mm".into())),
+            prop("AmmoNames", 1, Value::Path("DeusEx.Ammo20mm".into())),
+            prop("ProjectileNames", 1, Value::Path("DeusEx.HECannister20mm".into())),
+        ];
+        weapon_stats("WeaponTestRifle", &p).expect("stats")
+    }
+
+    #[test]
+    fn grenade_ammo_fires_its_projectile_and_back() {
+        let mut w = rifle();
+        assert!(w.instant && w.automatic);
+        assert_eq!(w.projectile_names, vec![String::new(), "HECannister20mm".to_string()]);
+        w.load_ammo("Ammo20mm", 0.0, |_| Some(1000.0));
+        assert!(!w.instant && !w.automatic);
+        assert_eq!((w.shot_time, w.reload_time, w.projectile_speed), (1.0, 2.0, 1000.0));
+        assert_eq!(w.projectile_for(Some("Ammo20mm")).as_deref(), Some("HECannister20mm"));
+        assert_eq!(w.snd.fire.as_deref(), Some("DeusExSounds.Weapons.AssaultGunFire20mm"));
+        w.load_ammo("Ammo762mm", 0.0, |_| None);
+        assert!(w.instant && w.automatic);
+        assert!((w.shot_time - 0.1).abs() < 1e-6 && (w.reload_time - 3.0).abs() < 1e-6);
+        assert_eq!(w.projectile_for(Some("Ammo762mm")), None);
     }
 }

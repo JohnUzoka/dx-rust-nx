@@ -1260,6 +1260,10 @@ fn apply_events(st: &mut Security, events: &[(String, bool)]) {
                 turret_untrigger(t);
             }
         }
+        // uc: LaserTrigger.Trigger
+        // uc: LaserTrigger.UnTrigger
+        // uc: BeamTrigger.Trigger
+        // uc: BeamTrigger.UnTrigger
         for l in st.lasers.iter_mut().filter(|l| !l.gone && l.tag.eq_ignore_ascii_case(tag)) {
             if !l.confused {
                 if *on {
@@ -1304,6 +1308,8 @@ fn apply_blasts(st: &mut Security, blasts: &[(DVec3, f64, f32, &'static str)]) {
                     crate::sound::play("DeusExSounds.Weapons.EMPZap", t.gun_pos, 1.0, 1280.0, 1.0);
                 }
             }
+            // uc: LaserTrigger.TakeDamage
+            // uc: BeamTrigger.TakeDamage
             for l in st.lasers.iter_mut().filter(|x| !x.gone && x.pos.distance(*c) < *r) {
                 l.confusion_t = 0.0;
                 if !l.confused {
@@ -2032,6 +2038,8 @@ fn laser_tick(
     }
     let (dt, me, eye) = (cx.f.dt, cx.f.me, cx.f.eye);
     if l.hp <= 0.0 {
+        // uc: LaserTrigger.Destroyed
+        // uc: BeamTrigger.Destroyed
         // Destroyed (blown up, or removed by the mission script).
         l.gone = true;
         for e in l.beams.drain(..).chain(l.spots.drain(..)) {
@@ -2176,6 +2184,7 @@ fn laser_trace(l: &Laser, cx: &DevCx, segs: &mut Vec<(DVec3, DVec3)>, spot_at: &
 /// LaserTrigger / BeamTrigger Tick: a newly broken beam by something that counts beeps and sounds the alarm (or
 /// triggers Event).
 /// uc: LaserTrigger.BeginAlarm, BeamTrigger.Tick
+// uc: LaserTrigger.EndAlarm
 fn laser_broken(l: &mut Laser, cx: &DevCx, ph: &PlayerHealth, hit_now: Option<Broke>) {
     let (lvl, blockers, me, me_h) = (cx.lvl, cx.blockers, cx.f.me, cx.f.me_h);
     // Tick: a newly broken beam by something that counts sounds the alarm.
@@ -2780,6 +2789,8 @@ fn new_camera(
 }
 
 /// A placed LaserTrigger or BeamTrigger (BeamTrigger: Event, bTriggerOnceOnly) with its external alarm.
+// uc: LaserTrigger.BeginPlay
+// uc: BeamTrigger.BeginPlay
 fn new_laser(i: usize, class: &str, p: &[Property], alarms: &mut Alarms, mesh_entity: &HashMap<usize, Entity>) -> Laser {
     let pos = loc_of(p);
     let beam = (class == "BeamTrigger").then(|| BeamEvent {
@@ -2913,6 +2924,7 @@ fn spawn_gun(
                 radius,
                 height: gun_h,
                 landed_vz: None,
+                edge_hops: 0,
             },
             blocker: Some(b),
             mass: fv(&props, "Mass", 50.0),
@@ -3016,7 +3028,6 @@ pub mod control {
     #[derive(Clone, Debug)]
     pub struct CamView {
         pub tag: String,
-        pub name: String,
         pub pos: DVec3,
         pub pitch: f64,
         pub yaw: f64,
@@ -3025,13 +3036,12 @@ pub mod control {
     }
 
     /// Every camera still there.
-    pub fn cameras(st: &Security, lvl: &dx_level::Level) -> Vec<CamView> {
+    pub fn cameras(st: &Security) -> Vec<CamView> {
         st.cams
             .iter()
             .filter(|c| !c.gone)
             .map(|c| CamView {
                 tag: c.tag.clone(),
-                name: lvl.actors.get(c.actor).map(|a| a.name.clone()).unwrap_or_default(),
                 pos: c.pos,
                 pitch: c.rot.0,
                 yaw: c.rot.1,

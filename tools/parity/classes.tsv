@@ -1,0 +1,864 @@
+# Parity ledger: whole original classes whose natives are replaced by a different design in our Rust, or not needed.
+# A native with its own // native: marker overrides this. Columns: Package.Class, status (replaced / not needed),
+# where (our module), why (our words).
+Extension.Window	replaced	uicanvas.rs, menuui.rs, classic_hud.rs	The window toolkit (sizes, positions, focus, child lists) is laid out by our screens directly; each screen draws the original's art through the canvas.
+Extension.ListWindow	replaced	menuui.rs, persona.rs	Lists are our own rows and scroll bars on the original art.
+Extension.GC	replaced	uicanvas.rs	The graphics context: a software port of its drawing (textures, patterns, borders, bitmap text) with our own API.
+Extension.ScaleWindow	replaced	menuui.rs	Sliders are our own widget.
+Extension.ScaleManagerWindow	replaced	menuui.rs	Sliders are our own widget.
+Extension.ComputerWindow	replaced	computers.rs	Terminal screens and their text are drawn by computers.rs.
+Extension.EditWindow	replaced	menuui.rs, persona.rs	Text editing (fields, notes) is our own.
+Extension.TextWindow	replaced	uicanvas.rs	Text layout and wrapping are uicanvas text functions.
+Extension.LargeTextWindow	replaced	uicanvas.rs	Text layout and wrapping are uicanvas text functions.
+Extension.TextLogWindow	replaced	classic_hud.rs	The message log is a classic_hud window.
+Extension.RootWindow	replaced	menus.rs, keybinds.rs	The root window's stack and input routing are the menu stack and our input remap.
+Extension.ViewportWindow	replaced	security.rs, computers.rs	Camera feeds are render-to-texture cameras.
+Extension.ClipWindow	replaced	uicanvas.rs	Clipping is the canvas's.
+Extension.TileWindow	replaced	menuui.rs	Layout is done by each screen.
+Extension.ButtonWindow	replaced	menuui.rs	Buttons are our own widget on the original art.
+Extension.CheckboxWindow	replaced	menuui.rs	Our own widget.
+Extension.ToggleWindow	replaced	menuui.rs	Our own widget.
+Extension.RadioBoxWindow	replaced	menuui.rs	Our own widget.
+Extension.BorderWindow	replaced	uicanvas.rs	Nine-slice borders are a canvas function.
+Extension.ScrollAreaWindow	replaced	menuui.rs, persona.rs	Scroll areas are our own.
+Extension.ModalWindow	replaced	menus.rs	Modal boxes are menu-stack entries.
+Extension.ExtString	replaced	Rust std	String helpers Rust has built in.
+Extension.PlayerPawnExt	replaced	keybinds.rs, menus.rs	Its natives route input to the window system, which our input remap does.
+Extension.ExtensionObject	replaced	Rust std	Object helpers.
+Engine.Canvas	replaced	uicanvas.rs, hud.rs	HUD drawing goes through our canvas and Bevy UI.
+Engine.ScriptedTexture	replaced	scripted_tv.rs, anim_tex.rs	Scripted textures are drawn by our own code.
+Engine.Console	replaced	keybinds.rs, menus.rs	The console's input handling; we have no in-game console.
+Engine.HUD	replaced	classic_hud.rs	The HUD is drawn by classic_hud.
+Engine.StatLog	not needed		Online stats logging.
+Engine.StatLogFile	not needed		Online stats logging.
+Engine.GameInfo	replaced	netplay.rs, deathmatch.rs	Its natives are network bookkeeping (kill messages, network numbers).
+Engine.Decal	replaced	impacts.rs, gore.rs	Decals are our own meshes.
+DeusEx.DumpLocation	not needed		The developers' bug-report location dumps.
+DeusEx.GameDirectory	replaced	save.rs	Save listing and file names are save.rs's own.
+DeusEx.DeusExSaveInfo	replaced	save.rs	Save headers are save.rs's own.
+DeusEx.ParticleIterator	replaced	particles.rs	Particle generators are particles.rs.
+DeusExText.DeusExTextParser	replaced	info.rs	Datacube / book markup is parsed by info.rs.
+Editor.BrushBuilder	not needed		UnrealEd brush builders.
+IpDrv.TcpLink	replaced	imsim-net	The original's network classes; our multiplayer is its own protocol.
+IpDrv.UdpLink	replaced	imsim-net	As above.
+IpDrv.InternetLink	replaced	imsim-net	As above.
+Core.DebugInfo	not needed		Script debugger hooks.
+Core.Locale	not needed		Locale formatting; the game ships one language.
+Core.Commandlet	not needed		Command-line tools (UCC).
+otpUIfix.otpFixer	not needed		A UI patch in the GOG release, not part of the game.
+# Single natives (Package.Class.Function) where the class as a whole is ours to port.
+Core.Object.AllObjects	replaced	ECS queries	Iterating objects is a Bevy query or a Level list.
+Core.Object.GotoState	replaced	each module's state enum	Script states are Rust enums (NpcState, WState ...) and their match arms.
+Core.Object.IsInState	replaced	each module's state enum	As GotoState.
+Core.Object.GetStateName	replaced	each module's state enum	As GotoState.
+Core.Object.Enable	replaced	each module's state enum	Probe functions are calls our systems make or skip.
+Core.Object.Disable	replaced	each module's state enum	As Enable.
+Core.Object.GetConfig	replaced	settings.rs	Config is settings.txt.
+Core.Object.SaveConfig	replaced	settings.rs	As GetConfig.
+Core.Object.ResetConfig	replaced	settings.rs	As GetConfig.
+Core.Object.StaticSaveConfig	replaced	settings.rs	As GetConfig.
+Core.Object.DynamicLoadObject	replaced	unreal-pkg classes.rs, dx-level TexLib	Objects are read from the packages by name when needed.
+Core.Object.IsA	replaced	classtree.rs	Class ancestry from the packages.
+Core.Object.ClassIsChildOf	replaced	classtree.rs	As IsA.
+Core.Object.GetPropertyText	replaced	unreal-pkg props.rs	Properties are read from the packages.
+Core.Object.SetPropertyText	replaced	unreal-pkg classes.rs	Property overrides.
+Core.Object.Localize	replaced	unreal-pkg	Text comes from the packages and .int files.
+Core.Object.GetEnum	replaced	Rust enums	Enum names are Rust enums.
+Core.Object.Log	not needed		Script logging.
+Core.Object.Warn	not needed		Script logging.
+Core.Object.clock	not needed		Script profiling.
+Core.Object.unclock	not needed		Script profiling.
+Core.Object.CyclesToSeconds	not needed		Script profiling.
+Core.Object.CriticalDelete	not needed		Garbage-collection hook.
+Engine.Actor.AllActors	replaced	ECS queries, Level lists	Actor iterators are Bevy queries or Level lists.
+Engine.Actor.RadiusActors	replaced	ECS queries, Level lists	As AllActors.
+Engine.Actor.VisibleActors	replaced	ECS queries, Level lists	As AllActors.
+Engine.Actor.VisibleCollidingActors	replaced	ECS queries, Level lists	As AllActors.
+Engine.Actor.BasedActors	replaced	movers.rs MoverRider	Things riding a mover.
+Engine.Actor.ChildActors	replaced	ECS queries	As AllActors.
+Engine.Actor.TouchingActors	replaced	triggers.rs	Touch lists are the trigger module's.
+Engine.Actor.TraceActors	replaced	actors.rs World::trace	Traces report the actor they hit.
+Engine.Actor.TraceVisibleActors	replaced	actors.rs World::trace	As TraceActors.
+Engine.Actor.CycleActors	replaced	ECS queries	As AllActors.
+Engine.ZoneInfo.ZoneActors	replaced	ECS queries, Level lists	As AllActors.
+Engine.Actor.Sleep	replaced	each module's timers	Latent waits are timers in our systems.
+Engine.Actor.FinishInterpolation	replaced	interp.rs, cinematic.rs	Path movement.
+Engine.Actor.SetTimer	replaced	each module's timers	Timers are fields our systems count down.
+Engine.Actor.Destroy	replaced	scriptworld.rs, despawn	Destroying is despawning or hiding.
+Engine.Actor.Error	not needed		Script error logging.
+Engine.Actor.ConsoleCommand	replaced	menus.rs, settings.rs	The few console commands the game sends are calls.
+Engine.Actor.DemoPlaySound	not needed		Demo recording.
+Engine.Actor.GetPlayerPawn	replaced	Player resource	There is one player resource.
+Engine.Actor.GetMapName	replaced	loader.rs	Map names come from the loader.
+Engine.Actor.GetURLMap	replaced	loader.rs	As GetMapName.
+Engine.Actor.GetNextInt	replaced	menus.rs	Class lists for menus are read from the packages.
+Engine.Actor.GetNextIntDesc	replaced	menus.rs	As GetNextInt.
+Engine.Actor.GetNextSkin	not needed		Multiplayer skin browsing.
+Engine.Actor.SetInstantMusicVolume	replaced	sound.rs	Volumes are mixer settings.
+Engine.Actor.SetInstantSoundVolume	replaced	sound.rs	As above.
+Engine.Actor.SetInstantSpeechVolume	replaced	sound.rs	As above.
+Engine.LevelInfo.GetAddressURL	not needed		Network address.
+Engine.LevelInfo.GetLocalURL	replaced	loader.rs	Map and options come from the loader.
+Engine.LevelInfo.InitEventManager	replaced	stealth.rs, ai.rs	AI events are our noise queue.
+Engine.PlayerPawn.ClientTravel	replaced	loader.rs, travel.rs	Travel.
+Engine.PlayerPawn.UpdateURL	replaced	travel.rs	As ClientTravel.
+Engine.PlayerPawn.GetDefaultURL	replaced	travel.rs	As ClientTravel.
+Engine.PlayerPawn.GetEntryLevel	not needed		The entry map.
+Engine.PlayerPawn.ConsoleCommand	replaced	menus.rs, settings.rs	As Actor.ConsoleCommand.
+Engine.PlayerPawn.CopyToClipboard	replaced	platform.rs	Clipboard.
+Engine.PlayerPawn.PasteFromClipboard	replaced	platform.rs	Clipboard.
+Engine.PlayerPawn.ResetKeyboard	replaced	keybinds.rs	Key bindings.
+Engine.PlayerPawn.GetPlayerNetworkAddress	not needed		Network address.
+Engine.Pawn.AddPawn	replaced	ECS queries	The pawn list is a query.
+Engine.Pawn.RemovePawn	replaced	ECS queries	As AddPawn.
+Engine.Pawn.ClientHearSound	replaced	sound.rs	Sound is heard through our mixer.
+Engine.Pawn.ClearPaths	replaced	dx-level nav.rs	Path search keeps no per-node state.
+Engine.Pawn.ComputePathnodeDistances	not needed		Editor path building.
+Engine.NavigationPoint.describeSpec	not needed		Editor path display.
+Engine.GameInfo.GetNetworkNumber	not needed		Network.
+DeusEx.DeusExPlayer.CreateDumpLocationObject	not needed		Developer bug-report dumps.
+DeusEx.DeusExPlayer.CreateGameDirectoryObject	replaced	save.rs	Save listing.
+DeusEx.DeusExPlayer.DeleteSaveGameFiles	replaced	save.rs	Save files.
+DeusEx.DeusExPlayer.GetDeusExVersion	not needed		Version string.
+DeusEx.DeusExPlayer.UnloadTexture	not needed		Texture memory hint.
+DeusEx.DeusExPlayer.CreateLogObject	replaced	consys.rs	Log entries are ConState lists.
+DeusEx.DeusExPlayer.CreateHistoryObject	replaced	consys.rs	Conversation history is ConState's.
+DeusEx.DeusExPlayer.CreateHistoryEvent	replaced	consys.rs	As CreateHistoryObject.
+DeusEx.DeusExPlayer.CreateDataVaultImageNoteObject	replaced	consys.rs	Image notes are ConState's.
+Engine.Actor.SetPhysics	replaced	fields	Physics is a field our systems set (Character.physics, Body.physics).
+Engine.Actor.SetRotation	replaced	fields	Rotation is a field (yaw / Transform).
+Engine.Actor.SetOwner	replaced	fields	Owners are fields (Projectile.from, item owners).
+Engine.Actor.SetBase	replaced	movers.rs MoverRider, ai.rs Npc.seat	What something stands on or sits in.
+Engine.Actor.SetCollisionSize	replaced	lib.rs crouch, ai.rs seats	Collision sizes change by setting the cylinder (SetBasedPawnSize).
+Engine.Actor.AIStartEvent	replaced	stealth.rs, smartai.rs	AI events are our noise queue.
+Engine.Actor.AIEndEvent	replaced	stealth.rs, smartai.rs	As AIStartEvent.
+Engine.Actor.AIClearEventCallback	replaced	stealth.rs, ai.rs	Listening is done by each pawn's hearing step.
+Engine.Actor.AIClearEvent	not needed		No script calls it.
+Engine.Actor.GetAnimGroup	replaced	dx-level actors.rs AnimMesh	Sequence groups come with the mesh.
+Engine.Actor.IsOverlapping	replaced	triggers.rs, ai.rs	Cylinder overlap tests.
+Engine.Actor.GetMeshTexture	replaced	dx-level actors.rs	Skins are resolved when the mesh is built.
+Engine.Actor.GetBoundingBox	replaced	dx-level movers.rs MoverInfo, frobui.rs	Mover bounds for the frob box and encroachment.
+Engine.Actor.PlayBlendAnim	replaced	actors.rs update_face	The blend channel is lip sync and blinks.
+Engine.Actor.TweenBlendAnim	replaced	actors.rs update_face	As PlayBlendAnim.
+Engine.Actor.AutonomousPhysics	not needed		Network client prediction.
+Engine.Actor.GetSoundDuration	not needed		No script calls it.
+Engine.Actor.InStasis	replaced	critters.rs, ai.rs render_check	Unseen actors pausing.
+Engine.Actor.MoveSmooth	replaced	lib.rs noclip	Only the fly / ghost cheats use it.
+Engine.Pawn.AICanSmell	not needed		No script calls it.
+Engine.Pawn.FindBestInventoryPath	not needed		No script calls it.
+Engine.Pawn.FindRandomDest	not needed		No script calls it.
+Engine.Pawn.PickWallAdjust	not needed		No script calls it (only named in a comment).
+Engine.Pawn.StopWaiting	replaced	movers.rs MoverRt.waiting_pawn, ai.rs door wait	A door at rest lets the waiting pawn go on.
+Engine.Pawn.StrafeTo	replaced	ai.rs door wait	Backing out of a door's swing.
+DeusEx.DeusExPlayer.SetBoolFlagFromString	not needed		No script calls it.
+DeusEx.DeusExPlayer.ConBindEvents	replaced	consys.rs	Conversation events are bound by BindName when a conversation starts.
+DeusEx.ScriptedPawn.ConBindEvents	replaced	consys.rs	As DeusExPlayer.ConBindEvents.
+DeusEx.DeusExDecoration.ConBindEvents	replaced	consys.rs	As DeusExPlayer.ConBindEvents.
+# Engine internals (C++ only, no script name).
+Engine.Actor.performPhysics	replaced	movement.rs Character::tick, body.rs Body::tick	Each system ticks its own physics mode.
+Engine.Pawn.performPhysics	replaced	movement.rs Character::tick	As Actor.performPhysics.
+Engine.Actor.physMovingBrush	replaced	movers.rs	Mover keyframe movement.
+Engine.Actor.physTrailer	replaced	particles.rs, effects.rs	Things that follow another actor are moved with it.
+Engine.Actor.physPathing	not needed		No Deus Ex actor uses PHYS_Pathing.
+Engine.Pawn.physSpider	not needed		No Deus Ex pawn uses PHYS_Spider.
+Engine.Pawn.physFlying	replaced	critters.rs, ai.rs	Flying creatures (birds, flying robots) fly on their own rules.
+Engine.Actor.physicsRotation	replaced	interp.rs rotating_system, tnmpower.rs	Rotating actors (PHYS_Rotating, bRotateToDesired).
+Engine.Actor.moveSmooth	replaced	lib.rs noclip	As the MoveSmooth native.
+Engine.Actor.TwoWallAdjust	replaced	movement.rs	Corners stop the move instead of nudging along a second wall (see Pawn.stepUp).
+Engine.Actor.processHitWall	replaced	movement.rs, body.rs, projectiles.rs	Hitting a wall slides or stops in each mover's own step; script HitWall events are our impact code.
+Engine.Pawn.findWaterLine	replaced	swim.rs	Where the water surface is, for leaving the water.
+Engine.Pawn.PickTarget	not needed		The player's auto-aim: with the shipped setting (full manual aim) a shot always goes where the view points; its only other use is a warning to the aimed-at pawn that nothing in the game listens to.
+Engine.Pawn.PickAnyTarget	not needed		The second half of the player's auto-aim, never reached with the shipped setting.
+Engine.Pawn.FindStairRotation	not needed		Tilts a keyboard player's view on stairs; the shipped setting has it off.
+Engine.Pawn.EAdjustJump	not needed		Aims an NPC's jump; inherited from Unreal, and Deus Ex NPCs never jump (no jump links in its paths).
+DeusEx.DeusExWeapon.PropagateLockState	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.SetClientAmmoParams	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.ServerHandleNotify	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.ReadyClientToFire	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.ClientReFire	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.ServerForceFire	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.ServerGotoFinishFire	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.ServerDoneReloading	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.ServerGenerateBullet	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.ClientDownWeapon	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.ClientActive	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.ClientReload	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.TestMPBeltSpot	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.PlaySimSound	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.SimGenerateBullet	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.SimFinish	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.ClientFire	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.PreBeginPlay	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.ClientFiring.AnimEnd	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.ClientFiring.GetSimShotTime	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.ClientFiring:Begin	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.ClientFiring:Done	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.SimQuickFinish:Begin	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.SimIdle.Timer	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.SimIdle:Begin	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.SimFinishFire:Begin	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.SimDownweapon:Begin	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.SimActive:Begin	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.SimReload.GetSimReloadTime	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.SimReload:Begin	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExProjectile.AcquireMPTargetLocation	not needed	netplay.rs	Multiplayer client / server replication of the weapon; our multiplayer sends its own messages and every game runs the full weapon locally.
+DeusEx.DeusExWeapon.CR	not needed		A text helper (a line break) for building strings; Rust strings don't need it.
+DeusEx.DeusExWeapon.ForceFire	not needed		Console command hooks that call Fire / AltFire; our input calls the weapon directly.
+DeusEx.DeusExWeapon.ForceAltFire	not needed		Console command hooks that call Fire / AltFire; our input calls the weapon directly.
+DeusEx.DeusExWeapon.PlayPostSelect	not needed		Empty in Deus Ex.
+DeusEx.DeusExWeapon.DestroyOnFinish	replaced	weapons.rs	Sets a flag so a used-up single-shot weapon goes when its firing ends; ours removes it in the same place (single_use).
+DeusEx.DeusExWeapon.EraseMuzzleFlashTexture	replaced	weapons.rs	Clears the muzzle flash skin; our flash part has its own 0.1 s timer.
+DeusEx.DeusExWeapon.Timer	replaced	weapons.rs	Only calls the muzzle flash clear; our flash part has its own timer.
+DeusEx.DeusExWeapon.BaseChange	replaced	destruct.rs	A weapon that loses what it rests on starts falling; our dropped items (ItemThrows) fall by their own physics.
+DeusEx.DeusExWeapon.FlameThrowerOn.GetShotTime	not needed	weapons.rs	Multiplayer only: entered from the network client's fire path; single player fires the flamethrower through NormalFire, which ours follows (the sound once per seven shots).
+DeusEx.DeusExWeapon.FlameThrowerOn:Begin	not needed	weapons.rs	Multiplayer only: entered from the network client's fire path; single player fires the flamethrower through NormalFire, which ours follows (the sound once per seven shots).
+DeusEx.DeusExWeapon.FlameThrowerOn:Done	not needed	weapons.rs	Multiplayer only: entered from the network client's fire path; single player fires the flamethrower through NormalFire, which ours follows (the sound once per seven shots).
+DeusEx.DeusExWeapon.StartFlame	not needed	weapons.rs	Multiplayer only: entered from the network client's fire path; single player fires the flamethrower through NormalFire, which ours follows (the sound once per seven shots).
+DeusEx.DeusExWeapon.StopFlame	not needed	weapons.rs	Multiplayer only: entered from the network client's fire path; single player fires the flamethrower through NormalFire, which ours follows (the sound once per seven shots).
+DeusEx.DeusExWeapon.Reload.NotifyOwner	replaced	weapons.rs, ai.rs	Tells the owner a reload started or ended (for its HUD and AI); our held weapon and pawns keep their own reload state.
+DeusEx.DeusExWeapon.GenerateBullet	replaced	weapons.rs	One more round for an automatic weapon while the trigger is held: our fire path fires each round itself (its client branch is multiplayer).
+DeusEx.DeusExWeapon.IdleFunction	replaced	weapons.rs	Plays an idle and clears the flamethrower's multiplayer flag; our idle step plays the fidgets (advance_state).
+DeusEx.DeusExWeapon.ComputeProjectileStart	replaced	weapons.rs	Where a shot starts: traces from the eye (as ours); projectiles from the weapon's draw offset plus FireOffset, where ours launch just ahead of the eye.
+DeusEx.DeusExWeapon.ReadyToFire	replaced	weapons.rs	Sets the ready-to-fire flag (and tells a network client); our weapon's Idle state is that flag.
+DeusEx.DeusExWeapon.Pickup.BeginState	replaced	reactions.rs	A weapon lying in the world ends its 'weapon drawn' event; ours only raises that event for the player's weapon in hand.
+DeusEx.DeusExProjectile.Timer	not needed		Removes a stuck projectile after five seconds; that timer is only set in multiplayer (single player keeps it for its lifespan, as ours).
+DeusEx.DeusExProjectile.SpawnBlood	replaced	effects.rs	Blood where a projectile hits a pawn (a spurt and a few drops); ours spawns blood for every hit on a pawn, whatever made it.
+DeusEx.DeusExProjectile.DrawExplosionEffects	replaced	explosion.rs	The explosion's light, fireballs, smoke and shock rings; explosion.rs draws them from the Boom it is given.
+Engine.Pawn.ChangedWeapon	replaced		Deus Ex overrides this for both its people (ScriptedPawn) and its player, so the base engine version never runs; ours follows the overrides.
+Engine.Pawn.JumpOffPawn	replaced		Deus Ex overrides this for both its people (ScriptedPawn) and its player, so the base engine version never runs; ours follows the overrides.
+Engine.Pawn.PreBeginPlay	replaced		Deus Ex overrides this for both its people (ScriptedPawn) and its player, so the base engine version never runs; ours follows the overrides.
+Engine.Pawn.PostBeginPlay	replaced		Deus Ex overrides this for both its people (ScriptedPawn) and its player, so the base engine version never runs; ours follows the overrides.
+Engine.Pawn.PlayRunning	replaced		Deus Ex overrides this for both its people (ScriptedPawn) and its player, so the base engine version never runs; ours follows the overrides.
+Engine.Pawn.PlayWalking	replaced		Deus Ex overrides this for both its people (ScriptedPawn) and its player, so the base engine version never runs; ours follows the overrides.
+Engine.Pawn.PlayWaiting	replaced		Deus Ex overrides this for both its people (ScriptedPawn) and its player, so the base engine version never runs; ours follows the overrides.
+Engine.Pawn.TweenToRunning	replaced		Deus Ex overrides this for both its people (ScriptedPawn) and its player, so the base engine version never runs; ours follows the overrides.
+Engine.Pawn.TweenToWalking	replaced		Deus Ex overrides this for both its people (ScriptedPawn) and its player, so the base engine version never runs; ours follows the overrides.
+Engine.Pawn.TweenToWaiting	replaced		Deus Ex overrides this for both its people (ScriptedPawn) and its player, so the base engine version never runs; ours follows the overrides.
+Engine.Pawn.PlayTurning	replaced		Deus Ex overrides this for both its people (ScriptedPawn) and its player, so the base engine version never runs; ours follows the overrides.
+Engine.Pawn.PlayFiring	replaced		Deus Ex overrides this for both its people (ScriptedPawn) and its player, so the base engine version never runs; ours follows the overrides.
+Engine.Pawn.Gasp	replaced		Deus Ex overrides this for both its people (ScriptedPawn) and its player, so the base engine version never runs; ours follows the overrides.
+Engine.Pawn.AdjustAim	replaced		Deus Ex overrides this for both its people (ScriptedPawn) and its player, so the base engine version never runs; ours follows the overrides.
+Engine.Pawn.PlayHit	replaced		Deus Ex overrides this for both its people (ScriptedPawn) and its player, so the base engine version never runs; ours follows the overrides.
+Engine.Pawn.PlayDeathHit	replaced		Deus Ex overrides this for both its people (ScriptedPawn) and its player, so the base engine version never runs; ours follows the overrides.
+Engine.Pawn.Died	replaced		Deus Ex overrides this for both its people (ScriptedPawn) and its player, so the base engine version never runs; ours follows the overrides.
+Engine.Pawn.SpawnCarcass	replaced		Deus Ex overrides this for both its people (ScriptedPawn) and its player, so the base engine version never runs; ours follows the overrides.
+Engine.Pawn.AddVelocity	replaced	ai.rs	Overridden by ScriptedPawn; the player never calls the base version in single player, so ours follows the ScriptedPawn one.
+Engine.Pawn.EncroachedBy	replaced	ai.rs	Overridden by ScriptedPawn; the player never calls the base version in single player, so ours follows the ScriptedPawn one.
+Engine.Pawn.LongFall	replaced	ai.rs	Overridden by ScriptedPawn; the player never calls the base version in single player, so ours follows the ScriptedPawn one.
+Engine.Pawn.PreSetMovement	replaced	ai.rs	Overridden by ScriptedPawn; the player never calls the base version in single player, so ours follows the ScriptedPawn one.
+Engine.Pawn.SetMovementPhysics	replaced	ai.rs	Overridden by ScriptedPawn; the player never calls the base version in single player, so ours follows the ScriptedPawn one.
+Engine.Pawn.HearNoise	replaced	ai.rs	Overridden by ScriptedPawn; the player never calls the base version in single player, so ours follows the ScriptedPawn one.
+Engine.Pawn.SwitchToBestWeapon	replaced	ai.rs	Overridden by ScriptedPawn; the player never calls the base version in single player, so ours follows the ScriptedPawn one.
+Engine.Pawn.PlayTurnHead	replaced	ai.rs	Overridden by ScriptedPawn; the player never calls the base version in single player, so ours follows the ScriptedPawn one.
+Engine.Pawn.LoopBaseConvoAnim	replaced	ai.rs	Overridden by ScriptedPawn; the player never calls the base version in single player, so ours follows the ScriptedPawn one.
+Engine.Pawn.ClientMessage	replaced		Overridden on the player side (PlayerPawn / DeusExPlayer) and unused by ScriptedPawn; ours follows the player's version where it matters.
+Engine.Pawn.ClientVoiceMessage	replaced		Overridden on the player side (PlayerPawn / DeusExPlayer) and unused by ScriptedPawn; ours follows the player's version where it matters.
+Engine.Pawn.AddInventory	replaced		Overridden on the player side (PlayerPawn / DeusExPlayer) and unused by ScriptedPawn; ours follows the player's version where it matters.
+Engine.Pawn.DeleteInventory	replaced		Overridden on the player side (PlayerPawn / DeusExPlayer) and unused by ScriptedPawn; ours follows the player's version where it matters.
+Engine.Pawn.PlayerTimeOut	replaced		Overridden on the player side (PlayerPawn / DeusExPlayer) and unused by ScriptedPawn; ours follows the player's version where it matters.
+Engine.Pawn.PostNetBeginPlay	replaced		Overridden on the player side (PlayerPawn / DeusExPlayer) and unused by ScriptedPawn; ours follows the player's version where it matters.
+Engine.Pawn.InitPlayerReplicationInfo	replaced		Overridden on the player side (PlayerPawn / DeusExPlayer) and unused by ScriptedPawn; ours follows the player's version where it matters.
+Engine.Pawn.AdjustHitLocation	replaced		Overridden on the player side (PlayerPawn / DeusExPlayer) and unused by ScriptedPawn; ours follows the player's version where it matters.
+Engine.Pawn.GrabDecoration	replaced		Overridden on the player side (PlayerPawn / DeusExPlayer) and unused by ScriptedPawn; ours follows the player's version where it matters.
+Engine.Pawn.Gibbed	replaced		Overridden on the player side (PlayerPawn / DeusExPlayer) and unused by ScriptedPawn; ours follows the player's version where it matters.
+Engine.Pawn.SpawnGibbedCarcass	replaced		Overridden on the player side (PlayerPawn / DeusExPlayer) and unused by ScriptedPawn; ours follows the player's version where it matters.
+Engine.Pawn.KillMessage	replaced		Overridden on the player side (PlayerPawn / DeusExPlayer) and unused by ScriptedPawn; ours follows the player's version where it matters.
+Engine.Pawn.damageAttitudeTo	replaced		Overridden on the player side (PlayerPawn / DeusExPlayer) and unused by ScriptedPawn; ours follows the player's version where it matters.
+Engine.Pawn.GetHumanName	not needed		Network or Unreal Tournament leftover: no single-player Deus Ex code path reaches it (multiplayer has its own netplay.rs).
+Engine.Pawn.ClientPutDown	not needed		Network or Unreal Tournament leftover: no single-player Deus Ex code path reaches it (multiplayer has its own netplay.rs).
+Engine.Pawn.SetDisplayProperties	not needed		Network or Unreal Tournament leftover: no single-player Deus Ex code path reaches it (multiplayer has its own netplay.rs).
+Engine.Pawn.SetDefaultDisplayProperties	not needed		Network or Unreal Tournament leftover: no single-player Deus Ex code path reaches it (multiplayer has its own netplay.rs).
+Engine.Pawn.RestartPlayer	not needed		Network or Unreal Tournament leftover: no single-player Deus Ex code path reaches it (multiplayer has its own netplay.rs).
+Engine.Pawn.SendGlobalMessage	not needed		Network or Unreal Tournament leftover: no single-player Deus Ex code path reaches it (multiplayer has its own netplay.rs).
+Engine.Pawn.SendTeamMessage	not needed		Network or Unreal Tournament leftover: no single-player Deus Ex code path reaches it (multiplayer has its own netplay.rs).
+Engine.Pawn.SendVoiceMessage	not needed		Network or Unreal Tournament leftover: no single-player Deus Ex code path reaches it (multiplayer has its own netplay.rs).
+Engine.Pawn.ClientSetLocation	not needed		Network or Unreal Tournament leftover: no single-player Deus Ex code path reaches it (multiplayer has its own netplay.rs).
+Engine.Pawn.ClientSetRotation	not needed		Network or Unreal Tournament leftover: no single-player Deus Ex code path reaches it (multiplayer has its own netplay.rs).
+Engine.Pawn.ClientDying	not needed		Network or Unreal Tournament leftover: no single-player Deus Ex code path reaches it (multiplayer has its own netplay.rs).
+Engine.Pawn.ClientReStart	not needed		Network or Unreal Tournament leftover: no single-player Deus Ex code path reaches it (multiplayer has its own netplay.rs).
+Engine.Pawn.ClientGameEnded	not needed		Network or Unreal Tournament leftover: no single-player Deus Ex code path reaches it (multiplayer has its own netplay.rs).
+Engine.Pawn.gibbedBy	not needed		Network or Unreal Tournament leftover: no single-player Deus Ex code path reaches it (multiplayer has its own netplay.rs).
+Engine.Pawn.PlayVictoryDance	not needed		Network or Unreal Tournament leftover: no single-player Deus Ex code path reaches it (multiplayer has its own netplay.rs).
+Engine.Pawn.MayFall	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.PlayRecoil	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.TossWeapon	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.EncroachingOn	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.UnderLift	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.SetMultiSkin	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.GetMultiSkin	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.SetSkinElement	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.PlayMovingAttack	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.PlayWaitingAmbush	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.TweenToFighter	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.TweenToPatrolStop	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.PlayThreatening	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.PlayPatrolStop	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.PlayBigDeath	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.PlayGutHit	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.PlayHeadHit	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.PlayLeftHit	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.PlayRightHit	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.FireWeapon	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.PlayTakeHit	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.PlayOutOfWater	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.PlayDive	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.AdjustToss	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.WalkTexture	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.SpeechTimer	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.AdjustDesireFor	not needed		An Unreal leftover hook that Deus Ex never calls (or an empty stub); its own versions of these jobs live in ScriptedPawn / DeusExPlayer.
+Engine.Pawn.WarnTarget	not needed		An empty stub; ScriptedPawn.AdjustAim calls it on its target, which does nothing in Deus Ex.
+Engine.Pawn.StopFiring	replaced	weapons.rs	Clears the fire buttons when a weapon refuses to fire; our weapon reads the buttons each frame.
+Engine.Pawn.HidePlayer	replaced	death.rs	Hides the player's body when he dies; death.rs hides it.
+Engine.Pawn.LoopHeadConvoAnim	replaced	consys.rs	Overridden in the conversation states of ScriptedPawn and DeusExPlayer; ours plays the speaking animations there.
+Engine.Pawn.LookAtActor	replaced	consys.rs, skeletal.rs	Turns the head toward someone (conversations, waiting orders); our conversation look and the skeletal look layer do it.
+Engine.Pawn.LookAtVector	replaced	ai.rs, skeletal.rs	Turns the head toward a point; ours turns the pawn / its look layer the same way.
+Engine.Pawn.NextItem	replaced	weapons.rs	Cycles inventory items; the belt keys and wheel do this in ours.
+Engine.Pawn.FindInventoryType	replaced	imsim-core inventory	Looks up an item by class; our inventory does it by class name.
+DeusEx.ScriptedPawn.DebugFollowing.SetFall	not needed		Developer test state for path finding / following; never entered in play.
+DeusEx.ScriptedPawn.DebugFollowing.HitWall	not needed		Developer test state for path finding / following; never entered in play.
+DeusEx.ScriptedPawn.DebugFollowing.BeginState	not needed		Developer test state for path finding / following; never entered in play.
+DeusEx.ScriptedPawn.DebugFollowing.EndState	not needed		Developer test state for path finding / following; never entered in play.
+DeusEx.ScriptedPawn.DebugFollowing:Begin	not needed		Developer test state for path finding / following; never entered in play.
+DeusEx.ScriptedPawn.DebugFollowing:Follow	not needed		Developer test state for path finding / following; never entered in play.
+DeusEx.ScriptedPawn.DebugFollowing:Pause	not needed		Developer test state for path finding / following; never entered in play.
+DeusEx.ScriptedPawn.DebugFollowing:Done	not needed		Developer test state for path finding / following; never entered in play.
+DeusEx.ScriptedPawn.DebugFollowing:ContinueRun	not needed		Developer test state for path finding / following; never entered in play.
+DeusEx.ScriptedPawn.DebugFollowing:ContinueFromDoor	not needed		Developer test state for path finding / following; never entered in play.
+DeusEx.ScriptedPawn.DebugPathfinding.SetFall	not needed		Developer test state for path finding / following; never entered in play.
+DeusEx.ScriptedPawn.DebugPathfinding.HitWall	not needed		Developer test state for path finding / following; never entered in play.
+DeusEx.ScriptedPawn.DebugPathfinding.BeginState	not needed		Developer test state for path finding / following; never entered in play.
+DeusEx.ScriptedPawn.DebugPathfinding.EndState	not needed		Developer test state for path finding / following; never entered in play.
+DeusEx.ScriptedPawn.DebugPathfinding:Begin	not needed		Developer test state for path finding / following; never entered in play.
+DeusEx.ScriptedPawn.DebugPathfinding:Follow	not needed		Developer test state for path finding / following; never entered in play.
+DeusEx.ScriptedPawn.DebugPathfinding:Pause	not needed		Developer test state for path finding / following; never entered in play.
+DeusEx.ScriptedPawn.DebugPathfinding:Done	not needed		Developer test state for path finding / following; never entered in play.
+DeusEx.ScriptedPawn.DebugPathfinding:ContinueRun	not needed		Developer test state for path finding / following; never entered in play.
+DeusEx.ScriptedPawn.DebugPathfinding:ContinueFromDoor	not needed		Developer test state for path finding / following; never entered in play.
+DeusEx.Robot.TweenToRunningAndFiring	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayRunningAndFiring	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.TweenToShoot	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayShoot	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.TweenToAttack	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayAttack	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayTurning	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayFalling	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.TweenToWalking	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayWalking	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.TweenToRunning	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayRunning	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.TweenToWaiting	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayWaiting	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlaySwimming	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.TweenToSwimming	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayLanded	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayDuck	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayRising	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayCrawling	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayFiring	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayReloadBegin	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayReload	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayReloadEnd	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayCowerBegin	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayCowering	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayCowerEnd	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayDisabled	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.PlayWeaponSwitch	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayRunningAndFiring	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.TweenToShoot	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayShoot	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.TweenToAttack	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayAttack	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlaySittingDown	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlaySitting	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayStandingUp	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayRubbingEyesStart	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayRubbingEyes	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayRubbingEyesEnd	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayStunned	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayFalling	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayLanded	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayDuck	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayRising	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayCrawling	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayPushing	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayFiring	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayTakingHit	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayCowerBegin	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayCowering	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayCowerEnd	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayPanicRunning	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayTurning	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.TweenToWalking	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayWalking	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.TweenToRunning	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayRunning	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.TweenToWaiting	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlayWaiting	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.TweenToSwimming	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Animal.PlaySwimming	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlayAnimPivot	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlayReloadBegin	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlayReloadEnd	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlayTurning	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.TweenToWaiting	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlaySittingDown	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlayStandingUp	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlayRubbingEyesStart	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlayRubbingEyesEnd	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlayCowerBegin	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlayCowerEnd	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.TweenToSwimming	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlaySwimming	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlayFalling	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlayLanded	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlayDuck	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlayRising	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlayCrawling	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlayPushing	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlayBeginAttack	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlayWeaponSwitch	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlayHit	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlayHitAnim	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.ScriptedPawn.PlayDeathHit	replaced	ai.rs	Picks the animation sequence for this action; our animation picker (animate_pawn / set_anim) chooses the same sequence, falling back where the mesh lacks it.
+DeusEx.Robot.ImpartMomentum	replaced	ai.rs	Robots are not pushed by hits; ours pushes no pawn, which matches for robots.
+DeusEx.Karkian.TweenToAttack	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Karkian.PlayAttack	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Karkian.PlayPanicRunning	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Karkian.PlayTurning	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Karkian.TweenToWalking	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Karkian.PlayWalking	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Karkian.TweenToRunning	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Karkian.PlayRunning	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Karkian.TweenToWaiting	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Karkian.PlayWaiting	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Karkian.PlayRoar	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Karkian.PlayBeginAttack	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Karkian.PlayTakingHit	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Greasel.TweenToAttack	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Greasel.PlayAttack	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Greasel.PlayPanicRunning	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Greasel.PlayTurning	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Greasel.TweenToWalking	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Greasel.PlayWalking	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Greasel.TweenToRunning	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Greasel.PlayRunning	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Greasel.TweenToWaiting	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Greasel.PlayWaiting	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Greasel.PlayTakingHit	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Gray.TweenToAttack	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Gray.PlayAttack	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Gray.PlayPanicRunning	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Gray.PlayTurning	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Gray.TweenToWalking	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Gray.PlayWalking	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Gray.TweenToRunning	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Gray.PlayRunning	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Gray.TweenToWaiting	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Gray.PlayWaiting	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.Gray.PlayTakingHit	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.MJ12Commando.PlayReloadBegin	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.MJ12Commando.PlayReload	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.MJ12Commando.PlayReloadEnd	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.MJ12Commando.PlayIdle	replaced	ai.rs	Picks this creature's animation sequence; our animation picker chooses the same sequence from its mesh.
+DeusEx.ScriptedPawn.Standing.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.Standing.AnimEnd	replaced	ai.rs	When an animation ends the pawn goes back to its waiting pose; our animation picker returns to the idle sequence by itself.
+DeusEx.ScriptedPawn.Standing.HitWall	replaced	ai.rs	Bumping a wall checks whether it's a door to open (CheckOpenDoor); ours does that in check_open_door when the pawn walks into a mover.
+DeusEx.ScriptedPawn.Standing:ContinueFromDoor	replaced	ai.rs	Resume point after the pawn stops to open a door; ours resumes the same orders when door_wait_step ends.
+DeusEx.ScriptedPawn.Standing:ContinueStand	replaced	ai.rs	Resume point used after a fall, a door or a hit; ours keeps its place in the state, so there is nothing to jump back to.
+DeusEx.ScriptedPawn.Dancing.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.Dancing.AnimEnd	replaced	ai.rs	When an animation ends the pawn goes back to its waiting pose; our animation picker returns to the idle sequence by itself.
+DeusEx.ScriptedPawn.Dancing.HitWall	replaced	ai.rs	Bumping a wall checks whether it's a door to open (CheckOpenDoor); ours does that in check_open_door when the pawn walks into a mover.
+DeusEx.ScriptedPawn.Dancing:ContinueFromDoor	replaced	ai.rs	Resume point after the pawn stops to open a door; ours resumes the same orders when door_wait_step ends.
+DeusEx.ScriptedPawn.Dancing:ContinueDance	replaced	ai.rs	Resume point used after a fall, a door or a hit; ours keeps its place in the state, so there is nothing to jump back to.
+DeusEx.ScriptedPawn.Sitting.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.Sitting.AnimEnd	replaced	ai.rs	When an animation ends the pawn goes back to its waiting pose; our animation picker returns to the idle sequence by itself.
+DeusEx.ScriptedPawn.Sitting:ContinueFromDoor	replaced	ai.rs	Resume point after the pawn stops to open a door; ours resumes the same orders when door_wait_step ends.
+DeusEx.ScriptedPawn.Wandering.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.Wandering.HitWall	replaced	ai.rs	Bumping a wall checks whether it's a door to open (CheckOpenDoor); ours does that in check_open_door when the pawn walks into a mover.
+DeusEx.ScriptedPawn.Wandering.AnimEnd	replaced	ai.rs	When an animation ends the pawn goes back to its waiting pose; our animation picker returns to the idle sequence by itself.
+DeusEx.ScriptedPawn.Wandering:ContinueWander	replaced	ai.rs	Resume point used after a fall, a door or a hit; ours keeps its place in the state, so there is nothing to jump back to.
+DeusEx.ScriptedPawn.Wandering:ContinueFromDoor	replaced	ai.rs	Resume point after the pawn stops to open a door; ours resumes the same orders when door_wait_step ends.
+DeusEx.ScriptedPawn.Patrolling.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.Patrolling.HitWall	replaced	ai.rs	Bumping a wall checks whether it's a door to open (CheckOpenDoor); ours does that in check_open_door when the pawn walks into a mover.
+DeusEx.ScriptedPawn.Patrolling.AnimEnd	replaced	ai.rs	When an animation ends the pawn goes back to its waiting pose; our animation picker returns to the idle sequence by itself.
+DeusEx.ScriptedPawn.Patrolling:ContinuePatrol	replaced	ai.rs	Resume point used after a fall, a door or a hit; ours keeps its place in the state, so there is nothing to jump back to.
+DeusEx.ScriptedPawn.Patrolling:ContinueFromDoor	replaced	ai.rs	Resume point after the pawn stops to open a door; ours resumes the same orders when door_wait_step ends.
+DeusEx.ScriptedPawn.Seeking.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.Seeking.HitWall	replaced	ai.rs	Bumping a wall checks whether it's a door to open (CheckOpenDoor); ours does that in check_open_door when the pawn walks into a mover.
+DeusEx.ScriptedPawn.Seeking:ContinueSeek	replaced	ai.rs	Resume point used after a fall, a door or a hit; ours keeps its place in the state, so there is nothing to jump back to.
+DeusEx.ScriptedPawn.Seeking:ContinueFromDoor	replaced	ai.rs	Resume point after the pawn stops to open a door; ours resumes the same orders when door_wait_step ends.
+DeusEx.ScriptedPawn.Fleeing.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.Fleeing.HitWall	replaced	ai.rs	Bumping a wall checks whether it's a door to open (CheckOpenDoor); ours does that in check_open_door when the pawn walks into a mover.
+DeusEx.ScriptedPawn.Fleeing.AnimEnd	replaced	ai.rs	When an animation ends the pawn goes back to its waiting pose; our animation picker returns to the idle sequence by itself.
+DeusEx.ScriptedPawn.Fleeing:ContinueFlee	replaced	ai.rs	Resume point used after a fall, a door or a hit; ours keeps its place in the state, so there is nothing to jump back to.
+DeusEx.ScriptedPawn.Fleeing:ContinueFromDoor	replaced	ai.rs	Resume point after the pawn stops to open a door; ours resumes the same orders when door_wait_step ends.
+DeusEx.ScriptedPawn.Attacking.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.Attacking.HitWall	replaced	ai.rs	Bumping a wall checks whether it's a door to open (CheckOpenDoor); ours does that in check_open_door when the pawn walks into a mover.
+DeusEx.ScriptedPawn.Attacking:ContinueFromDoor	replaced	ai.rs	Resume point after the pawn stops to open a door; ours resumes the same orders when door_wait_step ends.
+DeusEx.ScriptedPawn.Alerting.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.Alerting.HitWall	replaced	ai.rs	Bumping a wall checks whether it's a door to open (CheckOpenDoor); ours does that in check_open_door when the pawn walks into a mover.
+DeusEx.ScriptedPawn.Alerting:ContinueAlert	replaced	ai.rs	Resume point used after a fall, a door or a hit; ours keeps its place in the state, so there is nothing to jump back to.
+DeusEx.ScriptedPawn.Alerting:ContinueFromDoor	replaced	ai.rs	Resume point after the pawn stops to open a door; ours resumes the same orders when door_wait_step ends.
+DeusEx.ScriptedPawn.Shadowing.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.Shadowing.HitWall	replaced	ai.rs	Bumping a wall checks whether it's a door to open (CheckOpenDoor); ours does that in check_open_door when the pawn walks into a mover.
+DeusEx.ScriptedPawn.Shadowing:ContinueShadow	replaced	ai.rs	Resume point used after a fall, a door or a hit; ours keeps its place in the state, so there is nothing to jump back to.
+DeusEx.ScriptedPawn.Shadowing:ContinueFromDoor	replaced	ai.rs	Resume point after the pawn stops to open a door; ours resumes the same orders when door_wait_step ends.
+DeusEx.ScriptedPawn.Following.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.Following.HitWall	replaced	ai.rs	Bumping a wall checks whether it's a door to open (CheckOpenDoor); ours does that in check_open_door when the pawn walks into a mover.
+DeusEx.ScriptedPawn.Following:ContinueFollow	replaced	ai.rs	Resume point used after a fall, a door or a hit; ours keeps its place in the state, so there is nothing to jump back to.
+DeusEx.ScriptedPawn.Following:ContinueFromDoor	replaced	ai.rs	Resume point after the pawn stops to open a door; ours resumes the same orders when door_wait_step ends.
+DeusEx.ScriptedPawn.WaitingFor.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.WaitingFor.HitWall	replaced	ai.rs	Bumping a wall checks whether it's a door to open (CheckOpenDoor); ours does that in check_open_door when the pawn walks into a mover.
+DeusEx.ScriptedPawn.WaitingFor:ContinueFollow	replaced	ai.rs	Resume point used after a fall, a door or a hit; ours keeps its place in the state, so there is nothing to jump back to.
+DeusEx.ScriptedPawn.WaitingFor:ContinueFromDoor	replaced	ai.rs	Resume point after the pawn stops to open a door; ours resumes the same orders when door_wait_step ends.
+DeusEx.ScriptedPawn.GoingTo.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.GoingTo.HitWall	replaced	ai.rs	Bumping a wall checks whether it's a door to open (CheckOpenDoor); ours does that in check_open_door when the pawn walks into a mover.
+DeusEx.ScriptedPawn.GoingTo:ContinueGo	replaced	ai.rs	Resume point used after a fall, a door or a hit; ours keeps its place in the state, so there is nothing to jump back to.
+DeusEx.ScriptedPawn.GoingTo:ContinueFromDoor	replaced	ai.rs	Resume point after the pawn stops to open a door; ours resumes the same orders when door_wait_step ends.
+DeusEx.ScriptedPawn.RunningTo.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.RunningTo.HitWall	replaced	ai.rs	Bumping a wall checks whether it's a door to open (CheckOpenDoor); ours does that in check_open_door when the pawn walks into a mover.
+DeusEx.ScriptedPawn.RunningTo:ContinueRun	replaced	ai.rs	Resume point used after a fall, a door or a hit; ours keeps its place in the state, so there is nothing to jump back to.
+DeusEx.ScriptedPawn.RunningTo:ContinueFromDoor	replaced	ai.rs	Resume point after the pawn stops to open a door; ours resumes the same orders when door_wait_step ends.
+DeusEx.ScriptedPawn.Burning.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.Burning.HitWall	replaced	ai.rs	Bumping a wall checks whether it's a door to open (CheckOpenDoor); ours does that in check_open_door when the pawn walks into a mover.
+DeusEx.ScriptedPawn.Burning:ContinueBurn	replaced	ai.rs	Resume point used after a fall, a door or a hit; ours keeps its place in the state, so there is nothing to jump back to.
+DeusEx.ScriptedPawn.Burning:ContinueFromDoor	replaced	ai.rs	Resume point after the pawn stops to open a door; ours resumes the same orders when door_wait_step ends.
+DeusEx.ScriptedPawn.AvoidingProjectiles.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.AvoidingProjectiles.HitWall	replaced	ai.rs	Bumping a wall checks whether it's a door to open (CheckOpenDoor); ours does that in check_open_door when the pawn walks into a mover.
+DeusEx.ScriptedPawn.AvoidingProjectiles.AnimEnd	replaced	ai.rs	When an animation ends the pawn goes back to its waiting pose; our animation picker returns to the idle sequence by itself.
+DeusEx.ScriptedPawn.AvoidingProjectiles:ContinueRun	replaced	ai.rs	Resume point used after a fall, a door or a hit; ours keeps its place in the state, so there is nothing to jump back to.
+DeusEx.ScriptedPawn.AvoidingProjectiles:ContinueFromDoor	replaced	ai.rs	Resume point after the pawn stops to open a door; ours resumes the same orders when door_wait_step ends.
+DeusEx.ScriptedPawn.AvoidingPawn.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.AvoidingPawn.HitWall	replaced	ai.rs	Bumping a wall checks whether it's a door to open (CheckOpenDoor); ours does that in check_open_door when the pawn walks into a mover.
+DeusEx.ScriptedPawn.AvoidingPawn:ContinueFromDoor	replaced	ai.rs	Resume point after the pawn stops to open a door; ours resumes the same orders when door_wait_step ends.
+DeusEx.ScriptedPawn.AvoidingPawn:ContinueAvoid	replaced	ai.rs	Resume point used after a fall, a door or a hit; ours keeps its place in the state, so there is nothing to jump back to.
+DeusEx.ScriptedPawn.BackingOff.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.BackingOff.HitWall	replaced	ai.rs	Bumping a wall checks whether it's a door to open (CheckOpenDoor); ours does that in check_open_door when the pawn walks into a mover.
+DeusEx.ScriptedPawn.BackingOff:ContinueRun	replaced	ai.rs	Resume point used after a fall, a door or a hit; ours keeps its place in the state, so there is nothing to jump back to.
+DeusEx.ScriptedPawn.BackingOff:ContinueFromDoor	replaced	ai.rs	Resume point after the pawn stops to open a door; ours resumes the same orders when door_wait_step ends.
+DeusEx.ScriptedPawn.OpeningDoor.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.OpeningDoor.AnimEnd	replaced	ai.rs	When an animation ends the pawn goes back to its waiting pose; our animation picker returns to the idle sequence by itself.
+DeusEx.ScriptedPawn.RubbingEyes.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.RubbingEyes.AnimEnd	replaced	ai.rs	When an animation ends the pawn goes back to its waiting pose; our animation picker returns to the idle sequence by itself.
+DeusEx.ScriptedPawn.Stunned.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.ScriptedPawn.Stunned.AnimEnd	replaced	ai.rs	When an animation ends the pawn goes back to its waiting pose; our animation picker returns to the idle sequence by itself.
+DeusEx.ScriptedPawn.FallingState.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.Animal.Eating.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.Animal.Eating.HitWall	replaced	ai.rs	Bumping a wall checks whether it's a door to open (CheckOpenDoor); ours does that in check_open_door when the pawn walks into a mover.
+DeusEx.Animal.Eating.AnimEnd	replaced	ai.rs	When an animation ends the pawn goes back to its waiting pose; our animation picker returns to the idle sequence by itself.
+DeusEx.Animal.Eating:ContinueEat	replaced	ai.rs	Resume point used after a fall, a door or a hit; ours keeps its place in the state, so there is nothing to jump back to.
+DeusEx.Animal.Eating:ContinueFromDoor	replaced	ai.rs	Resume point after the pawn stops to open a door; ours resumes the same orders when door_wait_step ends.
+DeusEx.CleanerBot.Wandering.SetFall	replaced	ai.rs	Starting to fall switches to the falling state and back to this one afterwards; ours keeps the state and lets the body fall in tick_body, then carries on.
+DeusEx.CleanerBot.Wandering.HitWall	replaced	ai.rs	Bumping a wall checks whether it's a door to open (CheckOpenDoor); ours does that in check_open_door when the pawn walks into a mover.
+DeusEx.CleanerBot.Wandering:ContinueWander	replaced	ai.rs	Resume point used after a fall, a door or a hit; ours keeps its place in the state, so there is nothing to jump back to.
+DeusEx.CleanerBot.Wandering:ContinueFromDoor	replaced	ai.rs	Resume point after the pawn stops to open a door; ours resumes the same orders when door_wait_step ends.
+DeusEx.MilitaryBot.BeginPlay	replaced	dx-level skincolor.rs	Picks the skin by SkinColor; our skincolor module reads every such class's choice from the player's own package at run time.
+DeusEx.SecurityBot2.BeginPlay	replaced	dx-level skincolor.rs	Picks the skin by SkinColor; our skincolor module reads every such class's choice from the player's own package at run time.
+DeusEx.SecurityBot3.BeginPlay	replaced	dx-level skincolor.rs	Picks the skin by SkinColor; our skincolor module reads every such class's choice from the player's own package at run time.
+DeusEx.MilitaryBot.PlayDisabled	replaced	ai.rs	Picks a shut-down pose; our animation picker plays the robot's disabled sequence.
+DeusEx.SecurityBot2.PlayDisabled	replaced	ai.rs	Picks a shut-down pose; our animation picker plays the robot's disabled sequence.
+DeusEx.Animal.PlayIdleSound	not needed		Empty in Animal; the creatures that cry override it (ours: Creature::cry).
+DeusEx.Animal.PlaySearchingSound	not needed		Empty in Animal.
+DeusEx.Animal.PlayScanningSound	not needed		Empty in Animal; the creatures that cry override it (ours: Creature::cry).
+DeusEx.Animal.PlayTargetAcquiredSound	not needed		Empty in Animal; the creatures that cry override it (ours: Creature::cry).
+DeusEx.Animal.PlayTargetLostSound	not needed		Empty in Animal.
+DeusEx.Animal.PlayGoingForAlarmSound	not needed		Empty in Animal.
+DeusEx.Animal.PlayOutOfAmmoSound	not needed		Empty in Animal.
+DeusEx.Animal.PlayCriticalDamageSound	not needed		Empty in Animal; the creatures that cry override it (ours: Creature::cry).
+DeusEx.Animal.PlayAreaSecureSound	not needed		Empty in Animal.
+DeusEx.MedicalBot.PostBeginPlay	not needed		Multiplayer refresh time and network relevance only.
+DeusEx.RepairBot.PostBeginPlay	not needed		Multiplayer charge numbers and network relevance only.
+DeusEx.ScriptedPawn.FallingState.AdjustJump	not needed		Jump planning left from Unreal; Deus Ex people never jump.
+DeusEx.ScriptedPawn.FallingState:Ducking	not needed		Part of the jump handling; Deus Ex people never jump.
+DeusEx.ScriptedPawn.FallingState.BeginState	replaced	ai.rs	Falling keeps the pawn's state in ours; the body falls under physics in tick_body and lands with fall damage.
+DeusEx.ScriptedPawn.FallingState.EndState	replaced	ai.rs	Nothing to undo: ours never leaves the pawn's own state to fall.
+DeusEx.ScriptedPawn.FallingState:Begin	replaced	ai.rs	The fall itself: tick_body moves a falling body by physics and waits for it to land (WaitForLanding).
+DeusEx.ScriptedPawn.FallingState:Landed	replaced	ai.rs	Landing: fall speed is turned into damage by the landing code in tick_body.
+DeusEx.ScriptedPawn.FallingState:FastLanded	replaced	ai.rs	A hard landing: the same landing code, with its damage.
+DeusEx.ScriptedPawn.FallingState:LongFall	replaced	ai.rs	A long drop: the body keeps falling under physics; landing damage covers the rest.
+DeusEx.ScriptedPawn.FallingState:Done	replaced	ai.rs	Back to its state: ours never left it.
+DeusEx.ScriptedPawn.FallingState:Splash	replaced	splash.rs	Falling into water: splash.rs makes the splash when the pawn's feet enter a water zone.
+DeusEx.ScriptedPawn.FallingState.ZoneChange	replaced	splash.rs	Entering water while falling; splash.rs handles the zone change.
+DeusEx.ScriptedPawn.FallingState.PlayFall	replaced	ai.rs	The falling pose; our animation picker plays the falling sequence while airborne.
+DeusEx.ScriptedPawn.FallingState.BaseChange	replaced	ai.rs	Landing on something: tick_body's landing handles the new floor.
+DeusEx.ScriptedPawn.StartUp.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.StartUp.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Paralyzed.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Paralyzed.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Idle.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Idle.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Standing.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Standing.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Dancing.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Dancing.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Sitting.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Sitting.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Wandering.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Wandering.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Patrolling.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Patrolling.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Fleeing.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Attacking.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Attacking.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Alerting.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Alerting.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Following.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Following.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.WaitingFor.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.WaitingFor.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.GoingTo.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.GoingTo.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.RunningTo.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.RunningTo.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Burning.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Burning.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.AvoidingProjectiles.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.AvoidingProjectiles.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.AvoidingPawn.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.AvoidingPawn.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.BackingOff.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.BackingOff.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.OpeningDoor.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.OpeningDoor.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.TakingHit.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.TakingHit.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.RubbingEyes.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.RubbingEyes.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Stunned.BeginState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.Stunned.EndState	replaced	ai.rs	State entry / exit bookkeeping: standing up from a seat, drawing or holstering the weapon (SetupWeapon), the reactions this state listens for (imsim-core reactions), whether it can be talked to, the stuck watchdog (EnableCheckDestLoc) and the far-away sleep (bStasis); ours sets these where the state begins and reads them per state.
+DeusEx.ScriptedPawn.RunningTo.Bump	replaced	ai.rs	Reaching (bumping or touching) the actor it was sent to counts as arriving; ours ends the leg by distance to the order actor in the same orders code.
+DeusEx.ScriptedPawn.RunningTo.Touch	replaced	ai.rs	Reaching (bumping or touching) the actor it was sent to counts as arriving; ours ends the leg by distance to the order actor in the same orders code.
+DeusEx.ScriptedPawn.RunningTo:Begin	replaced	ai.rs	The walk / run to the order actor and the wait there; ours does it in this order's orders function.
+DeusEx.ScriptedPawn.RunningTo:Pause	replaced	ai.rs	The walk / run to the order actor and the wait there; ours does it in this order's orders function.
+DeusEx.ScriptedPawn.GoingTo.Bump	replaced	ai.rs	Reaching (bumping or touching) the actor it was sent to counts as arriving; ours ends the leg by distance to the order actor in the same orders code.
+DeusEx.ScriptedPawn.GoingTo.Touch	replaced	ai.rs	Reaching (bumping or touching) the actor it was sent to counts as arriving; ours ends the leg by distance to the order actor in the same orders code.
+DeusEx.ScriptedPawn.GoingTo:Begin	replaced	ai.rs	The walk / run to the order actor and the wait there; ours does it in this order's orders function.
+DeusEx.ScriptedPawn.GoingTo:Pause	replaced	ai.rs	The walk / run to the order actor and the wait there; ours does it in this order's orders function.
+DeusEx.ScriptedPawn.WaitingFor.Bump	replaced	ai.rs	Reaching (bumping or touching) the actor it was sent to counts as arriving; ours ends the leg by distance to the order actor in the same orders code.
+DeusEx.ScriptedPawn.WaitingFor.Touch	replaced	ai.rs	Reaching (bumping or touching) the actor it was sent to counts as arriving; ours ends the leg by distance to the order actor in the same orders code.
+DeusEx.ScriptedPawn.WaitingFor:Begin	replaced	ai.rs	The walk / run to the order actor and the wait there; ours does it in this order's orders function.
+DeusEx.ScriptedPawn.WaitingFor:Pause	replaced	ai.rs	The walk / run to the order actor and the wait there; ours does it in this order's orders function.
+DeusEx.ScriptedPawn.Wandering.Bump	replaced	ai.rs	Bumped by another pawn: step aside (AvoidingPawn) when it accepts bumps; ours steers round people in steer_round and startle_check.
+DeusEx.ScriptedPawn.Shadowing.Bump	replaced	ai.rs	Bumped by another pawn: step aside (AvoidingPawn) when it accepts bumps; ours steers round people in steer_round and startle_check.
+DeusEx.ScriptedPawn.Alerting.Bump	replaced	ai.rs	Bumped by another pawn: step aside (AvoidingPawn) when it accepts bumps; ours steers round people in steer_round and startle_check.
+DeusEx.ScriptedPawn.Sitting.Bump	replaced	ai.rs	Bumped by another pawn: step aside (AvoidingPawn) when it accepts bumps; ours steers round people in steer_round and startle_check.
+DeusEx.ScriptedPawn.Wandering:Begin	replaced	ai.rs	orders_wander.
+DeusEx.ScriptedPawn.Wandering:WanderInternal	replaced	ai.rs	orders_wander picks the next wander point.
+DeusEx.ScriptedPawn.Standing:Begin	replaced	ai.rs	Standing orders: hold home position and facing (do_orders Standing).
+DeusEx.ScriptedPawn.Standing:DoNothing	replaced	ai.rs	Standing orders idle.
+DeusEx.ScriptedPawn.Standing.Tick	replaced	ai.rs	Standing: the per-frame idle checks run in our npc_system.
+DeusEx.ScriptedPawn.Patrolling:Begin	replaced	ai.rs	orders_patrol.
+DeusEx.ScriptedPawn.Following:Begin	replaced	ai.rs	orders_following.
+DeusEx.ScriptedPawn.Idle:Begin	replaced	ai.rs	Idle orders stand still (parsed as Standing).
+DeusEx.ScriptedPawn.Idle:Idle	replaced	ai.rs	Idle orders stand still (parsed as Standing).
+DeusEx.ScriptedPawn.Paralyzed:Begin	replaced	ai.rs	Paralyzed orders stand still (parsed as Standing).
+DeusEx.ScriptedPawn.StartUp:Start	replaced	ai.rs	The first tick: ours builds the pawn and follows its orders straight away (lazy_init).
+DeusEx.ScriptedPawn.StartUp.Tick	replaced	ai.rs	The first tick: ours builds the pawn and follows its orders straight away (lazy_init).
+DeusEx.ScriptedPawn.HandlingEnemy:Begin	replaced	ai.rs	Passes straight on to the attack decision; ours goes there directly (handle_enemy).
+DeusEx.ScriptedPawn.Shadowing.AnimEnd	replaced	ai.rs	Back to the waiting pose; our animation picker does it.
+DeusEx.ScriptedPawn.OpeningDoor:Begin	replaced	ai.rs	door_wait_step.
+DeusEx.ScriptedPawn.OpeningDoor.HitWall	replaced	ai.rs	door_wait_step backs off a door that swings into it.
+DeusEx.ScriptedPawn.OpeningDoor.FocusDirection	replaced	ai.rs	door_wait_step faces the door.
+DeusEx.ScriptedPawn.Burning:Begin	replaced	ai.rs	burning_state.
+DeusEx.ScriptedPawn.Burning:NewEnemy	replaced	ai.rs	burning_state keeps running for water or away.
+DeusEx.ScriptedPawn.RubbingEyes:Begin	replaced	ai.rs	The RubbingEyes state's animation and timer in act_state.
+DeusEx.ScriptedPawn.RubbingEyes.TakeDamage	replaced	ai.rs	Hits while rubbing its eyes are still taken (apply_hits); no new reaction.
+DeusEx.ScriptedPawn.Stunned.TakeDamage	replaced	ai.rs	Hits while stunned are taken (apply_hits) at the stunned multiplier.
+DeusEx.ScriptedPawn.TakingHit.Landed	replaced	ai.rs	Landing while flinching: tick_body's landing.
+DeusEx.ScriptedPawn.FallingState:PlayFall	replaced	ai.rs	The falling pose (animate_pawn, ScriptedPawn.PlayFalling).
+DeusEx.Animal.RubbingEyes:Begin	replaced	ai.rs	Animals rubbing their eyes: the same RubbingEyes handling.
+DeusEx.ScriptedPawn.BackingOff.PickDestination	replaced	ai.rs	Two pawns stuck nose to nose: one backs off to a random nearby spot and waits. Deviation: ours steers round the other pawn in steer_round instead of a separate back-off state.
+DeusEx.ScriptedPawn.BackingOff.HandleTurn	replaced	ai.rs	Two pawns stuck nose to nose: one backs off to a random nearby spot and waits. Deviation: ours steers round the other pawn in steer_round instead of a separate back-off state.
+DeusEx.ScriptedPawn.BackingOff:Begin	replaced	ai.rs	Part of backing off from a blocking pawn; deviation: ours steers round it in steer_round.
+DeusEx.ScriptedPawn.BackingOff:MoveAway	replaced	ai.rs	Part of backing off from a blocking pawn; deviation: ours steers round it in steer_round.
+DeusEx.ScriptedPawn.BackingOff:Pause	replaced	ai.rs	Part of backing off from a blocking pawn; deviation: ours steers round it in steer_round.
+DeusEx.ScriptedPawn.BackingOff:Done	replaced	ai.rs	Part of backing off from a blocking pawn; deviation: ours steers round it in steer_round.
+DeusEx.ScriptedPawn.BackOff	replaced	ai.rs	Starts backing off; ours steers round the blocker (steer_round).
+DeusEx.ScriptedPawn.SetState	replaced	ai.rs	Next-state bookkeeping (where to return after a transient state); ours returns to the pawn's orders when a transient state ends.
+DeusEx.ScriptedPawn.SetNextState	replaced	ai.rs	Next-state bookkeeping; ours returns to the pawn's orders when a transient state ends.
+DeusEx.ScriptedPawn.ClearNextState	replaced	ai.rs	Next-state bookkeeping; ours returns to the pawn's orders when a transient state ends.
+DeusEx.ScriptedPawn.HasNextState	replaced	ai.rs	Next-state bookkeeping; ours returns to the pawn's orders when a transient state ends.
+DeusEx.ScriptedPawn.GotoNextState	replaced	ai.rs	Next-state bookkeeping; ours returns to the pawn's orders when a transient state ends.
+DeusEx.ScriptedPawn.StartFalling	replaced	ai.rs	Starting a fall from a state: ours lets physics fall the body without leaving the state.
+DeusEx.ScriptedPawn.SetFall	replaced	ai.rs	Ours keeps the state while the body falls.
+DeusEx.ScriptedPawn.Falling	replaced	ai.rs	Engine event when walking off a ledge; tick_body's physics takes over.
+DeusEx.ScriptedPawn.LongFall	replaced	ai.rs	Engine event for a long drop; tick_body's physics and landing damage.
+DeusEx.ScriptedPawn.EnableShadow	replaced	ai.rs	The blob shadow; shadows.rs draws one under each pawn.
+DeusEx.ScriptedPawn.CreateShadow	replaced	ai.rs	The blob shadow; shadows.rs.
+DeusEx.ScriptedPawn.KillShadow	replaced	ai.rs	The blob shadow removed with the pawn; shadows.rs.
+DeusEx.ScriptedPawn.EnableCloak	not needed	ai.rs	No pawn in the game has bHasCloak set (class defaults or maps), so cloaking never happens.
+DeusEx.ScriptedPawn.PostPostBeginPlay	replaced	ai.rs	Start-up hookup (alliances, orders); ours does it in Npc::new and lazy_init.
+DeusEx.ScriptedPawn.Destroyed	replaced	ai.rs	Clean-up when the pawn goes; ours despawns the entity and zeroes its blocker.
+DeusEx.ScriptedPawn.ClearHomeBase	replaced	ai.rs	Home base reset; ours keeps npc.home / home_extent and clears them with the orders.
+DeusEx.ScriptedPawn.GetDefaultCollisionHeight	replaced	ai.rs	Ours keeps stand_height from the class defaults.
+DeusEx.ScriptedPawn.EnableCollision	replaced	ai.rs	Collision on / off for out-of-world pawns; ours zeroes the blocker (OutOfWorld).
+DeusEx.ScriptedPawn.IsPointInCylinder	replaced	ai.rs	A point-in-cylinder test; ours has the same test in its geometry helpers.
+DeusEx.ScriptedPawn.LoopAnimPivot	replaced	ai.rs	Animation helper; our animation picker / set_anim.
+DeusEx.ScriptedPawn.TweenAnimPivot	replaced	ai.rs	Animation helper; our animation picker / set_anim.
+DeusEx.ScriptedPawn.StopBlendAnims	replaced	ai.rs	Animation helper; ours has no blended head/torso channels on vertex meshes.
+DeusEx.ScriptedPawn.ShouldPlayTurn	replaced	ai.rs	Animation choice; our animation picker.
+DeusEx.ScriptedPawn.ShouldPlayWalk	replaced	ai.rs	Animation choice (walk vs run by speed); our animation picker.
+DeusEx.ScriptedPawn.PlayBodyThud	not needed	ai.rs	Empty in ScriptedPawn.
+DeusEx.ScriptedPawn.Gasp	not needed	ai.rs	Empty in ScriptedPawn.
+DeusEx.ScriptedPawn.PlayChallenge	not needed	ai.rs	Empty in ScriptedPawn.
+DeusEx.ScriptedPawn.SetMovementPhysics	replaced	ai.rs	Walking vs swimming physics by zone; ours sets the body's physics in tick_body.
+DeusEx.ScriptedPawn.PreSetMovement	replaced	ai.rs	Movement abilities (can swim, open doors) from class defaults; ours reads them in Npc::new.
+DeusEx.ScriptedPawn.ChangedWeapon	not needed	ai.rs	Empty.
+DeusEx.ScriptedPawn.EncroachedBy	not needed	ai.rs	Leftover from Unreal (telefrag); nothing in single player triggers it.
+DeusEx.ScriptedPawn.JumpOffPawn	not needed	ai.rs	Deus Ex people never jump.
+DeusEx.ScriptedPawn.CheckWaterJump	not needed	ai.rs	Deus Ex people never jump.
+DeusEx.ScriptedPawn.JumpOutOfWater	not needed	ai.rs	Deus Ex people never jump.
+DeusEx.ScriptedPawn.HearNoise	not needed	ai.rs	Empty; Deus Ex uses AI events instead (hear_noises).
+DeusEx.ScriptedPawn.SeePlayer	not needed	ai.rs	Empty; Deus Ex uses AI events instead (sight_check).
+DeusEx.ScriptedPawn.Trigger	not needed	ai.rs	Empty in ScriptedPawn.
+DeusEx.ScriptedPawn.GetSwimPivot	not needed	ai.rs	Animation pivot for swimming poses.
+DeusEx.ScriptedPawn.BaseChange	replaced	ai.rs	Landing on something: tick_body's landing.
+DeusEx.ScriptedPawn.Killed	replaced	ai.rs	Kill notification; ours handles kills in pawn_died and the takedown log.
+DeusEx.Animal.GetSwimPivot	not needed		Animation pivot for swimming poses.
+DeusEx.Karkian.GetSwimPivot	not needed		Animation pivot for swimming poses.
+DeusEx.Greasel.GetSwimPivot	not needed		Animation pivot for swimming poses.
+DeusEx.Karkian.PlayRoarSound	not needed		Nothing in the game calls it.
+DeusEx.Karkian.ReactToInjury	replaced	ai.rs	Being hurt keeps a Karkian aggressive for ten seconds, which only stops it choosing food over a fight; ours only eats when calm, so the result is the same.
+DeusEx.Robot.IsImmobile	not needed		Only the bots' multiplayer start-up asks it.
+DeusEx.Robot.Destroyed	replaced	ai.rs	Clean-up when a robot goes (its spark stream ends with it, ours times out); ours despawns it and zeroes its blocker.
+DeusEx.ScriptedPawn.Dying.BeginState	replaced	ai.rs	Death: pawn_died plays the death animation by hit side, drops what it should, sets the _Dead / _Unconscious flags and later swaps in the body.
+DeusEx.ScriptedPawn.Dying.Tick	replaced	ai.rs	The body sliding with its fall (death_slide in the dead pawn's tick).
+DeusEx.ScriptedPawn.Dying.Landed	replaced	ai.rs	A dying pawn landing: tick_body's landing.
+Engine.Pawn.Dying.BeginState	replaced	ai.rs	Overridden by ScriptedPawn's Dying (pawn_died) and the player's death (death.rs).
+Engine.Pawn.Dying.TakeDamage	replaced	ai.rs	Hits on the dying are ignored in ours (the dead pawn's tick drops them); explosions still gib bodies.
+Engine.Pawn.Dying.Timer	replaced	ai.rs	The carcass swap: ours replaces the dying pawn with its body when the death animation ends.
+Engine.Pawn.Dying.Landed	replaced	ai.rs	tick_body's landing.
+Engine.Pawn.GameEnded.BeginState	not needed		Unreal Tournament match end.
+DeusEx.ScriptedPawn.AvoidingPawn:Begin	replaced	ai.rs	startle_check: stepping clear of a pawn heading its way.
+DeusEx.ScriptedPawn.AvoidingPawn:Pause	replaced	ai.rs	startle_check: the short wait once clear.
+DeusEx.ScriptedPawn.AvoidingPawn:Done	replaced	ai.rs	startle_check: back to its orders.
+DeusEx.ScriptedPawn.Attacking.IsHandToHand	replaced	ai.rs	Whether the weapon in hand is a melee one: WeaponStats.hand_to_hand.
+DeusEx.ScriptedPawn.Attacking.Reloading	replaced	ai.rs	Reloading during an attack: reload_timer in attack_classic (fire waits, cover-to-reload with Smarter AI).
+DeusEx.ScriptedPawn.Alerting.Tick	replaced	ai.rs	alerting_state runs each frame.
+DeusEx.CleanerBot.Wandering.Bump	replaced	ai.rs	Bumped while cleaning: it gets out of the way (startle_check / AvoidingPawn).
+DeusEx.CleanerBot.Wandering.BeginState	replaced	ai.rs	orders_cleaner_wander takes over.
+DeusEx.CleanerBot.Wandering.EndState	replaced	ai.rs	Nothing to undo in ours.
+DeusEx.ScriptedPawn.Fleeing.InSeat	replaced	ai.rs	Whether it's sitting where a seat is; ours keeps Npc.seat and stands it up before fleeing.
+DeusEx.ScriptedPawn.Sitting.Tick	replaced	ai.rs	A seated pawn stays fixed to its seat each frame (Npc.seat: the seat's blocker and offset), so it rides a seat that moves.
+DeusEx.ScriptedPawn.Sitting.SitPosition	replaced	ai.rs	Where on the seat it sits: the slot's sitPoint turned by the seat (slot_dist / sit_down), raised by the sitting collision height.
+DeusEx.ScriptedPawn.Sitting.IsIntersectingSeat	replaced	ai.rs	Whether it overlaps its seat; ours places it on the seat directly.
+DeusEx.ScriptedPawn.Sitting.FollowSeatFallbackOrders	replaced	ai.rs	The seat it wanted is no good: try another seat, else its fallback orders; ours takes the nearest free seat slot, else stands.
+DeusEx.ScriptedPawn.Sitting:Begin	replaced	ai.rs	Walking to the seat and sitting down: sit_down and the Sitting orders.
+DeusEx.ScriptedPawn.Sitting.HitWall	replaced	ai.rs	Bumping a door on the way to the seat: check_open_door.
+DeusEx.ScriptedPawn.Sitting.HandleTurn	replaced	ai.rs	Meeting another pawn on the way to the seat: steer_round.
+DeusEx.ScriptedPawn.GetNextWaypoint	replaced	ai.rs	Next point on the path: our route (plan_route / follow) hands out the next nav point.
+DeusEx.ScriptedPawn.GetNextVector	replaced	ai.rs	Where to step next on the way: follow() steers along the route, straight when the line is clear.
+DeusEx.ScriptedPawn.FindOrderActor	replaced	ai.rs	The actor named by the order tag; ours resolves it into Npc.order_goal in set_orders.
+DeusEx.ScriptedPawn.InstigatorToPawn	replaced	ai.rs	Who to blame for a hit (a projectile's or decoration's instigator); ours carries the attacker as a Target on each hit.
+DeusEx.ScriptedPawn.SetDistress	replaced	ai.rs	A hurt pawn calls for help (the Distress AI event friends answer). Deviation: ours sends Distress with gunfire near friends rather than from a timer on the hurt pawn.
+DeusEx.ScriptedPawn.SetDistressTimer	replaced	ai.rs	How long the call for help lasts. Deviation: ours has no separate distress timer (see SetDistress).
+DeusEx.ScriptedPawn.StopPoison	replaced	ai.rs	Poison ends; Afflictions stops ticking for a dead pawn (its tick only runs for the living).
+DeusEx.ScriptedPawn.TryLocation	replaced	ai.rs	Testing a spot to flee or step to (reachable, not dangerous, near home when defending it); ours uses direction_reachable_v and the danger list.
+DeusEx.ScriptedPawn.SetAttackAngle	replaced	ai.rs	Choosing an angle to attack from where it can shoot; ours picks firing positions in pick_destination / smart_combat_move with ai_can_shoot.
+DeusEx.ScriptedPawn.ShouldBeStartled	replaced	ai.rs	Whether a bump startles it; startle_check.
+DeusEx.ScriptedPawn.PlayScanningSound	replaced	ai.rs	The looking-round bark at patrol pauses: BarkMode::Scanning in barks().
+DeusEx.ScriptedPawn.UpdateStanding	replaced	ai.rs	Easing up out of a seat to full height; ours stands up through the crouch resize (stand_up).
+DeusEx.ScriptedPawn.StopStanding	replaced	ai.rs	End of standing up; stand_up.
+DeusEx.ScriptedPawn.SetWeapon	replaced	ai.rs	Switching the weapon in hand (put the old one down, bring the new one up); switch_to_best_weapon swaps it and rebuilds the held model.
+DeusEx.ScriptedPawn.GetStyleTexture	not needed		Translucent skins for cloaking, and no pawn ever cloaks.
+DeusEx.ScriptedPawn.SetSkinStyle	not needed		Translucent skins for cloaking, and no pawn ever cloaks.
+DeusEx.ScriptedPawn.ResetSkinStyle	not needed		Translucent skins for cloaking, and no pawn ever cloaks.
+DeusEx.ScriptedPawn.PlayTurnHead	replaced	consys.rs, skeletal.rs	Turning the head toward someone; the conversation look and the skeletal look layer.
+DeusEx.ScriptedPawn.EnterConversationState	replaced	consys.rs	Going into a conversation: consys marks the pawn conversing (Npc.in_con) and holds it.
+DeusEx.ScriptedPawn.EndConversation	replaced	consys.rs	Leaving a conversation: the hold ends and held orders apply (Npc.conv_orders).
+DeusEx.ScriptedPawn.Conversation.EndState	replaced	ai.rs	The conversation ends: back to its orders, held orders applied.
+DeusEx.ScriptedPawn.Conversation.LoopHeadConvoAnim	replaced	actors.rs	Speaking animation during conversations (lip sync and gestures).
+DeusEx.ScriptedPawn.FirstPersonConversation.BeginState	replaced	consys.rs	First-person conversations (barks and infolink-style talk): consys plays them with the pawn holding still and facing the player.
+DeusEx.ScriptedPawn.FirstPersonConversation.EndState	replaced	consys.rs	First-person conversation over (or aborted when the pawn turns hostile): back to its orders.
+DeusEx.ScriptedPawn.FirstPersonConversation:Begin	replaced	consys.rs	Holding still and facing the player while it speaks.
+DeusEx.ScriptedPawn.FirstPersonConversation.LoopHeadConvoAnim	replaced	actors.rs	Speaking animation (lip sync and gestures).
+DeusEx.CleanerBot.Wandering:GoHome	replaced	ai.rs	The start of a cleaning leg (walking pose, wait to be on the floor); orders_cleaner_wander starts its legs the same way. Nothing jumps here.
+DeusEx.LaserTrigger.Touch	not needed		Lasers aren't set off by touch; it only passes on to the base class.
+DeusEx.BeamTrigger.Touch	not needed		Beams aren't set off by touch; it only passes on to the base class.
+DeusEx.SenseTrigger.Touch	not needed		No map places a SenseTrigger.
+DeusEx.Mission00.PreTravel	not needed		Only passes on to MissionScript.PreTravel (ours: pre_travel_current).
+DeusEx.Mission01.PreTravel	not needed		Only passes on to MissionScript.PreTravel (ours: pre_travel_current).
+DeusEx.Mission11.FirstFrame	not needed		Only passes on to MissionScript.FirstFrame.
+DeusEx.CageLight.BeginPlay	replaced	dx-level skincolor.rs	Picks the cage's skin by SkinColor; the skincolor module reads it from the player's own package.
+DeusEx.CageLight.PostBeginPlay	replaced	dynlight.rs	Starts on or off; ours lights it from the map's light settings.
+DeusEx.Ammo10mm.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.Ammo762mm.SimUseAmmo	not needed		Multiplayer only.
+DeusEx.AmmoDart.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.AmmoShell.SimUseAmmo	not needed		Multiplayer only.
+DeusEx.AmmoShuriken.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.AugAqualung.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.AugBallistic.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.AugCloak.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.AugCombat.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.AugDefense.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.AugDrone.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.AugEMP.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.AugEnviro.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.AugHealing.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.AugMuscle.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.AugPower.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.AugRadarTrans.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.AugShield.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.AugSpeed.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.AugStealth.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.AugTarget.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.AugVision.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.BioelectricCell.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.BioelectricCell.PostBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.BioelectricCell.TestMPBeltSpot	not needed		Multiplayer only.
+DeusEx.DeusExAmmo.PostBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.Lockpick.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.Lockpick.TestMPBeltSpot	not needed		Multiplayer only.
+DeusEx.MedKit.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.MedKit.TestMPBeltSpot	not needed		Multiplayer only.
+DeusEx.Multitool.TestMPBeltSpot	not needed		Multiplayer only.
+DeusEx.Multitool.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.NanoKeyRing.GiveClientKey	not needed		Multiplayer only.
+DeusEx.NanoKeyRing.RemoveClientKey	not needed		Multiplayer only.
+DeusEx.NanoKeyRing.ClientRemoveAllKeys	not needed		Multiplayer only.
+DeusEx.Skill.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.SkillComputer.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.SkillDemolition.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.SkillEnviro.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.SkillLockpicking.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.SkillMedicine.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.SkillSwimming.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.SkillTech.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.SkillWeaponHeavy.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.SkillWeaponLowTech.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.SkillWeaponRifle.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.SkilledTool.PreBeginPlay	not needed		Sets multiplayer numbers only (NetMode check); single player keeps the class defaults.
+DeusEx.AugAqualung.Deactivate	replaced	abilities.rs	Switching off: breath time back to normal (swim.rs reads the aug only while it is on).
+DeusEx.AugAqualung.Active:Begin	replaced	abilities.rs	Turning the aug on (its sound and loop); our toggle plays them and the aug's own system reads it while active.
+DeusEx.AugBallistic.Deactivate	replaced	abilities.rs	Switching off: only the shared switch-off (its sound, energy use stops).
+DeusEx.AugBallistic.Active:Begin	replaced	abilities.rs	Turning the aug on (its sound and loop); our toggle plays them and the aug's own system reads it while active.
+DeusEx.AugCloak.GetEnergyRate	replaced	imsim-core augs.rs	Energy use (scaled by level for this aug); Aug::energy_rate.
+DeusEx.AugCombat.Deactivate	replaced	abilities.rs	Switching off: only the shared switch-off (its sound, energy use stops).
+DeusEx.AugCombat.Active:Begin	replaced	abilities.rs	Turning the aug on (its sound and loop); our toggle plays them and the aug's own system reads it while active.
+DeusEx.AugDatalink.Deactivate	replaced	abilities.rs	Switching off: only the shared switch-off (its sound, energy use stops).
+DeusEx.AugDatalink.Active:Begin	replaced	abilities.rs	Turning the aug on (its sound and loop); our toggle plays them and the aug's own system reads it while active.
+DeusEx.AugEMP.Deactivate	replaced	abilities.rs	Switching off: only the shared switch-off (its sound, energy use stops).
+DeusEx.AugEMP.Active:Begin	replaced	abilities.rs	Turning the aug on (its sound and loop); our toggle plays them and the aug's own system reads it while active.
+DeusEx.AugEnviro.Deactivate	replaced	abilities.rs	Switching off: only the shared switch-off (its sound, energy use stops).
+DeusEx.AugEnviro.Active:Begin	replaced	abilities.rs	Turning the aug on (its sound and loop); our toggle plays them and the aug's own system reads it while active.
+DeusEx.AugIFF.Deactivate	replaced	abilities.rs	Switching off: only the shared switch-off (its sound, energy use stops).
+DeusEx.AugIFF.Active:Begin	replaced	abilities.rs	Turning the aug on (its sound and loop); our toggle plays them and the aug's own system reads it while active.
+DeusEx.AugLight.Deactivate	replaced	abilities.rs	Switching off: the beam and glow removed (dynlight reads the aug only while it is on).
+DeusEx.AugLight.Active:Begin	replaced	abilities.rs	Turning the aug on (its sound and loop); our toggle plays them and the aug's own system reads it while active.
+DeusEx.AugMuscle.Active:Begin	replaced	abilities.rs	Turning the aug on (its sound and loop); our toggle plays them and the aug's own system reads it while active.
+DeusEx.AugPower.Deactivate	replaced	abilities.rs	Switching off: only the shared switch-off (its sound, energy use stops).
+DeusEx.AugPower.Active:Begin	replaced	abilities.rs	Turning the aug on (its sound and loop); our toggle plays them and the aug's own system reads it while active.
+DeusEx.AugRadarTrans.Deactivate	replaced	abilities.rs	Switching off: only the shared switch-off (its sound, energy use stops).
+DeusEx.AugRadarTrans.GetEnergyRate	replaced	imsim-core augs.rs	Energy use (scaled by level for this aug); Aug::energy_rate.
+DeusEx.AugRadarTrans.Active:Begin	replaced	abilities.rs	Turning the aug on (its sound and loop); our toggle plays them and the aug's own system reads it while active.
+DeusEx.AugShield.Deactivate	replaced	abilities.rs	Switching off: only the shared switch-off (its sound, energy use stops).
+DeusEx.AugShield.Active:Begin	replaced	abilities.rs	Turning the aug on (its sound and loop); our toggle plays them and the aug's own system reads it while active.
+DeusEx.AugSpeed.Deactivate	replaced	abilities.rs	Switching off: run speed and jump back to normal (ours reads the aug only while it is on).
+DeusEx.AugSpeed.Active:Begin	replaced	abilities.rs	Turning the aug on (its sound and loop); our toggle plays them and the aug's own system reads it while active.
+DeusEx.AugStealth.Deactivate	replaced	abilities.rs	Switching off: footsteps loud again (stealth.rs reads the aug only while it is on).
+DeusEx.AugStealth.Active:Begin	replaced	abilities.rs	Turning the aug on (its sound and loop); our toggle plays them and the aug's own system reads it while active.
+DeusEx.AugTarget.Deactivate	replaced	abilities.rs	Switching off: the targeting window closed (augdisplay reads the aug only while it is on).
+DeusEx.AugTarget.Active:Begin	replaced	abilities.rs	Turning the aug on (its sound and loop); our toggle plays them and the aug's own system reads it while active.
+DeusEx.AugVision.Deactivate	replaced	abilities.rs	Switching off: the vision mode switched off (augdisplay reads the aug only while it is on).
+DeusEx.AugVision.Active:Begin	replaced	abilities.rs	Turning the aug on (its sound and loop); our toggle plays them and the aug's own system reads it while active.
+DeusEx.Augmentation.Active:Begin	replaced	abilities.rs	Turning the aug on (its sound and loop); our toggle plays them and the aug's own system reads it while active.

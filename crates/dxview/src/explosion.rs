@@ -554,6 +554,8 @@ pub fn explosion_system(
         if x.timer > 0.0 {
             continue;
         }
+        // Exploding: every step a ring of 2 x Damage / steps out to blastRadius x step / steps (five steps here).
+        // uc: DeusExProjectile.Exploding.DamageRing, DeusExProjectile.Exploding.Timer, DeusExProjectile.Exploding:Begin
         x.timer = 0.05;
         x.ring += 1;
         let b = x.boom.clone();
@@ -612,6 +614,17 @@ pub fn explosion_system(
                     attacker_pos: b.pos,
                     world: b.world,
                 });
+                // The blast shoves them away from its centre, weaker toward its edge: a projectile's 10000, a
+                // thrown grenade's 50000 (their MomentumTransfer). Deviation: other blasts (barrels, robots) push
+                // nobody yet.
+                let shove = match (b.damage_type, b.fx) {
+                    ("Exploded", 1) => 10000.0,
+                    ("Exploded", 2) => 50000.0,
+                    _ => 0.0,
+                };
+                if shove > 0.0 {
+                    crate::damage::push(i, dir * shove * scale as f64);
+                }
             } else {
                 deco_hits.0.push(crate::destruct::DecoHit {
                     blocker: i,

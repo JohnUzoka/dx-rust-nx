@@ -49,6 +49,7 @@ impl World<'_> {
         })
     }
 
+    // native: Actor.FastTrace
     pub fn sight(&self, start: DVec3, end: DVec3, extent: DVec3) -> Hit {
         let mut from = start;
         for _ in 0..4 {
@@ -70,6 +71,9 @@ impl World<'_> {
 }
 
 impl CollisionWorld for World<'_> {
+    // native: Actor.Trace
+    // native: Actor.Move
+    // native: Actor.SetLocation
     fn trace(&self, start: DVec3, end: DVec3, extent: DVec3) -> Hit {
         let h = self.level.collision.trace(start, end, extent);
         let mut best = Hit {
@@ -296,6 +300,7 @@ pub struct Animated {
     pub shown: Option<(usize, usize, f32)>,
     pub shown_t: f32,
     /// Blending from an earlier pose into the new sequence's first frame (UE1 TweenTime): (from pose, elapsed, length).
+    // native: Actor.TweenAnim
     pub tween: Option<((usize, usize, f32), f32, f32)>,
     /// Pawn.LipSynch's blend channels (mouth shapes, blinks), layered over the body pose.
     pub face: Face,
@@ -702,6 +707,7 @@ pub fn spawn_mesh_actors(
                 radius: f("CollisionRadius").max(1.0),
                 height: f("CollisionHeight").max(1.0),
                 landed_vz: None,
+                edge_hops: 0,
             };
             if let Some(b) = blocker {
                 blockers.deco.insert(b, parent);

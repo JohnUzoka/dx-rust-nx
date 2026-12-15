@@ -74,6 +74,10 @@ pub struct Projectile {
     pub ownerless: bool,
     pub life: f32,
     pub stuck: bool,
+    /// What frobbing it stuck in a wall gives back: (class, a weapon rather than ammo) - see `grab`.
+    pub grab: Option<(String, bool)>,
+    /// The scorch its explosion leaves (ExplosionDecal's texture).
+    pub decal: Option<String>,
     pub stick: bool,
     /// Gas clouds (Cloud: TearGas, PoisonGas): a growing, fading sprite that hurts everything in `radius` it can see.
     pub cloud: Option<CloudFx>,
@@ -140,6 +144,8 @@ impl Projectile {
 }
 
 impl Projectile {
+    /// Its ImpactSound at volume 2, heard out to four times its blast radius (at least 1024).
+    /// uc: DeusExProjectile.PlayImpactSound
     fn impact(&self, at: DVec3) {
         // Legendary Incendiary: a fire left where it lands (TNMProjectile.SpawnEffects).
         if crate::legendary::has(self.legendary, crate::legendary::att::INCENDIARY) {
@@ -215,6 +221,9 @@ fn yaw_pitch(dir: DVec3) -> [i32; 3] {
 
 /// Spawn the queued projectiles (class defaults: speed, Damage, DamageType, Mesh, DrawScale, LifeSpan).
 #[allow(clippy::too_many_arguments)]
+/// A projectile leaves at its Speed along its aim, playing its SpawnSound (Flying.BeginState); a dangerous one is a
+/// 'Projectile' event pawns can see and dodge (PostBeginPlay with bEmitDanger: see ai react_projectiles).
+/// uc: DeusExProjectile.Flying.BeginState, DeusExProjectile.PostBeginPlay
 pub fn launch_system(
     mut commands: Commands,
     mut launches: ResMut<Launches>,
@@ -557,6 +566,21 @@ pub fn launch_system(
             legendary: l.legendary,
             life: l.life.unwrap_or(f("LifeSpan", 60.0)).max(1.0),
             stuck: false,
+            decal: match find(&d, "ExplosionDecal") {
+                Some(Value::Path(c)) => {
+                    let dd = assets.classes.defaults(c.rsplit('.').next().unwrap_or(c));
+                    match find(&dd, "Texture") {
+                        Some(Value::Path(t)) => Some(t.clone()),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            grab: match (find(&d, "spawnWeaponClass"), find(&d, "spawnAmmoClass")) {
+                (Some(Value::Path(w)), _) => Some((w.rsplit('.').next().unwrap_or(w).to_string(), true)),
+                (_, Some(Value::Path(a))) => Some((a.rsplit('.').next().unwrap_or(a).to_string(), false)),
+                _ => None,
+            },
             stick: stick
                 && !tracer
                 && matches!(find(&d, "bStickToWall"), Some(Value::Bool(true)))
@@ -587,6 +611,32 @@ pub fn launch_system(
 
 /// Fly, hit, stick.
 #[allow(clippy::too_many_arguments)]
+/// Darts and throwing knives stuck in walls this frame: (entity, where, what frobbing it gives, a weapon).
+static STUCK: std::sync::Mutex<Vec<(Entity, DVec3, String, bool)>> = std::sync::Mutex::new(Vec::new());
+/// Stuck ones taken by the player (despawned next frame).
+static TAKEN: std::sync::Mutex<Vec<Entity>> = std::sync::Mutex::new(Vec::new());
+
+/// Frobbing a dart or throwing knife stuck in a wall picks it back up: the dart as one round of its ammo, the knife
+/// as the throwing knife weapon with one throw. The nearest one within `reach` of the frob ray's line (and before
+/// `max_along`) is taken; returns what it gives.
+/// uc: DeusExProjectile.Frob, DeusExProjectile.GrabProjectile
+pub fn grab(eye: DVec3, dir: DVec3, max_along: f64, reach: f64) -> Option<(String, bool)> {
+    let list = STUCK.lock().ok()?;
+    let (e, _, class, weapon) = list
+        .iter()
+        .filter_map(|x| {
+            let along = (x.1 - eye).dot(dir);
+            let off = (x.1 - (eye + dir * along)).length();
+            (along > 0.0 && along <= max_along && off <= reach).then_some((along, x))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, x)| x.clone())?;
+    if let Ok(mut t) = TAKEN.lock() {
+        t.push(e);
+    }
+    Some((class, weapon))
+}
+
 pub fn projectile_system(
     mut commands: Commands,
     time: Res<Time>,
@@ -610,6 +660,16 @@ pub fn projectile_system(
     mut trails: Local<Vec<u64>>,
 ) {
     let _prof = crate::prof::scope("projectiles::projectile_system");
+    if let Ok(mut t) = TAKEN.lock() {
+        for e in t.drain(..) {
+            if let Ok(mut ec) = commands.get_entity(e) {
+                ec.despawn();
+            }
+        }
+    }
+    if let Ok(mut l) = STUCK.lock() {
+        l.clear();
+    }
     // Sharp-Eyed trails: follow their projectile; one that stuck or is gone stops its generator.
     let mut live = Vec::new();
     for (_, p, _) in &q {
@@ -767,6 +827,11 @@ pub fn projectile_system(
             continue;
         }
         if p.stuck {
+            if let Some((class, weapon)) = &p.grab {
+                if let Ok(mut l) = STUCK.lock() {
+                    l.push((e, p.pos, class.clone(), *weapon));
+                }
+            }
             continue;
         }
         if let Some(spec) = p.light {
@@ -782,6 +847,7 @@ pub fn projectile_system(
                 *pitch,
             );
         }
+        // uc: DeusExProjectile.Tick
         // DeusExProjectile.Tick, bTracking: turn toward the target (RotationRate) and fly the way we face; out of
         // MaxRange the lock is lost.
         let goal = match (p.track, p.track_at) {
@@ -817,6 +883,15 @@ pub fn projectile_system(
                     p.track = None;
                     p.track_at = None;
                 }
+            }
+        }
+        // native: Actor.physProjectile
+        // Spec (our words): a projectile moves in a straight line at its speed; in a water zone it loses
+        // 0.2 x the zone's fluid friction of its speed per second (darts slow down underwater). Gas clouds drift on
+        // their own rule below.
+        if p.cloud.is_none() {
+            if let Some(fric) = crate::actors::water_at(lvl, p.pos) {
+                p.vel *= (1.0 - fric * 0.2 * dt as f64).max(0.0);
             }
         }
         let start = p.pos;
@@ -858,11 +933,21 @@ pub fn projectile_system(
         } else {
             None
         };
+        // Flying: a projectile touching anything but its owner or another projectile either explodes (bExplodes: the
+        // staggered blast, with its effects) or hurts what it touched and goes; one hitting a wall sticks in it when
+        // it's meant to (darts, damaging a mover it sticks in) and plays its impact. (The original's divide of
+        // damage by six for nano-exploded projectiles is multiplayer only.)
+        // uc: DeusExProjectile.Flying.ProcessTouch, DeusExProjectile.Flying.HitWall, DeusExProjectile.Flying.Explode
         if let Some(r) = p.explodes {
             // DeusExProjectile.Explode: whatever it touches, it blows up just short of it.
             let f = ph_hit.map(|x| x.fraction).unwrap_or(1.0).min(h.fraction);
             if f < 1.0 {
                 let at = start + (end - start) * f - p.vel.normalize_or_zero() * 4.0;
+                // SpawnEffects: its scorch where it hit a surface, DrawScale = damage / 30 held to 0.5..3.
+                // uc: DeusExProjectile.SpawnEffects
+                if let Some(t) = p.decal.as_ref().filter(|_| h.fraction <= f) {
+                    crate::impacts::mark(at, h.normal, t, (p.damage / 30.0).clamp(0.5, 3.0));
+                }
                 p.impact(at);
                 booms.0.extend(p.booms(at, r));
                 crate::legendary::blast_gas(p.legendary, at, r);
@@ -964,6 +1049,9 @@ pub fn projectile_system(
 }
 
 /// DeusExWeapon.ProjectileFire spread: the aim's yaw and pitch each move by accuracy * (Rand(1024) - 512).
+// uc: DeusExWeapon.ProjectileFire (spread)
+// Spec (our words): each projectile's aim turns by up to +-512 x accuracy rotation units (65536 = a full turn) in
+// yaw and in pitch, independently.
 pub fn projectile_dir(dir: DVec3, accuracy: f64, seed: &mut u64) -> DVec3 {
     let mut rnd = || {
         *seed = seed

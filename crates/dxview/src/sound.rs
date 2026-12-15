@@ -116,6 +116,7 @@ fn push(mut r: Req) {
 }
 
 /// PlaySound at a place, slot None.
+// native: Actor.PlaySound
 pub fn play(sound: &str, pos: DVec3, volume: f32, radius: f32, pitch: f32) {
     push(Req {
         sound: sound.into(),
@@ -139,6 +140,7 @@ fn music_gain() -> f32 {
 }
 
 /// PlaySound by an owner in a slot.
+// native: Actor.PlayOwnedSound
 pub fn play_owned(
     owner: u64,
     slot: u8,
@@ -1326,6 +1328,7 @@ pub fn sound_system(
 
 /// DeusExPlayer.PlayFootStep / ScriptedPawn.PlayFootStep: the step sound for a floor texture group.
 /// Returns (sound, volumeMultiplier for the AI noise).
+/// uc: ScriptedPawn.GetFloorMaterial
 pub fn footstep_sound(group: Option<&str>, water: bool) -> (String, f32) {
     let (snd, mult) = footstep_sound_base(group, water);
     if setting!("SurfaceFootsteps") <= 0.5 {

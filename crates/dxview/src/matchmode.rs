@@ -20,6 +20,7 @@
 use crate::deathmatch::{self, Family};
 use bevy::math::DVec3;
 
+#[allow(dead_code)] // family / blocked / mp_regions: for the mode picker and host checks
 pub trait MatchMode: Sync {
     fn family(&self) -> Family;
     /// What keeps this mode from being hosted here (a mod it needs), if anything.
@@ -64,6 +65,7 @@ pub fn current() -> &'static dyn MatchMode {
     }
 }
 
+#[allow(dead_code)] // for the mode picker
 /// A family's mode.
 pub fn of(f: Family) -> &'static dyn MatchMode {
     match f {
@@ -138,6 +140,7 @@ impl MatchMode for Classic {
         }
     }
     fn pickup_ammo(&self, class: &str) -> Option<u32> {
+        // uc: DeusExWeapon.PostBeginPlay
         // DeusExWeapon.PostBeginPlay: PickupAmmoCount x 3 in a net game (bNeedToSetMPPickupAmmo); after a pickup
         // it is reset to Default.mpPickupAmmoCount x 3 (HandleItemPickup).
         use unreal_pkg::props::Value;

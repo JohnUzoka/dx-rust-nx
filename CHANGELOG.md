@@ -1,5 +1,208 @@
 # Changelog
 
+## Unreleased
+
+- Cage lights (567 placed across the game) now switch on and off when something triggers them.
+- A friend who turned on you and calms down now says so before the fight ends.
+- People no longer let a door close on them: one that swings or slides into someone turns back.
+- **Cowering civilians** now drop into a crouch, hold it, and every few seconds may scurry a short way to another
+  spot before cowering again, instead of freezing on one pose.
+- **Karkians and Grays fall their own way** when they die: a Karkian rolls over sideways, a Gray pitches forward
+  or back further than a person.
+- Anna and the MJ12 commandos no longer use two-handed poses (their meshes don't have them).
+- Shields (bosses and commandos taking reduced damage) now flash round them when hit.
+- A friend you hurt who turns on you now says so as the fight starts.
+- Robots already shut down by EMP are no longer scrambled by a scramble grenade.
+- **People told to leave now leave**: pawns with Leaving orders (and ones set to leave after fleeing) disappear
+  once nobody has seen them for five seconds, as in the original, instead of patrolling forever.
+- Orders a conversation gives someone now wait until the conversation is over before they act on them (cut
+  scenes still apply them at once), so nobody walks off mid-sentence.
+- People thrown off their feet or dropping from a ledge now hold their falling pose in the air.
+- **Women and boys cry out in their own voices** when hurt or killed: civilians and thugs played the male cries
+  their class defaults name, as the original overrides those at start.
+- Dobermans and mutts bark now and then.
+- Agents and augmented bosses who blow themselves up on death now make a noise the whole area hears and leave a
+  scorch mark on the floor.
+- Two people can share a couch: a seated pawn takes the free seat nearest to where it was placed, instead of
+  claiming the whole couch.
+- **Blasts knock people back**: rockets and thrown grenades now shove anyone caught in them away from the
+  centre and up off their feet, weaker toward the blast's edge (robots stand firm).
+- Karkians, Greasels and Grays are no longer stunned by the riot prod or blinded by gas; as in the original they just
+  flinch.
+- **The shady man in Hell's Kitchen tails you** (Shadowing orders): he keeps 400 to 700 units back, catches up
+  (running when far) when you get away or out of sight, and turns to watch you. Before, he just stood still.
+- **Grenade dodging** follows the original more closely: people who run from a live grenade check every half
+  second, run again if they're still in its blast, and otherwise stop and watch it until it's gone, instead of
+  running for a fixed 2.5 seconds.
+- **Karkians and Greasels eat bodies** as in the original: when calm they go to a nearby body, settle in and
+  chew, spilling blood and healing a little with each bite; a body bitten enough comes apart. Karkians stop now
+  and then to look up from the meal.
+- **Robots speak**: security and military bots now play their own recorded lines when they spot a target, lose
+  it, run dry, are badly damaged or give the all-clear, and beep as they scan on patrol, instead of staying silent.
+- **Karkians, Greasels and Grays** now growl, call and cry out (idle, spotting you, badly hurt).
+- **Robots hit by EMP** throw sparks while still running, and smoke, zap and fall quiet when they shut down; a
+  shut-down robot ignores new orders.
+- Robots and animals now flee only on low health and never drop their weapons, as in the original.
+- Patrolling guards may now say their "looking around" line when they pause at a patrol point.
+- A pawn that falls out of the level dies instead of falling forever.
+- **Fixed: the assault rifle's 20mm ammo** - with 20mm loaded it now fires its grenade (one shot a second, two-second
+  reload, its own fire sound) as in the original; switching back restores automatic bullets. Before, loading 20mm
+  changed nothing about how it fired. The same rule applies to every weapon with a second ammo type.
+- **Auto reload** now reloads the moment the shot that empties the clip is fired, as in the original, instead of on
+  your next trigger pull, and a gun brought up with an empty clip reloads straight away.
+- **Picking darts and throwing knives back up**: a dart or throwing knife stuck in a wall can be frobbed to get it
+  back (one dart of that kind, or the knife with one throw), as in the original.
+- **Scope after reloading**: a scoped rifle reloaded while zoomed goes back to the scope once the reload is done.
+- **Scorch marks**: rockets and other exploding projectiles leave a scorch on the surface they hit, sized by their
+  damage, as in the original.
+
+- **Fixed: crash switching from Modern to Classic** in Settings > Enhancements (or with Tab when Reflections or
+  Upscaling were on): the reflection and upscaling passes now follow the image format when HDR turns off.
+- **Fixed: macOS crash on Play** (GitHub #76): the render schedule keeps Bevy's own executor on macOS, where the
+  Metal surface must be set up on the main thread.
+
+Classic parity, physics (read against the original engine's own code; see docs/parity.md):
+- **Walking floors are 0.7, not 0.7071**: the engine calls a slope walkable from a normal Z of 0.7 everywhere. A few
+  steep ramps that stopped you now let you walk up them, as in the original.
+- **Hovering over the floor**: a walking pawn keeps a gap of about 2 units over the floor (1.9 to 2.4, set to 2.1
+  when outside it), so eye height and everything standing sits where the original puts it.
+- **Velocity**: acceleration and friction follow the original's rule. Letting go of the keys slows you in small
+  slices and stops you dead under 10 units/s, and dropping from a run to a walk eases the speed down instead of
+  cutting it. Walking holds acceleration to 30% too, so you get up to walking speed more gently.
+- **Jump arcs**: falling moves on the midpoint velocity like the original, so jumps reach their full height (about
+  1.3 units higher than before) at any frame rate. Air control follows the original's rule at and under 10 units/s.
+- **Stairs**: stepping up climbs several steps in one frame when needed, slides along what it can't climb, and slides
+  off something too steep to stand on.
+- **Swimming**: leaving the water while rising slowly gives the original's little hop out (40 + 0.4 x your speed
+  upward), and only near-vertical walls are climbed out of.
+- **Falling objects** (crates, barrels, bodies dropped by scripts) fall on the same exact arc as people now, land on
+  0.7 slopes, and stop speeding up at the original's terminal velocity.
+- **Projectiles underwater** slow down like the original's (darts lose speed in the water).
+- **Enemy rate of fire**: an enemy's time between shots grows with how poor a shot it is (the weapon's shot time x
+  (2 x the enemy's accuracy rating + 1)), as in the original. Most enemies now fire a little more slowly than before;
+  sharpshooters are unchanged.
+- **Guns underwater**: the pistol, flamethrower, GEP gun and plasma rifle only work in air, as in the original: under
+  water they click dry. The assault rifle, crossbow and melee weapons still work.
+- **Long shots**: past a gun's accurate range the original lowers the hit point a little (its stand-in for bullet
+  drop), which changes which body part a long shot hits. Your shots now do the same.
+- **Dancers dance**: people placed with the Dancing order (the Hong Kong clubs and others, 25 in all) play their dance
+  loop and now and then turn on the spot, instead of standing still.
+- **Placed orders**: people a map starts out Attacking, Running To, Going To, Waiting For, Following, Alerting or
+  Seeking now carry those orders out from the start (they used to stand until something set their orders again).
+- **Enemies take fall damage**: a hard landing hurts an enemy's legs and body by the same rule as yours.
+- **Guards notice your flashlight**: a guard looking for you that is inside the flashlight's light, or faces it with
+  a clear line, goes to look where you are (checked once a second), as in the original.
+- **Choosing who to fight**: in a fight, enemies weigh up their targets every 5 seconds and when they lose sight of
+  one: whoever is sounding an alarm, attacking them or armed comes first, then whoever is nearest. An enemy that
+  loses you now turns on another foe in plain view before going to search.
+- **Enemy grenade throws** follow the original's check: an enemy works out the flat and the lobbed arc that reach
+  your feet (or a spot beside you), follows each one's bounces, and throws only along one that comes to rest near
+  you and not at its own feet. Before, a thrown grenade flew straight at the floor spot.
+- **Sideways sprints** in a fight now pick their direction like the original: a quarter turn from the enemy, with a
+  random swing that mostly stays close to it.
+- **Spawned creatures** (rats and other generator spawns) face round the generator's own heading by its Focus
+  setting, as in the original.
+- **Falling enemies don't steer**: a pawn in the air follows its momentum until it lands, then carries on.
+- **People walk round each other**: an NPC that walks into you, another person or a decoration now steps round
+  it on the side away from it, as in the original, instead of standing stuck until it re-plans its route. Two NPCs
+  going round each other pick the same side.
+- **Running from grenades**: a person getting away from a live grenade now runs to the nearby path point that leads
+  most directly away from every danger in range (leaning the way it was already running), as in the original,
+  instead of a straight line away from one grenade.
+- **Wandering** follows the original: a wandering character walks back home first if it has one and strayed, then
+  heads for a random reachable spot a few hundred units away (leaning toward home), pauses about six seconds (less
+  if restless) and picks again. It used to hop between path points near home with shorter pauses.
+- **Conversations**: a seated character turns toward whoever is talking only as far as its seat allows (about 30
+  degrees either way) instead of swinging its whole body round; a character told to follow you, run to you or wait
+  for you stands still once a cut-scene conversation starts, as in the original.
+- **Objects landing on an edge**: a crate or other decoration that lands balanced on a ledge with nothing under its
+  middle now hops back onto the supported side (up to five times) instead of resting half in the air.
+- **Sitting back down**: a character whose orders are to sit, but who is on its feet (disturbed, or never got to
+  its seat), now walks back to the front of its seat - round to the front if it comes from behind - and sits again,
+  as in the original. It used to stay standing wherever it ended up.
+- **Conversations**: other characters ignore someone while they're in a conversation (they won't pick them as a
+  target until it ends), as in the original.
+- **Falling bodies slide with the fall**: a person killed falls forward or back and their body slides a short way
+  that direction while the death animation plays, as in the original, instead of staying on the exact spot.
+- **Landing on someone's head**: jumping or dropping onto a character now throws you off with a small hop, as in
+  the original, and a hard enough drop hurts them ('stomped' damage to the head) - unless they're a person who
+  isn't hostile to you. A swimming character is shoved instead.
+- Parity tools: a ledger of every original native and physics function with its status in our code, and a trace
+  mod for the original plus a matching tracer in our build (DXVIEW_TRACE) to compare the two run for run.
+
+Lighting and water, without ray tracing (all in the Modern mix; each its own switch in Settings > Enhancements):
+- **Bounce Light** (Off / On / Strong): light now bounces once off walls and floors and carries their colour, so a
+  red-lit wall tints the floor in front of it and a lit floor brightens the room around it. People and objects get
+  the same light from probes placed over the floors and along the paths. It's worked out the first time a map
+  loads (a few seconds), saved, and costs nothing while you play.
+- **Reflections** (Off / Subtle / Glossy): polished floors, tiles, metal and wet ground reflect the room and the
+  people in it. These are screen-space reflections on the world's own surfaces; water and mirrors keep their own.
+- **Tonemapping** (None / Filmic / AgX): light brighter than white rolls off smoothly instead of clipping, so
+  glowing signs, lamps and bloom keep their colour.
+- **Eye Adaptation**: the picture slowly opens up in the dark and quickly closes down in bright light. It's kept
+  gentle so the night stays dark.
+Gore (all in the Modern mix; Low Gore turns it off):
+- **Wounds On Bodies, rebuilt**: wounds are now drawn on the skin itself, exactly where a shot went in (and, for
+  heavy rounds, where it came out): a dark opening, torn flesh, a stain soaking out and blood running down in
+  rivulets that lengthen and stay glossy while wet. They can't float off the body any more and stay put in any pose,
+  ragdolls included. Burns char the skin, blows leave bruises, and the dead bleed harder for a while.
+- **Dismemberment** (new): a heavy enough killing shot takes off what it hit. A head can be blown apart or knocked
+  clean off, and arms and legs come off at the shoulder, elbow, hip or knee (shotgun pellets count together). The part
+  tumbles off trailing blood and slaps down in a splat, and the stump pumps blood with a slowing heartbeat.
+- **Fluid Blood, louder**: more droplets per hit, a red mist puff, back-spatter that splashes the wall behind
+  someone shot through (with runs down it), meaty chunks that arc and leave trails, and fast drops that splash on.
+- **Modern Water**: lamps around the water now glint on the waves, and the floors and walls under water sheets
+  shimmer with moving caustics.
+- **Augmentique 1.0** (the stand-alone release, not the one inside GMDX): JC no longer appears as a floating head
+  over a pair of trousers. That release lists its outfit groups in a shorter form, which was read with men and women
+  swapped, so male JC was given the women's coat model dressed in his own textures (GitHub #71).
+The Nameless Mod (reported with a video, thank you):
+- **Doors closing on you now bounce back**: many of its doors (and lifts) are set to reverse when they run into
+  someone, and they went straight through the player, people and furniture instead. Every mover now does what the
+  original does when it runs into something: it stops, goes back, crushes or carries on, as the map asks, and
+  furniture in its way takes the hit. Deus Ex's own doors are nearly all "carry on", so they behave as before.
+- **Cars are painted again**: its cars carry their paint jobs inside the mod's own packages, which weren't looked in,
+  so they drew as plain white shapes.
+- **In-game main menu**: with older releases of the mod (2.0) the menu in a game came up as a bare title bar with
+  no buttons. It now falls back to the title-screen menu (and then Deus Ex's own) when a menu has no buttons.
+- **Intro**: a line waiting for its recording to finish decoding now holds the cut-scene cameras too, so on slower
+  devices the cameras no longer run ahead of the conversation.
+Posable Bodies (Modern):
+- **No more flying bodies**: a body you'd posed or dropped could thrash about for ever, and one held just off the
+  floor jerked and flew. Ragdolls were treated as if every person nearby, their own body included, were a solid
+  pillar; bodies now only collide with the level and furniture. The hand also holds a limb on a firm spring (it
+  can't fight the floor with unlimited force), moves with the physics instead of once a frame, and a held body is
+  damped and kept from flying apart.
+- **Use a moved body again**: Use now aims at where a ragdoll lies, not where the person first fell, so a body you
+  posed somewhere else can still be searched, picked up or posed again.
+Android (and The Nameless Mod on phones):
+- **Too bright with Lean Rendering** (on by default on phones): rooms lit by many lamps that switch on and off (The
+  Nameless Mod's light switches) went almost white, which also hid the translucent menus and the object belt
+  against it - the "empty" in-game menu and the lone fist icon. Each moving or switchable light now adds its light
+  the way the PC look does.
+- **Taps**: a quick tap that started and ended between two frames was lost; menus took the pointer from the last tap
+  only, so on the desktop touch test every later tap landed where the first one was.
+- **Intro**: cut-scene cameras no longer fall behind the speech on slow phones; a line now waits (up to 2.5 s) for
+  its recording to finish decoding, so voice, subtitles and lips start together; a cut-scene line without a recording
+  moves on by itself; taps to move the intro on no longer raise Trestkon's fists or press the hidden Crouch button
+  (you arrived crouched); a crouch toggled on a phone ends with the map.
+- **Touch Controls** (Settings > Touch Controls, phones only): Touch Look Speed in ten steps, Up / Down Look Speed,
+  Invert Touch Look, Tap / Hold To Fire on or off, button size and opacity, vibration, Gyro Aim and its speed. Saved
+  with the other settings.
+- **Mali**: 8 GPU lights instead of 24 for flashes and lamps, and 4x MSAA off by default.
+
+## v0.14.1 (Android)
+
+- **Render Resolution** (Settings > Display on phones) replaces Screen Resolution and Display Mode there, which
+  couldn't change anything (a phone's window is always the whole screen): the world is drawn at 100 / 67 / 59 / 50 /
+  33% of the screen's size and stretched, while the weapon, HUD and menus stay sharp. Mali phones start at 67%.
+  Upscaling's TAA and FSR passes are no longer used on phones (they cost a small GPU more than they saved: a Mali-G57
+  went from 30 to 15 fps with Performance on).
+- Touch buttons no longer stay hidden at start on phones that report a built-in key as a game controller: a finger
+  now counts as the input in use, and the overlay only fades while a controller is really being played with.
+- Snapdragon phones: The Nameless Mod can be started (Settings > Mods > Play It) - the app restarts into it instead
+  of closing, and the mod is picked up at start-up.
+
 ## v0.14.0
 
 The highlights since v0.13.1 (the detailed notes for each day follow):

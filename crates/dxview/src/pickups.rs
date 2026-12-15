@@ -405,6 +405,28 @@ pub fn frob_system(
     let level = &level.0;
     let wall = level.collision.trace(eye, end, small).fraction;
     let ray = FrobRay { eye, dir, end, small, wall };
+    // A dart or throwing knife stuck in a wall, before anything else on the ray (DeusExProjectile.Frob).
+    if !only_tool && !punch_only {
+        if let Some((class, weapon)) = crate::projectiles::grab(eye, dir, 112.0 * wall, 12.0) {
+            if weapon {
+                let d = assets.classes.defaults(&class);
+                let _ = give_weapon(&mut inv.0, &class, &d, 1, &mut assets);
+            } else {
+                match inv.0.ammo.iter_mut().find(|x| x.0 == class) {
+                    Some(x) => x.1 += 1,
+                    None => inv.0.ammo.push((class.clone(), 1)),
+                }
+            }
+            let d = assets.classes.defaults(&class);
+            let name = match find(&d, "ItemName") {
+                Some(Value::Str(n)) => n.clone(),
+                _ => class.clone(),
+            };
+            hud.text = format!("You picked up a {name}");
+            hud.time_left = 3.0;
+            return;
+        }
+    }
 
     let best = nearest_target(level, &blockers, &mv, ray, &items, &bodies, &grenades);
     let best = narrow_target(best, level, &blockers, &hacking, ray, tool, only_tool, with_body);
@@ -608,6 +630,9 @@ fn nearest_target(
         // From the body's own collision: a dropped body flies and lands as a flat carcass (half height 7), so the
         // standing pawn's height put the frob cylinder under the floor and a body could only be picked up once (#72).
         let c = deco.body.location - DVec3::new(0.0, 0.0, deco.body.height - 10.0);
+        // A ragdoll lies where it fell or was posed (Posable Bodies), not at its carcass: aim at it there (a body
+        // posed away from where the pawn fell could not be used again).
+        let c = crate::ragdoll::body_spot(npc.blocker, deco.body.location).map_or(c, |h| h - DVec3::new(0.0, 0.0, 4.0));
         if let Some(t) = ray_cylinder(eye, end, c, r, 14.0) {
             if t <= wall + 0.01 && best.as_ref().is_none_or(|(_, f)| t < *f) {
                 best = Some((Target::Body(e), t));
@@ -1527,6 +1552,10 @@ fn put_away(weapons: &mut crate::weapons::Weapons) {
 }
 
 /// Take a weapon (with `rounds` of its ammo). If it is already owned, only the ammo is taken, as Deus Ex does.
+/// Picking up a weapon: one you already carry gives you its rounds (on its ammo type) and the ammo pickup message.
+/// The original also keeps the better of each mod and stat between the two copies; no map places a weapon with
+/// mods of its own and pawns' weapons carry none, so that never changes anything here.
+/// uc: DeusExWeapon.HandlePickupQuery (deviation: no mod merge - nothing in the game carries one)
 pub fn give_weapon(
     inv: &mut Inventory,
     class: &str,

@@ -123,6 +123,8 @@ pub const DEFAULTS: &[(&str, f32)] = &[
     ("HudFade", 0.0),
     ("ConversationLight", 0.0),
     ("Upscaling", 0.0),
+    // Phones' Render Resolution (upscale.rs cheap()): 0 = 100%, 1 = 67%, 2 = 59%, 3 = 50%, 4 = 33%.
+    ("RenderScale", 0.0),
     ("Grass", 0.0),
     ("Trees", 0.0),
     ("ThrownNoise", 0.0),
@@ -185,6 +187,10 @@ pub const DEFAULTS: &[(&str, f32)] = &[
     ("WorkerThreads", 0.0),
     ("MaterialSpecular", 1.0),
     ("EmissiveSurfaces", 0.0),
+    ("BounceLight", 0.0),
+    ("Tonemapping", 0.0),
+    ("Reflections", 0.0),
+    ("EyeAdaptation", 0.0),
     ("RemasterGain", 1.0),
     ("RemasterAmbient", 0.0),
     ("AugGlows", 0.0),
@@ -193,6 +199,7 @@ pub const DEFAULTS: &[(&str, f32)] = &[
     ("FirstPersonBody", 0.0),
     ("HurtPoses", 0.0),
     ("BodyWounds", 0.0),
+    ("Dismemberment", 0.0),
     ("Elements", 0.0),
     ("Mantling", 0.0),
     ("Sprint", 0.0),
@@ -322,6 +329,23 @@ fn platform_default(key: &str) -> Option<f32> {
             "LeanRendering" | "LeanUpdates" => 1.0,
             "HDRRendering" => 0.0,
             "FPSLimit" => 2.0,
+            // Mali: no 4x MSAA (with the depth prepass the multisampled targets leave the tile memory, the
+            // bandwidth a tiler can least afford).
+            "AntiAliasing" => {
+                if crate::gpuinit::family() == crate::gpuinit::GpuFamily::Mali {
+                    0.0
+                } else {
+                    1.0
+                }
+            }
+            // Mali GPUs draw the world at two thirds of the screen's size (Render Resolution 67%).
+            "RenderScale" => {
+                if crate::gpuinit::family() == crate::gpuinit::GpuFamily::Mali {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
             _ => return touch_default(key),
         };
         return Some(v);
@@ -336,6 +360,10 @@ fn platform_default(key: &str) -> Option<f32> {
 fn touch_default(key: &str) -> Option<f32> {
     Some(match key {
         "TouchLook" | "GyroSensitivity" => 2.0,
+        "TouchLookSpeed" => 4.0,
+        "TouchLookVertical" => 2.0,
+        "TouchInvertY" => 0.0,
+        "TouchTapFire" => 1.0,
         "TouchSize" => 1.0,
         "TouchOpacity" => 2.0,
         "TouchVibrate" => 1.0,

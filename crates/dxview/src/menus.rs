@@ -296,7 +296,27 @@ fn main_menu_class(class: &str) -> &str {
 
 /// The main menu's strings (message boxes): from The Nameless Mod's menu while it plays.
 fn main_defaults(assets: &mut RuntimeAssets) -> std::sync::Arc<[Property]> {
-    assets.classes.defaults(main_menu_class("MenuMain"))
+    let c = main_menu_source(assets);
+    assets.classes.defaults(c)
+}
+
+/// The class the main menu is really built from: main_menu_class, else the next one up that has buttons. Older
+/// releases of The Nameless Mod (2.0) gave nothing for TNMMenuMainInGame here - the in-game menu came up as a bare
+/// title bar with no buttons or art - so a class without ButtonNames hands over to tnmMenuMain, then MenuMain.
+fn main_menu_source(assets: &mut RuntimeAssets) -> &'static str {
+    let first = main_menu_class("MenuMain");
+    let chain: &[&'static str] = match first {
+        "TNMMenuMainInGame" => &["TNMMenuMainInGame", "tnmMenuMain", "MenuMain"],
+        "tnmMenuMain" => &["tnmMenuMain", "MenuMain"],
+        _ => &["MenuMain"],
+    };
+    for c in chain {
+        let d = assets.classes.defaults(c);
+        if indexed(&d, "ButtonNames").iter().any(|(_, v)| matches!(v, Value::Str(s) if !s.is_empty())) {
+            return c;
+        }
+    }
+    "MenuMain"
 }
 
 fn menu_buttons(assets: &mut RuntimeAssets, class: &str) -> (Vec<MenuBtn>, i32, i32) {
@@ -1121,10 +1141,16 @@ fn split_group(label: &str) -> (&str, &str) {
 /// Ours: the graphics options of the Enhancements list on the Display screen (DISPLAY_EXTRA) and its Advanced
 /// screen (DISPLAY_ADVANCED), so they're found where players look for them. They stay on the Enhancements list too
 /// (same setting, same choice), without the "Group: " prefix here.
-const DISPLAY_EXTRA: [&str; 3] = ["FPSLimit", "FOV", "Upscaling"];
+const DISPLAY_EXTRA: [&str; 4] = ["FPSLimit", "FOV", "Upscaling", "RenderScale"];
 const DISPLAY_ADVANCED: [&str; 8] = [
     "AntiAliasing", "HDRRendering", "RealtimeShadows", "StaticBatching", "LeanRendering", "LeanUpdates", "WorkerThreads",
     "FPSCounter",
+];
+
+/// Ours, Android only (touch::enabled): Settings > Touch Controls, the touch and gyro options on one screen.
+const TOUCH_SCREEN: [&str; 9] = [
+    "TouchLookSpeed", "TouchLookVertical", "TouchInvertY", "TouchTapFire", "TouchSize", "TouchOpacity", "TouchVibrate",
+    "GyroAim", "GyroSensitivity",
 ];
 
 /// The Enhancements list's choices for these keys, in this order (missing ones - hidden on this platform - left out).
@@ -1256,7 +1282,8 @@ impl Enhance {
             ("SkeletalCharacters", "Visuals", "Skeletal Characters", "People get rebuilt bodies on a real skeleton (by the Machine God team): smooth joints and blending between moves, a face that lip-syncs, blinks and glances around. They keep the skins the original gives them. Characters the HD mods replace stay as they are."),
             ("Ragdolls", "Gameplay", "Ragdolls", "With Skeletal Characters on, people go limp the moment they're killed or knocked out, thrown by the hit and carried by how they were moving, and fall against whatever is around them. Explosions still blow them apart."),
             ("FluidBlood", "Visuals", "Fluid Blood", "Hits throw droplets that fly and splatter where they land; on walls the blood runs down. The dead bleed out into a spreading pool, and explosions throw blood over everything near."),
-            ("BodyWounds", "Visuals", "Wounds On Bodies", "With Skeletal Characters on, shots leave wound marks on people where they went in, and the marks move with them."),
+            ("BodyWounds", "Visuals", "Wounds On Bodies", "With Skeletal Characters on, wounds are drawn on the skin exactly where shots went in (and came out): a dark opening, torn flesh, a stain soaking out and blood running down from it. Burns char, blows bruise. They stay on the skin in any pose."),
+            ("Dismemberment", "Visuals", "Dismemberment", "With Skeletal Characters on, a killing shot heavy enough takes off what it hit: a head blown apart or knocked off, an arm or a leg. The part flies off trailing blood and the stump pumps blood for a while. Off with Low Gore."),
             ("HurtPoses", "Gameplay", "Hurt Poses", "With Skeletal Characters on, the wounded move like it: a badly hurt arm hangs, a hurt leg stiffens into a limp. JC's own body too."),
             ("FirstPersonBody", "Visuals", "First-Person Body", "With Skeletal Characters on, look down and see JC's body and legs under you; his arms show while a medkit is in hand."),
             ("DiegeticHealing", "Gameplay", "Diegetic Healing", "With First-Person Body on: hold a medkit, look at the arm, leg or chest you want to treat and use it there. Used looking anywhere else, it treats the head. A label under the crosshair says which part."),
@@ -1464,6 +1491,15 @@ impl Enhance {
             }
             c.kind = ChoiceKind::Enum(crate::upscale::NAMES.iter().map(|s| s.to_string()).collect());
             c.value = setting!("Upscaling");
+            if crate::upscale::cheap() {
+                // Phones: the screen's own size can't change, so this is the one resolution choice - the world drawn
+                // smaller and stretched (upscale.rs cheap()).
+                c.key = "RenderScale".into();
+                c.label = "Render Resolution".into();
+                c.help = "How many pixels the world is drawn with, as a share of the screen's. Lower runs faster on phones; the weapon, HUD and menus always stay sharp.".into();
+                c.kind = ChoiceKind::Enum(crate::upscale::CHEAP_NAMES.iter().map(|s| s.to_string()).collect());
+                c.value = setting!("RenderScale");
+            }
             c.saved = c.value;
             items.push(tag(c, "Display"));
         }
@@ -1503,6 +1539,10 @@ impl Enhance {
             ("ReliefMaps", "Relief Maps", "With Remastered Lighting: bricks, planks, tiles and grates catch the light with normal maps - the Parallax Occlusion addon's where it has them (shipped with the game), the rest made from each texture. Parallax adds depth to them as you move. Takes effect on the next map.", vec!["Off", "Normal Maps", "Normal + Parallax"]),
             ("MaterialSpecular", "Material Highlights", "With Remastered Lighting: metal, glass, tiles and polished floors shine where the light catches them. Takes effect on the next map.", vec!["Off", "On"]),
             ("EmissiveSurfaces", "Glowing Surfaces", "Light fittings, screens and signs glow past white (with Bloom, a soft halo) and cast their own colour on the walls, floors and people around them. Takes effect on the next map.", vec!["Off", "On"]),
+            ("BounceLight", "Bounce Light", "Light bounces once off walls and floors and takes their colour with it: a red-lit wall reddens the floor in front of it, a sunlit floor lifts the room around it, and people pick up the same light. Worked out when a map is first loaded (a few seconds, then remembered), free while playing. Takes effect on the next map.", vec!["Off", "On", "Strong"]),
+            ("Reflections", "Reflections", "Polished floors, tiles, metal and wet ground reflect the room and the people in it (screen-space: what's on screen). Subtle keeps them faint and blurred; Glossy makes smooth floors shine like they were just mopped. Water and mirrors keep their own reflections. Takes effect on the next map.", vec!["Off", "Subtle", "Glossy"]),
+            ("Tonemapping", "Tonemapping", "How light brighter than white is shown. None: the original's look, bright light clips flat. Filmic: highlights roll off smoothly and glowing signs, lamps and bloom keep their colour. AgX: the same with less colour shift in strongly coloured light.", vec!["None", "Filmic", "AgX"]),
+            ("EyeAdaptation", "Eye Adaptation", "Your eyes adjust to the light: stepping from a bright room into the dark, the picture opens up over a few seconds; walking into bright light it closes down quickly. Kept gentle, so the night stays dark.", vec!["Off", "On"]),
         ] {
             let mut c = debug_mode_choice();
             c.key = key.into();
@@ -1517,7 +1557,10 @@ impl Enhance {
     /// Touch controls and gyro aiming (Android).
     fn touch_items(items: &mut Vec<Choice>) {
         for (key, label, help, values) in [
-            ("TouchLook", "Touch Look Speed", "How far the view turns for a drag on the right half of the screen.", vec!["Slowest", "Slow", "Normal", "Fast", "Fastest"]),
+            ("TouchLookSpeed", "Touch Look Speed", "How far the view turns for a drag on the right half of the screen.", vec!["1", "2", "3", "4", "5 (Normal)", "6", "7", "8", "9", "10"]),
+            ("TouchLookVertical", "Up / Down Look Speed", "How fast the view tilts up and down, against the turn left and right.", vec!["50%", "75%", "100%", "125%", "150%"]),
+            ("TouchInvertY", "Invert Touch Look", "Dragging up looks down (touch only; the mouse has its own switch).", vec!["Off", "On"]),
+            ("TouchTapFire", "Tap / Hold To Fire", "A quick tap on the look side fires once, holding a finger still fires; off, only the look drag.", vec!["Off", "On"]),
             ("TouchSize", "Touch Button Size", "The size of the on-screen buttons.", vec!["Small", "Normal", "Large"]),
             ("TouchOpacity", "Touch Button Opacity", "How solid the on-screen buttons and the move stick are drawn.", vec!["25%", "50%", "70%", "90%"]),
             ("TouchVibrate", "Vibrate On Button Press", "A short buzz when a finger lands on an on-screen button.", vec!["Off", "On"]),
@@ -1876,7 +1919,7 @@ fn open_window(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str) ->
     // choices, buttons).
     let own = class;
     let class = tnm_role(own);
-    let src = if class == "MenuMain" { main_menu_class(class) } else { own };
+    let src = if class == "MenuMain" { main_menu_source(assets) } else { own };
     let mut f = frame(assets, src);
     f.class = class.to_string();
     let body = match class {
@@ -1891,16 +1934,24 @@ fn open_window(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str) ->
                     at,
                     MenuBtn { label: "Enhancements".into(), y, action: 1, invoke: "MenuScreenEnhancements".into(), key: String::new(), enabled: true },
                 );
-                // Ours: Mods (the mod manager; not on Classic-only phones, which play without mods).
+                // Ours: Mods (the mod manager; not on Classic-only phones, which play without mods) and, on Android,
+                // Touch Controls. The art has no wells for them: the Enhancements well is drawn again (as the main
+                // menu's Achievements) and Previous Menu moves down a row for each.
+                let mut extra: Vec<(&str, &str)> = Vec::new();
+                if crate::touch::enabled() {
+                    extra.push(("Touch Controls", "MenuScreenTouch"));
+                }
                 if !crate::platform::classic_only() {
-                    // The art has no well for it: the Enhancements well is drawn twice (as the main menu's
-                    // Achievements) and Previous Menu moves down a row.
+                    extra.push(("Mods", "MenuScreenMods"));
+                }
+                for (n, (label, invoke)) in extra.into_iter().enumerate() {
+                    let row = y + 36 * (n as i32 + 1);
                     f.dups.push((y - 9, 36));
                     f.ch += 36;
-                    let at = at + 1;
+                    let at = at + 1 + n;
                     buttons.insert(
                         at,
-                        MenuBtn { label: "Mods".into(), y: y + 36, action: 1, invoke: "MenuScreenMods".into(), key: String::new(), enabled: true },
+                        MenuBtn { label: label.into(), y: row, action: 1, invoke: invoke.into(), key: String::new(), enabled: true },
                     );
                     for b in buttons.iter_mut().skip(at + 1) {
                         b.y += 36;
@@ -2115,6 +2166,16 @@ fn open_window(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str) ->
             cut_empty_rows(&mut f, choices.len(), slots);
             Body::Choices { choices }
         }
+        "MenuScreenTouch" => {
+            // Ours (Android), on the Display screen's frame (nine rows): touch look speed, buttons, gyro.
+            f = frame(assets, "MenuScreenDisplay");
+            f.class = class.to_string();
+            f.title = "Touch Controls".into();
+            let choices = enhancement_picks(&TOUCH_SCREEN);
+            let slots = art_rows(&f);
+            cut_empty_rows(&mut f, choices.len(), slots);
+            Body::Choices { choices }
+        }
         "MenuScreenDisplayAdvanced" => {
             // Ours, on the Display screen's frame: the performance side of the display options.
             f = frame(assets, "MenuScreenDisplay");
@@ -2185,9 +2246,17 @@ fn open_window(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str) ->
             ];
             let slots = art_rows(&f).max(original.len());
             choices.retain(|c| !DROPPED.contains(&c.key.as_str()));
+            // Phones: the window is always the whole screen - Screen Resolution and Display Mode can't change
+            // anything (Render Resolution, from DISPLAY_EXTRA, takes their place).
+            let phone = crate::platform::android();
+            if phone && class == "MenuScreenDisplay" {
+                choices.retain(|c| c.key != "Resolution");
+            }
             if class == "MenuScreenDisplay" {
                 let at = choices.iter().position(|c| c.key == "Resolution").unwrap_or(choices.len());
-                choices.insert(at, display_mode_choice());
+                if !phone {
+                    choices.insert(at, display_mode_choice());
+                }
                 let at = choices.iter().position(|c| c.key == "Resolution").map_or(choices.len(), |i| i + 1);
                 choices.insert(at, vsync_choice());
                 // The graphics options from Enhancements: frame rate cap, field of view, upscaling.
@@ -4202,6 +4271,7 @@ fn build_once(
         .map(|a| pint(&a.props, "missionNumber", 0))
         .unwrap_or(0);
     MISSION.store(mission, Ordering::Relaxed);
+    crate::tnmmode::note_map(&level.0.name);
     TRAINING.store(level.0.level_info().is_some() && mission == 0, Ordering::Relaxed);
     if let Some(Value::Str(loc)) = level.0.level_info().and_then(|a| find(&a.props, "MissionLocation")) {
         if let Ok(mut l) = LOCATION.lock() {
@@ -8401,6 +8471,7 @@ mod tests {
             "MenuScreenOptions",
             "MenuScreenDisplay",
             "MenuScreenDisplayAdvanced",
+            "MenuScreenTouch",
             "MenuScreenSound",
             "MenuScreenControls",
             "MenuScreenAdjustColors",

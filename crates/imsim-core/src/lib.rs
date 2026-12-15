@@ -5,6 +5,7 @@
 
 pub mod alliance;
 pub mod augs;
+pub mod ballistic;
 pub mod body;
 pub mod flags;
 pub mod heat;
@@ -12,5 +13,6 @@ pub mod inventory;
 pub mod loadout;
 pub mod movement;
 pub mod reactions;
+pub mod rotation;
 pub mod skills;
 pub mod view;

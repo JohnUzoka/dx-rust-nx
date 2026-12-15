@@ -60,6 +60,7 @@ pub struct PlayerLight {
 /// with a clear line to them, each brightness x (1 - distance / radius). The engine's AIVisibility is native
 /// and undocumented; this is calibrated by play-testing (env DXVIEW_VIS_GAIN scales it, default 1).
 /// uc: ScriptedPawn.ComputeActorVisibility
+// native: Actor.AIGetLightLevel
 pub fn light_at(level: &Level, pos: DVec3) -> f32 {
     let gain = vis_gain();
     crate::dynlight::with_current_copy(|dynamic| light_sum(level, pos, gain, dynamic))
@@ -252,6 +253,8 @@ pub fn sight_visibility(visibility: f32, dist: f64, sight_radius: f64, threshold
     }
 }
 
+// uc: DeusExWeapon.GetAIVolume
+// (The original also multiplies by the shooter's SoundDampening; nothing in the game moves it from 1.)
 /// DeusExWeapon.GetAIVolume: the noise a shot makes (none for silenced or melee weapons).
 pub fn weapon_noise(w: &crate::weapons::WeaponStats, pos: DVec3, who: Target) -> Option<Noise> {
     if w.silenced || w.hand_to_hand || w.noise_level <= 0.0 {
