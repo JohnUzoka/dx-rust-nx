@@ -230,6 +230,7 @@ pub fn rules_of(s: &RoomSettings) -> crate::netplay::Rules {
         max_players: s.max_players,
         friendly_fire: old.friendly_fire,
         difficulty: crate::travel::combat_difficulty(),
+        dm: crate::deathmatch::rules(),
     }
 }
 
@@ -282,7 +283,8 @@ pub fn take_join() -> Option<Result<Joined, String>> {
     with(|s| s.join.take())
 }
 
-/// Players who looked our room up (IPs), for the host's room screen.
+/// Players who looked our room up (IPs). Unused since the host room shows netplay's player list.
+#[allow(dead_code)]
 pub fn joiners() -> Vec<String> {
     with(|s| s.joiners.clone())
 }

@@ -845,6 +845,10 @@ enum Body {
     Chars(MpChars),
     /// Ours: Online Services - the lobby server's address.
     Addr(MpAddr),
+    /// Ours: the waiting room (a joiner in the host's lobby).
+    Wait(MpWait),
+    /// Ours: the deathmatch character creator (dmchar.rs).
+    DmChar(DmEdit),
 }
 
 struct AchieveView {
@@ -901,10 +905,17 @@ impl Enhance {
         Self::option_items(&mut items);
         Self::performance_items(&mut items);
         Self::hud_items(&mut items);
+        if crate::touch::enabled() {
+            Self::touch_items(&mut items);
+        }
+        // Android is Classic only: no Modern feature to turn on one by one, no mods.
+        if crate::platform::android() {
+            items.retain(|c| !crate::remaster::modern_only(&c.key));
+        }
         Enhance {
             items,
             search: Edit::new(40),
-            sel: Some(Row::Master),
+            sel: Some(if crate::platform::android() { Row::Group(0) } else { Row::Master }),
             scroll: 0,
             open: Default::default(),
             modern: crate::remaster::is_modern(),
@@ -937,7 +948,7 @@ impl Enhance {
             ("DiegeticScreens", "Interface", "Terminals In The World", "Computers, ATMs and keypads are used where they stand: the view moves in to the screen (the security terminal unfolds first), the original interface shows on the monitor and the mouse works on it; keypads are pressed button by button. Move the mouse off the screen for a second to step away."),
             ("DiscordPresence", "Interface", "Discord Rich Presence", "Show your location, mission and difficulty in Discord."),
             ("BodyAlarms", "AI", "Bodies Raise Alarms", "Guards who find a friend's body - dead or unconscious - run for the nearest alarm and then search the spot; with no alarm about they shout and others come to look."),
-            ("SmarterAI", "AI", "Smarter AI", "GMDX's AI work plus our stealth: guards see better by difficulty and may open fire at once when they spot or hear you close by, wait a moment before shooting after losing you, lay down suppressive fire where you vanished, miss more against a moving target; cameras see farther and tell guards where you are. Ours: true darkness hides you beyond arm's reach, guards that searched in vain stay on edge, call each other over, and notice lights going out and doors opening."),
+            ("SmarterAI", "AI", "Smarter AI", "GMDX's AI work plus our stealth: guards see better by difficulty and may open fire at once when they spot or hear you close by, wait a moment before shooting after losing you, lay down suppressive fire where you vanished, miss more against a moving target, strafe across your aim and pick new firing spots between shots, throw grenades when you're dug in, answer alarms from much farther away; cameras see farther and tell guards where you are. Ours: true darkness hides you beyond arm's reach, guards that searched in vain stay on edge, call each other over, and notice lights going out and doors opening."),
             ("HudFade", "Interface", "Combat HUD", "Out of combat the crosshair and the status displays (health, compass, ammo, belt, active augs) fade away; they come back at once in a fight, when you aim down the sights or at an enemy, fire, get hurt, are badly hurt or change weapons."),
             ("AlertIndicators", "AI", "Alert Indicators", "A small marker over a hostile guard's head: an eye filling as they grow suspicious, a question mark while they search, an exclamation mark in a fight."),
             ("ThrownNoise", "AI", "Thrown Objects Make Noise", "Anything you throw is heard where it lands or bounces - further for heavy things - and armed guards in earshot go to look. Good for distractions."),
@@ -999,6 +1010,10 @@ impl Enhance {
             ("Mantling", "Gameplay", "Mantling", "Jump at a ledge you can reach - up to about the height of your arms - and you climb onto it; jump at a low obstacle and you vault onto it. Not while crouched or carrying anything heavy."),
             ("CarryCover", "Gameplay", "Carried Objects As Cover", "A crate or anything else of some weight held in front of you stops the bullets meant for you, and takes the damage itself (it can break)."),
             ("ThirdPerson", "Gameplay", "Third Person View", "H switches between first person and a view of JC from behind (J swaps the side the camera sits on). The camera keeps out of walls and comes in closer while you aim with the scope key; first person is where you start. See Third Person Camera for how it turns."),
+            ("ThirdPersonCover", "Gameplay", "Third-Person Cover", "In third person, leaning (Q / E) swaps the camera to that shoulder and peeks round the edge of the wall or corner beside you; your shots leave from where you peek. JC's body leans with it, crouched or standing."),
+            ("MeleeBash", "Gameplay", "Melee Bash", "F swings the gun in your hands as a club: a short blow that can knock a guard out (heavier guns hit harder). Not while scoped, reloading or firing."),
+            ("SmoothAnimation", "Visuals", "Smooth Animation", "People, JC's body and the weapon in your hands blend from one move to the next instead of snapping, and turn smoothly. Shots and blows still land on the original's frames."),
+            ("PosableBodies", "Gameplay", "Posable Bodies", "With Ragdolls on, Use on a body's arm, leg or head takes hold of it and drags that limb along with your view; Use again lets go and the body settles in its new pose. Use on the chest or hips searches and picks up the body as before."),
             ("AtmosphericFog", "Visuals", "Atmospheric Fog", "A thin night haze over distance, thicker in the rain, so far-off buildings and the skyline melt into the dark."),
             ("ModernCoronas", "Visuals", "Modern Coronas", "Lamps and lights get a soft bloom in the light's colour round a small bright core, sized to the lamp so it shrinks with distance, fading in and out smoothly, instead of the original's corona pictures."),
             ("LightHalos", "Visuals", "Light Halos", "The air around lamps glows softly with their colour, fading as you get close; brighter in the rain."),
@@ -1200,7 +1215,7 @@ impl Enhance {
             ("RemasteredLighting", "Remastered Lighting", "Every wall and floor lit per pixel by the lamps that reach it, with real falloff and shape, and the original's shadows kept. Needed for Relief Maps and Material Highlights. Takes effect on the next map.", vec!["Off", "On"]),
             ("ReliefMaps", "Relief Maps", "With Remastered Lighting: bricks, planks, tiles and grates catch the light with normal maps - the Parallax Occlusion addon's where it has them (shipped with the game), the rest made from each texture. Parallax adds depth to them as you move. Takes effect on the next map.", vec!["Off", "Normal Maps", "Normal + Parallax"]),
             ("MaterialSpecular", "Material Highlights", "With Remastered Lighting: metal, glass, tiles and polished floors shine where the light catches them. Takes effect on the next map.", vec!["Off", "On"]),
-            ("EmissiveSurfaces", "Glowing Surfaces", "Light fittings, screens and signs glow past white (with Bloom, a soft halo). Takes effect on the next map.", vec!["Off", "On"]),
+            ("EmissiveSurfaces", "Glowing Surfaces", "Light fittings, screens and signs glow past white (with Bloom, a soft halo) and cast their own colour on the walls, floors and people around them. Takes effect on the next map.", vec!["Off", "On"]),
         ] {
             let mut c = debug_mode_choice();
             c.key = key.into();
@@ -1210,6 +1225,26 @@ impl Enhance {
             c.value = crate::settings::get(key);
             c.saved = c.value;
             items.push(tag(c, "Visuals"));
+        }
+    }
+    /// Touch controls and gyro aiming (Android).
+    fn touch_items(items: &mut Vec<Choice>) {
+        for (key, label, help, values) in [
+            ("TouchLook", "Touch Look Speed", "How far the view turns for a drag on the right half of the screen.", vec!["Slowest", "Slow", "Normal", "Fast", "Fastest"]),
+            ("TouchSize", "Touch Button Size", "The size of the on-screen buttons.", vec!["Small", "Normal", "Large"]),
+            ("TouchOpacity", "Touch Button Opacity", "How solid the on-screen buttons and the move stick are drawn.", vec!["25%", "50%", "70%", "90%"]),
+            ("TouchVibrate", "Vibrate On Button Press", "A short buzz when a finger lands on an on-screen button.", vec!["Off", "On"]),
+            ("GyroAim", "Gyro Aim", "Tilt the phone to fine-tune your aim; dragging still turns the view.", vec!["Off", "On"]),
+            ("GyroSensitivity", "Gyro Speed", "How far the view turns for a tilt of the phone.", vec!["Slowest", "Slow", "Normal", "Fast", "Fastest"]),
+        ] {
+            let mut c = debug_mode_choice();
+            c.key = key.into();
+            c.label = label.into();
+            c.help = help.into();
+            c.kind = ChoiceKind::Enum(values.iter().map(|v| v.to_string()).collect());
+            c.value = crate::settings::get(key);
+            c.saved = c.value;
+            items.push(tag(c, "Touch"));
         }
     }
     /// HUD parts (hidden / size / opacity), Smooth Lip Sync, and Debug Mode last.
@@ -1276,7 +1311,8 @@ impl Enhance {
                 .map(Row::Item)
                 .collect();
         }
-        let mut rows = vec![Row::Master];
+        // (Android is Classic only: no master switch.)
+        let mut rows = if crate::platform::android() { Vec::new() } else { vec![Row::Master] };
         for (gi, g) in self.groups().iter().enumerate() {
             rows.push(Row::Group(gi));
             if self.open.contains(g) {
@@ -1567,7 +1603,7 @@ fn open_window(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str) ->
             Body::Menu { buttons, x, w, notes: Vec::new() }
         }
         "MenuScreenMultiplayer" | "MenuScreenHostRoom" | "MenuScreenJoinRoom" | "MenuScreenLobbyBrowser" | "MenuScreenChooseCharacter"
-        | "MenuScreenOnlineServices" => {
+        | "MenuScreenOnlineServices" | "MenuScreenWaitingRoom" | "MenuScreenDmCharacter" => {
             let (mf, body) = mp_window(assets, class);
             f = mf;
             body
@@ -1655,6 +1691,16 @@ fn open_window(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str) ->
                 }
             }
             Body::Enhance(en)
+        }
+        "MenuScreenMatchSettings" => {
+            // Ours: the host's deathmatch match settings (deathmatch.rs reads them as the room's rules).
+            f = frame(assets, "MenuScreenDisplay");
+            f.class = class.to_string();
+            f.title = "Match Settings".into();
+            let choices = match_choices();
+            let slots = art_rows(&f);
+            cut_empty_rows(&mut f, choices.len(), slots);
+            Body::Choices { choices }
         }
         "MenuScreenDualSense" | "MenuScreenPadOptions" => {
             // Ours, on the Controls screen's frame: features beyond the original (the v2.0 options go here).
@@ -1891,6 +1937,34 @@ fn pad_option_choices() -> Vec<Choice> {
 }
 
 /// Ours: the DualSense screen (ROADMAP Phase 0.3), under Enhancements.
+/// Match Settings: map, frag limit, time limit, what comes after a match, team auto-balance.
+fn match_choices() -> Vec<Choice> {
+    let e = |key: &str, label: &str, help: &str, values: Vec<String>| {
+        let v = crate::settings::get(key);
+        Choice {
+            key: key.into(),
+            label: label.into(),
+            help: help.into(),
+            kind: ChoiceKind::Enum(values),
+            value: v,
+            saved: v,
+            info_w: 140,
+            info_x: 270,
+            control_x: 270,
+            voff: 0,
+            dropdown: false,
+        }
+    };
+    let n = |v: &[u32], unit: &str| v.iter().map(|x| if *x == 0 { "None".to_string() } else { format!("{x}{unit}") }).collect::<Vec<_>>();
+    vec![
+        e("DmMap", "|&Map", "The original's multiplayer map to play. Weapons are laid out so every part of it is worth fighting for: one GEP gun, one of each heavy weapon.", crate::deathmatch::maps().into_iter().map(|m| m.1).collect()),
+        e("DmFragLimit", "|&Frag Limit", "Kills that win the match (the team's total in Team Deathmatch).", n(&crate::deathmatch::FRAG_LIMITS, " kills")),
+        e("DmTimeLimit", "|&Time Limit", "Minutes until the match ends: the most kills wins.", n(&crate::deathmatch::TIME_LIMITS, " minutes")),
+        e("DmAfter", "After the |&Match", "When a match ends and its results have shown: the next of the five maps, the same map again, or back to the room.", ["Next Map", "Same Map", "Back to Room"].iter().map(|s| s.to_string()).collect()),
+        e("DmAutoBalance", "Team |&Auto-Balance", "Team Deathmatch: when one team is two players bigger, its next player to die joins the other.", ["Off", "On"].iter().map(|s| s.to_string()).collect()),
+    ]
+}
+
 fn dualsense_choices() -> Vec<Choice> {
     let e = |key: &str, label: &str, help: &str, values: &[&str]| {
         let v = crate::settings::get(key);
@@ -2136,12 +2210,18 @@ fn win_key(win: &Win, h: &mut impl Hasher) {
             (crate::diegetic::keypad_active(), crate::gamepad::pad_in_use()).hash(h);
             hash_debug(h, &crate::gamepad::glyph_kind());
         }
-        Body::Host(MpHost { choices, name, code, players, joiners }) => {
+        Body::Host(MpHost { choices, name, code, players, offline, open, direct, note, lobby, all_ready, copied }) => {
             choices.len().hash(h);
             for c in choices {
                 choice_key(c, h);
             }
-            (name, code, players, joiners).hash(h);
+            (name, code, players, offline, open, direct, note, lobby, all_ready, copied.is_some()).hash(h);
+        }
+        Body::Wait(MpWait { rows, ready, connected, scroll }) => (rows, ready, connected, scroll).hash(h),
+        Body::DmChar(d) => {
+            edit_key(&d.name, h);
+            hash_debug(h, &d.c);
+            (d.sel, d.scroll, d.others.len(), &d.weapons).hash(h);
         }
         Body::Join(MpJoin { code }) => code.hash(h),
         Body::Addr(MpAddr { edit }) => edit_key(edit, h),
@@ -2348,9 +2428,9 @@ fn action_enabled(win: &Win, action: u8, key: &str) -> bool {
         Body::NewGame(ng) if action == 5 && key == "START" => !ng.name.text.is_empty(),
         Body::SaveLoad(sl) if action == 5 && (key == "LOAD" || key == "DELETE") => sl.sel.and_then(|r| sl.game(r)).is_some(),
         Body::SaveLoad(sl) if action == 5 && key == "SAVE" => sl.sel.is_some() && !sl.edit.get().trim().is_empty() && crate::save::can_save(false),
-        Body::Host(h) if action == ACT_START => h.code.is_some(),
+        Body::Host(h) if action == ACT_START => h.open && h.all_ready,
         Body::Chars(c) if action == ACT_CHAR_GO => c.sel.is_some(),
-        Body::Join(j) if action == ACT_JOIN_CODE => imsim_net::valid_code(&j.code),
+        Body::Join(j) if action == ACT_JOIN_CODE => mp_join_act(&j.code).is_some(),
         Body::Browse(b) if action == ACT_JOIN_ROW => b.sel.is_some(),
         _ => true,
     }
@@ -2371,6 +2451,8 @@ fn draw_body(u: &mut Ui<W>, win: &mut Win, fonts: &Fonts, cx: i32, cy: i32, wait
         Body::Browse(b) => draw_mp_browse(u, b, cx, cy),
         Body::Chars(c) => draw_mp_chars(u, c, cx, cy),
         Body::Addr(a) => draw_mp_addr(u, a, cx, cy),
+        Body::Wait(w) => draw_mp_wait(u, w, cx, cy),
+        Body::DmChar(d) => draw_dm_char(u, d, cx, cy),
         Body::Choices { choices } => draw_choices(u, choices, &win.f, &mut win.drop, cx, cy),
         Body::NewGame(ng) => draw_new_game(u, ng, focus, fonts, cx, cy),
         Body::Keys(k) if k.pad => draw_pad_keys(u, k, cx, cy, waiting_keys),
@@ -2856,6 +2938,10 @@ enum Act {
     MpLeave,
     /// Ours: Online Services saved: the lobby's new address (as typed), then connect there.
     MpSetAddr(String),
+    /// Ours: join with a direct code (Choose Character first).
+    MpDirect(String),
+    /// Ours: the connect-failed box's Play Offline.
+    MpOffline,
 }
 
 /// A new save's description: where the player is (DeusExLevelInfo.MissionLocation), as the original's default.
@@ -3351,6 +3437,11 @@ fn open_from_game(
         let w = pad_map_box(hud, assets);
         st.push(w);
     }
+    // Deathmatch, After the Match = Back to Room: the host chooses the next match.
+    if crate::deathmatch::take_room_open() {
+        let w = open_window(hud, assets, "MenuScreenMatchSettings");
+        st.push(w);
+    }
     // A keypad was used (Keypad.ActivateKeypadWindow).
     if let Some((title, text)) = EXTERNAL_BOX.lock().ok().and_then(|mut b| b.take()) {
         let w = msg_box(hud, assets, &title, &text, true, MsgPurpose::External);
@@ -3700,6 +3791,14 @@ fn left_press(cx: &mut InCx) -> Option<&'static str> {
                                 acts.extend(mp_browse_join(b));
                             }
                         }
+                        Body::DmChar(d) if l == 0 => {
+                            if d.sel == Some(r) {
+                                if let Some(m) = d.step(1) {
+                                    acts.push(Act::Msg("Deathmatch Character".into(), m, false, MsgPurpose::Info));
+                                }
+                            }
+                            d.sel = Some(r);
+                        }
                         Body::Chars(c) if l == 0 => {
                             c.sel = Some(r);
                             if double {
@@ -3884,9 +3983,33 @@ fn screen_typing(cx: &mut InCx, k: &KeyCode, text: &Option<String>) -> bool {
             return true;
         }
     }
+    // The deathmatch character creator: arrows work the list, everything else types the name.
+    if let Body::DmChar(d) = &mut win.body {
+        let msg = match k {
+            KeyCode::ArrowUp => {
+                d.move_sel(-1);
+                None
+            }
+            KeyCode::ArrowDown => {
+                d.move_sel(1);
+                None
+            }
+            KeyCode::ArrowLeft => d.step(-1),
+            KeyCode::ArrowRight | KeyCode::Enter | KeyCode::NumpadEnter => d.step(1),
+            KeyCode::Escape | KeyCode::Tab => return false,
+            _ => {
+                d.name.key(*k, text.as_deref(), shift, ctrl);
+                None
+            }
+        };
+        if let Some(m) = msg {
+            acts.push(Act::Msg("Deathmatch Character".into(), m, false, MsgPurpose::Info));
+        }
+        return true;
+    }
     // The join screen's room code.
     if let Body::Join(j) = &mut win.body {
-        return mp_join_typing(j, k, text);
+        return mp_join_typing(j, k, text, ctrl);
     }
     // The server address (host names, IPv4 / IPv6, a port).
     if let Body::Addr(a) = &mut win.body {
@@ -3961,7 +4084,7 @@ fn menu_key(cx: &mut InCx, k: &KeyCode) {
                     st.waiting_key = Some(0.0);
                 }
                 Body::NewGame(_) | Body::Keypad(_) => {}
-                Body::Host(_) | Body::Join(_) | Body::Browse(_) | Body::Chars(_) | Body::Addr(_) => mp_enter(win, acts),
+                Body::Host(_) | Body::Join(_) | Body::Browse(_) | Body::Chars(_) | Body::Addr(_) | Body::Wait(_) => mp_enter(win, acts),
                 Body::SaveLoad(sl) => {
                     let saving = sl.saving;
                     let heading = !saving
@@ -3996,7 +4119,9 @@ fn menu_key(cx: &mut InCx, k: &KeyCode) {
         KeyCode::ArrowLeft | KeyCode::ArrowRight => {
             // MenuUIScreenWindow: left / right cycle the focused choice.
             if let (Some(W::ChoiceBtn(i)), Body::Host(h)) = (win.focus, &mut win.body) {
-                mp_host_cycle(h, i, if *k == KeyCode::ArrowLeft { -1 } else { 1 });
+                if let Some(e) = mp_host_cycle(h, i, if *k == KeyCode::ArrowLeft { -1 } else { 1 }) {
+                    acts.push(Act::Msg("Host Room".into(), e, false, MsgPurpose::Info));
+                }
             }
             if let (Some(W::ChoiceBtn(i)), Body::Choices { choices }) = (win.focus, &mut win.body) {
                 if let Some(c) = choices.get_mut(i as usize) {
@@ -4237,6 +4362,8 @@ fn apply_acts(
             }
             Act::MpLeave => mp_leave(st),
             Act::MpSetAddr(a) => mp_set_addr(st, hud, assets, &a),
+            Act::MpDirect(code) => mp_direct(st, hud, assets, code),
+            Act::MpOffline => mp_offline(st, hud, assets),
         }
     }
 }
@@ -4268,9 +4395,13 @@ fn help_text(top_w: &Win, assets: &mut RuntimeAssets) -> String {
             None => "Type to search the options.".into(),
         },
         (Body::Host(h), focus) => mp_host_help(h, focus, &top_w.f),
+        (Body::DmChar(d), _) => d.help(),
         (Body::Addr(_), _) => "The online services' host name or IP address, with :port when it isn't 27962 (ask whoever runs \
              the server). Empty: this PC. Save & Connect or [Enter].".into(),
-        (Body::Join(_), _) => "Type the four-character code the host gave you (letters and digits; codes never use look-alikes such as zero and O), then Join Room or [Enter].".into(),
+        (Body::Join(_), _) => "Type the host's room code: four characters from online services, or the long direct code (Ctrl+V pastes it). Then Join Room or [Enter].".into(),
+        (Body::Wait(w), _) if !w.connected => "Connecting to the host...".into(),
+        (Body::Wait(w), _) if w.ready => "Ready. The game starts when the host starts it.".into(),
+        (Body::Wait(_), _) => "Press Ready when you are; the host starts the game once everyone is.".into(),
         (Body::Choices { .. }, _) if top_w.f.class == "MenuScreenBrightness" => {
             pstr(&assets.classes.defaults("MenuScreenBrightness"), "HelpMessage")
         }
@@ -4459,6 +4590,7 @@ fn scroll_by(win: &mut Win, id: u8, d: i32) {
         Body::Achieve(av) if id == 0 => av.scroll = (av.scroll + d).max(0),
         Body::Browse(b) if id == 0 => b.scroll = (b.scroll + d).max(0),
         Body::Chars(c) if id == 0 => c.scroll = (c.scroll + d).max(0),
+        Body::Wait(w) if id == 0 => w.scroll = (w.scroll + d).max(0),
         Body::Welcome(sc) if id == 0 => *sc = (*sc + d).max(0),
         Body::NewGame(ng) if id == 1 => ng.desc_scroll = (ng.desc_scroll + d).max(0),
         _ => {}
@@ -4479,6 +4611,7 @@ fn set_scroll(win: &mut Win, id: u8, v: i32) {
         Body::Achieve(av) if id == 0 => av.scroll = v,
         Body::Browse(b) if id == 0 => b.scroll = v,
         Body::Chars(c) if id == 0 => c.scroll = v,
+        Body::Wait(w) if id == 0 => w.scroll = v,
         Body::Welcome(sc) if id == 0 => *sc = v,
         Body::NewGame(ng) if id == 1 => ng.desc_scroll = v,
         _ => {}
@@ -4572,7 +4705,11 @@ fn save_load_action(st: &mut Menus, top: usize, key: &str, hud: &mut ClassicHud,
     match key {
         "LOAD" => {
             if let Some(g) = game {
-                acts.push(Act::LoadGame(g.path));
+                // Hosting: not a character someone in the room already plays as.
+                match crate::netplay::name_taken(&g.char_name).filter(|_| crate::netplay::is_host() && !g.char_name.trim().is_empty()) {
+                    Some(who) => acts.push(Act::Msg("Name Taken".into(), name_taken_text(&who), false, MsgPurpose::MpResult)),
+                    None => acts.push(Act::LoadGame(g.path)),
+                }
             }
         }
         "SAVE" => {
@@ -4627,6 +4764,9 @@ fn activate(st: &mut Menus, top: usize, w: W, right: bool, hud: &mut ClassicHud,
             match action {
                 1 | 4 => {
                     save_choices(win);
+                    if win.f.class == "MenuScreenMatchSettings" {
+                        crate::deathmatch::room_go();
+                    }
                     crate::sound::play_player("DeusExSounds.UserInterface.Menu_OK", 0.25, 0.0);
                     acts.push(Act::Pop);
                 }
@@ -4641,9 +4781,12 @@ fn activate(st: &mut Menus, top: usize, w: W, right: bool, hud: &mut ClassicHud,
                     // MenuScreenNewGame START.
                     if let Body::NewGame(ng) = &win.body {
                         let name = ng.name.get().trim().to_string();
+                        let taken = crate::netplay::name_taken(&name);
                         if name.is_empty() {
                             let d = assets.classes.defaults("MenuScreenNewGame");
                             acts.push(Act::Msg(pstr(&d, "NameBlankTitle"), pstr(&d, "NameBlankPrompt"), false, MsgPurpose::NameBlank));
+                        } else if let Some(who) = taken.filter(|_| key == "START") {
+                            acts.push(Act::Msg("Name Taken".into(), name_taken_text(&who), false, MsgPurpose::MpResult));
                         } else if key == "START" {
                             let lddp = crate::travel::lddp();
                             let female = lddp && ng.portrait % 2 == 1;
@@ -4722,7 +4865,13 @@ fn activate(st: &mut Menus, top: usize, w: W, right: bool, hud: &mut ClassicHud,
         }
         (W::ChoiceBtn(i) | W::ChoiceVal(i), Body::Host(h)) => {
             crate::sound::play_player("DeusExSounds.UserInterface.Menu_Press", 0.25, 0.0);
-            mp_host_cycle(h, i, if right { -1 } else { 1 });
+            if let Some(e) = mp_host_cycle(h, i, if right { -1 } else { 1 }) {
+                acts.push(Act::Msg("Host Room".into(), e, false, MsgPurpose::Info));
+            }
+        }
+        (W::Header(k), Body::Host(h)) => {
+            crate::sound::play_player("DeusExSounds.UserInterface.Menu_Press", 0.25, 0.0);
+            mp_host_widget(h, k, acts);
         }
         (W::Header(k), Body::Browse(b)) => {
             crate::sound::play_player("DeusExSounds.UserInterface.Menu_Press", 0.25, 0.0);
@@ -4827,7 +4976,24 @@ const ACT_MP_NEWGAME: u8 = 44;
 /// The connect-failed box: Change Address; Online Services: Save & Connect.
 const ACT_ADDR: u8 = 45;
 const ACT_ADDR_SAVE: u8 = 46;
-const ACT_LAST: u8 = ACT_ADDR_SAVE;
+/// The connect-failed box: Play Offline; the waiting room: Leave, Ready / Not Ready.
+const ACT_OFFLINE: u8 = 47;
+const ACT_LEAVE: u8 = 48;
+const ACT_READY: u8 = 49;
+/// The host's game screen: carry on with the game already up (as its character).
+const ACT_MP_PLAYON: u8 = 50;
+/// Host Room: Match Settings; the deathmatch character creator: Save Character, Delete; the multiplayer screen
+/// and Host Room: Deathmatch Character.
+const ACT_MATCH: u8 = 51;
+const ACT_DMCHAR_SAVE: u8 = 52;
+const ACT_DMCHAR_DEL: u8 = 53;
+const ACT_DMCHAR: u8 = 54;
+const ACT_LAST: u8 = ACT_DMCHAR;
+/// Host Room widgets: Copy Code, and a Kick per player row (40 + row).
+const HDR_COPY: u8 = 29;
+const HDR_KICK: u8 = 40;
+/// Player rows the Host Room's panel shows.
+const HOST_ROWS: usize = 5;
 
 /// How often the open multiplayer screen reads online services again.
 const MP_POLL: f32 = 0.25;
@@ -4844,6 +5010,24 @@ struct MpLink {
     join_code: String,
     /// The room found, kept while a character is chosen for it.
     joined: Option<imsim_net::client::Joined>,
+    /// Ours: playing without online services (rooms by direct code only).
+    offline: bool,
+    /// The direct code being joined (instead of `joined`).
+    direct: Option<String>,
+    /// Hosting without online services failed: why (shown by mp_tick).
+    host_error: Option<String>,
+    /// The waiting room is (or was just) up: closing it leaves the host's lobby.
+    waiting: bool,
+}
+
+/// MenuScreenWaitingRoom: a joiner in the host's lobby before the game starts.
+struct MpWait {
+    /// Player, status, ping.
+    rows: Vec<Vec<String>>,
+    ready: bool,
+    /// In the host's lobby (else still connecting).
+    connected: bool,
+    scroll: i32,
 }
 
 /// Choose Character: the player's multiplayer characters (id, name, saved), newest first, after a "New Character"
@@ -4866,8 +5050,18 @@ struct MpHost {
     /// The room's code once the lobby has handed one out.
     code: Option<String>,
     players: u8,
-    /// IPs of players who looked the room up, newest last.
-    joiners: Vec<String>,
+    /// Without online services: no lobby code, no browser.
+    offline: bool,
+    /// The game session is up (netplay host).
+    open: bool,
+    /// The long direct code (no lobby needed) and what opening the router's port said.
+    direct: Option<String>,
+    note: String,
+    /// The room's players: (id, name, ready, ping ms, host, me).
+    lobby: Vec<(u8, String, bool, u32, bool, bool)>,
+    all_ready: bool,
+    /// Copy Code was pressed (the button says Copied for a moment).
+    copied: Option<std::time::Instant>,
 }
 
 /// Online Services: the lobby's address being typed.
@@ -4921,16 +5115,17 @@ fn mp_window(assets: &mut RuntimeAssets, class: &str) -> (Frame, Body) {
                 key: String::new(),
                 enabled: true,
             };
-            // Wells 13..121 for the buttons, 157 for the connection line, 193 for the server's address; 229 left
-            // out (Previous Menu moves up from 266).
-            const CUT: (i32, i32) = (224, 36);
-            f.cuts.push(CUT);
-            f.ch -= CUT.1;
+            // Wells 13..121 for the buttons, 157 for the connection line, 193 for the server's address, 229 for
+            // the deathmatch character.
+            const CUT: (i32, i32) = (224, 0);
+            let mut dm = b("Deathmatch Character", 229, 1, "MenuScreenDmCharacter");
+            dm.enabled = crate::dmchar::blocked().is_none();
             let buttons = vec![
                 b("Host Room", 13, 1, "MenuScreenHostRoom"),
                 b("Join Room", 49, 1, "MenuScreenJoinRoom"),
                 b("Lobby Browser", 85, 1, "MenuScreenLobbyBrowser"),
                 b("Online Services", 121, 1, "MenuScreenOnlineServices"),
+                dm,
                 b("Previous Menu", 266 - CUT.1, 2, ""),
             ];
             let addr = format!("Server: {}", crate::online::server_addr());
@@ -4941,11 +5136,28 @@ fn mp_window(assets: &mut RuntimeAssets, class: &str) -> (Frame, Body) {
             f.class = class.to_string();
             f.title = "Host Room".into();
             let choices = mp_host_choices();
-            let slots = art_rows(&f);
-            cut_empty_rows(&mut f, choices.len(), slots);
-            f.actions = vec![(0, ACT_START, "Start Game".into(), String::new()), (2, ACT_CLOSE_ROOM, "Close Room".into(), String::new())];
+            f.actions = vec![
+                (0, ACT_START, "Start Game".into(), String::new()),
+                (0, ACT_MATCH, "Match Settings".into(), String::new()),
+                (0, ACT_DMCHAR, "Character".into(), String::new()),
+                (2, ACT_CLOSE_ROOM, "Close Room".into(), String::new()),
+            ];
             let name = crate::travel::with_session(|s| s.name.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Player".into());
-            (f, Body::Host(MpHost { choices, name, code: None, players: 1, joiners: Vec::new() }))
+            // All nine rows of art: the six choices, then the players panel over the last three.
+            let host = MpHost {
+                choices,
+                name,
+                code: None,
+                players: 1,
+                offline: false,
+                open: false,
+                direct: None,
+                note: String::new(),
+                lobby: Vec::new(),
+                all_ready: true,
+                copied: None,
+            };
+            (f, Body::Host(host))
         }
         "MenuScreenJoinRoom" => {
             let mut f = frame(assets, "MenuScreenOptions");
@@ -4970,6 +5182,31 @@ fn mp_window(assets: &mut RuntimeAssets, class: &str) -> (Frame, Body) {
             edit.cur = edit.text.len();
             edit.anchor = 0;
             (f, Body::Addr(MpAddr { edit }))
+        }
+        "MenuScreenWaitingRoom" => {
+            let mut f = frame(assets, "MenuScreenCustomizeKeys");
+            f.class = class.to_string();
+            f.title = "Waiting Room".into();
+            f.actions = vec![(2, ACT_LEAVE, "Leave".into(), String::new()), (2, ACT_READY, "Ready".into(), String::new())];
+            (f, Body::Wait(MpWait { rows: Vec::new(), ready: false, connected: false, scroll: 0 }))
+        }
+        "MenuScreenDmCharacter" => {
+            let mut f = frame(assets, "MenuScreenCustomizeKeys");
+            f.class = class.to_string();
+            f.title = "Deathmatch Character".into();
+            f.actions = vec![
+                (2, 2, "Cancel".into(), String::new()),
+                (2, ACT_DMCHAR_SAVE, "Save Character".into(), String::new()),
+                (0, ACT_DMCHAR_DEL, "Delete".into(), String::new()),
+            ];
+            let c = crate::dmchar::last().unwrap_or_else(|| {
+                let mut c = crate::dmchar::fresh();
+                if let Some(n) = crate::travel::with_session(|s| s.name.clone()).filter(|n| !n.trim().is_empty()) {
+                    c.name = n;
+                }
+                c
+            });
+            (f, Body::DmChar(DmEdit::new(c)))
         }
         "MenuScreenChooseCharacter" => {
             let mut f = frame(assets, "MenuScreenLoadGame");
@@ -5033,7 +5270,14 @@ fn mp_host_choices() -> Vec<Choice> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
     let modern = crate::remaster::is_modern();
     vec![
-        mp_choice("MpMode", "|&Game Mode", "Co-op: play the story together. Deathmatch: fight each other.", s(&["Co-op", "Deathmatch"]), 0),
+        mp_choice(
+            "MpMode",
+            "|&Game Mode",
+            "Co-op: play the story together. Deathmatch: everyone for themselves on the multiplayer maps. Team Deathmatch: UNATCO against the NSF, up to 8 a side. Match Settings sets the map and limits.",
+            // (Android hosts co-op only: deathmatch needs Modern and Augmentique.)
+            if crate::platform::android() { s(&["Co-op"]) } else { s(&["Co-op", "Deathmatch", "Team Deathmatch"]) },
+            0,
+        ),
         mp_choice(
             "MpRoom",
             "|&Room",
@@ -5048,13 +5292,11 @@ fn mp_host_choices() -> Vec<Choice> {
             (2..=imsim_net::MAX_PLAYERS).map(|n| n.to_string()).collect(),
             (d.max_players.clamp(2, imsim_net::MAX_PLAYERS) - 2) as usize,
         ),
-        mp_choice(
-            "MpLook",
-            "|&Look",
-            "Everyone plays in this look. The Classic / Modern switch is off in multiplayer.",
-            s(&["Classic", "Modern"]),
-            if modern { 1 } else { 0 },
-        ),
+        if crate::platform::android() {
+            mp_choice("MpLook", "|&Look", "Android plays Classic: the original game for everyone in the room.", s(&["Classic"]), 0)
+        } else {
+            mp_choice("MpLook", "|&Look", &mp_look_help(!modern), s(&["Classic", "Modern"]), if modern { 1 } else { 0 })
+        },
         mp_choice("MpTough", "|&Tougher Enemies", "Co-op: enemies get tougher with more players.", s(&["Off", "On"]), if d.tough { 1 } else { 0 }),
         mp_choice("MpFriendly", "|&Friendly Fire", "Players' shots and blasts hurt each other.", s(&["Off", "On"]), 0),
     ]
@@ -5064,23 +5306,118 @@ fn mp_host_choices() -> Vec<Choice> {
 fn mp_host_settings(h: &MpHost) -> RoomSettings {
     let v = |k: &str| h.choices.iter().find(|c| c.key == k).map_or(0, |c| c.value.max(0.0) as u8);
     RoomSettings {
-        mode: if v("MpMode") == 1 { Mode::Deathmatch } else { Mode::Coop },
+        mode: match v("MpMode") {
+            1 => Mode::Deathmatch,
+            2 => Mode::TeamDeathmatch,
+            _ => Mode::Coop,
+        },
         public: v("MpRoom") == 0,
         max_players: (2 + v("MpPlayers")).min(imsim_net::MAX_PLAYERS),
         look: if v("MpLook") == 0 { Look::Classic } else { Look::Modern },
         tough: v("MpTough") == 1,
         name: h.name.clone(),
+        detail: mp_dm_detail(v("MpMode")),
+    }
+}
+
+/// A deathmatch room's map and limits for the browser ("Cathedral/20_kills/10_min").
+fn mp_dm_detail(mode: u8) -> String {
+    if mode == 0 {
+        return String::new();
+    }
+    let r = crate::deathmatch::rules_from_settings(crate::deathmatch::Mode::Deathmatch, false);
+    let mut d = crate::deathmatch::map_title(&r.map).replace(' ', "_").replace('\'', "");
+    if r.frag_limit > 0 {
+        d.push_str(&format!("/{}_kills", r.frag_limit));
+    }
+    if r.time_limit > 0 {
+        d.push_str(&format!("/{}_min", r.time_limit));
+    }
+    d
+}
+
+/// The Look choice's help: in Classic it says which of the host's mods are switched off while the room lasts.
+fn mp_look_help(classic: bool) -> String {
+    let base = "Everyone plays in this look. The Classic / Modern switch is off in multiplayer.";
+    match (classic, crate::netplay::classic_mods_note()) {
+        (true, Some(note)) => format!("{base} {note}"),
+        _ => base.to_string(),
     }
 }
 
 /// A host choice stepped (click, Left / Right): the lobby (or, for Friendly Fire, the game session) hears of it at once.
-fn mp_host_cycle(h: &mut MpHost, i: u8, dir: i32) {
-    let Some(c) = h.choices.get_mut(i as usize) else { return };
+/// Classic with mods installed is fine: the host's mods are switched off while the room lasts (netplay::force_look,
+/// said in the Look choice's help). Returns a message for a box (none now).
+fn mp_host_cycle(h: &mut MpHost, i: u8, dir: i32) -> Option<String> {
+    let c = h.choices.get_mut(i as usize)?;
+    let before = c.value;
     c.cycle(dir);
+    // Deathmatch needs Augmentique (outfits, weapon skins) and is played in Modern.
+    if c.key == "MpMode" && c.value > 0.5 {
+        if let Some(why) = crate::dmchar::blocked() {
+            c.value = 0.0;
+            return Some(why.to_string());
+        }
+    }
+    if c.key == "MpLook" && c.value < 0.5 && mp_host_versus(h) {
+        let c = h.choices.get_mut(i as usize)?;
+        c.value = 1.0;
+        return Some("Deathmatch is played in the Modern look.".into());
+    }
+    let c = h.choices.get_mut(i as usize)?;
+    if c.key == "MpMode" {
+        let versus = c.value > 0.5;
+        let changed = (before > 0.5) != versus || (before - c.value).abs() > 0.5;
+        if let Some(l) = h.choices.iter_mut().find(|c| c.key == "MpLook") {
+            if versus {
+                l.value = 1.0;
+            }
+        }
+        if changed {
+            mp_apply_dm(h);
+        }
+    }
+    let Some(c) = h.choices.get_mut(i as usize) else { return None };
+    if c.key == "MpLook" {
+        c.help = mp_look_help(c.value < 0.5);
+    }
     if c.key == "MpFriendly" {
         crate::netplay::set_friendly_fire(c.value > 0.5);
     } else {
         crate::online::update(mp_host_settings(h));
+    }
+    mp_apply_dm(h);
+    None
+}
+
+/// The room is a deathmatch (either kind).
+fn mp_host_versus(h: &MpHost) -> bool {
+    h.choices.iter().find(|c| c.key == "MpMode").is_some_and(|c| c.value > 0.5)
+}
+
+/// The host's deathmatch rules for his room (deathmatch.rs) from the mode, Friendly Fire and Match Settings.
+fn mp_apply_dm(h: &MpHost) {
+    let v = |k: &str| h.choices.iter().find(|c| c.key == k).map_or(0.0, |c| c.value);
+    let mode = match v("MpMode") as u8 {
+        1 => crate::deathmatch::Mode::Deathmatch,
+        2 => crate::deathmatch::Mode::Team,
+        _ => crate::deathmatch::Mode::Coop,
+    };
+    crate::deathmatch::set_rules(mode.versus().then(|| crate::deathmatch::rules_from_settings(mode, v("MpFriendly") > 0.5)));
+}
+
+/// The Host Room's own buttons: Copy Code, Kick on a player's row.
+fn mp_host_widget(h: &mut MpHost, k: u8, acts: &mut Vec<Act>) {
+    if k == HDR_COPY {
+        let Some(code) = h.direct.as_deref() else { return };
+        match crate::netplay::copy_to_clipboard(code) {
+            Ok(()) => h.copied = Some(std::time::Instant::now()),
+            Err(e) => acts.push(Act::Msg("Copy Code".into(), format!("The code couldn't be copied ({e}). It is {code}."), false, MsgPurpose::Info)),
+        }
+    } else if let Some(p) = k.checked_sub(HDR_KICK).and_then(|r| h.lobby.get(r as usize)) {
+        if !p.4 {
+            crate::netplay::kick(p.0);
+        }
     }
 }
 
@@ -5092,7 +5429,10 @@ fn mp_host_help(h: &MpHost, focus: Option<W>, f: &Frame) -> String {
     match (focus, action) {
         (Some(W::ChoiceBtn(i)), _) => h.choices.get(i as usize).map(|c| c.help.clone()).unwrap_or_default(),
         (_, Some(ACT_CLOSE_ROOM)) => "Close the room: everyone in it leaves.".into(),
-        _ if h.code.is_none() => "Creating room...".into(),
+        (Some(W::Header(HDR_COPY)), _) => "Copy the direct code to the clipboard: players can join with it without online services.".into(),
+        (Some(W::Header(k)), _) if k >= HDR_KICK => "Send this player away.".into(),
+        _ if !h.open => "Creating room...".into(),
+        _ if !h.all_ready => "Waiting for every player to be ready.".into(),
         _ if intro_map() => "Start Game: load your game or start a new one; players who join are let in once you're on a playable map.".into(),
         _ => "Start Game: back to your game with the room open; players who join come into your map.".into(),
     }
@@ -5108,9 +5448,13 @@ fn mp_status_text() -> String {
     }
 }
 
-/// The join screen takes the code: letters typed in upper case, only CODE_ALPHABET, at most four; Backspace /
-/// Delete take the last one off. True when the key was the code's (Escape / Enter / Tab / arrows go on).
-fn mp_join_typing(j: &mut MpJoin, k: &KeyCode, text: &Option<String>) -> bool {
+/// Characters of a direct code (15, shown in three groups of five).
+const DIRECT_LEN: usize = 15;
+
+/// The join screen takes the code: letters typed in upper case, only CODE_ALPHABET (dashes and spaces skipped), a
+/// lobby code (4) or a direct code (15); Ctrl+V pastes; Backspace / Delete take the last one off. True when the key
+/// was the code's (Escape / Enter / Tab / arrows go on).
+fn mp_join_typing(j: &mut MpJoin, k: &KeyCode, text: &Option<String>, ctrl: bool) -> bool {
     match k {
         KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Tab => false,
         KeyCode::ArrowUp | KeyCode::ArrowDown | KeyCode::ArrowLeft | KeyCode::ArrowRight => false,
@@ -5118,26 +5462,71 @@ fn mp_join_typing(j: &mut MpJoin, k: &KeyCode, text: &Option<String>) -> bool {
             j.code.pop();
             true
         }
+        KeyCode::KeyV if ctrl => {
+            let pasted = crate::platform::clipboard_get().unwrap_or_default();
+            j.code.clear();
+            mp_code_push(&mut j.code, &pasted);
+            true
+        }
         _ => {
-            for c in text.as_deref().unwrap_or("").chars() {
-                let u = c.to_ascii_uppercase();
-                if j.code.len() < 4 && u.is_ascii() && imsim_net::CODE_ALPHABET.contains(&(u as u8)) {
-                    j.code.push(u);
-                }
+            if !ctrl {
+                mp_code_push(&mut j.code, text.as_deref().unwrap_or(""));
             }
             true
         }
     }
 }
 
+/// Code characters of `text` added to `code` (upper case, the alphabet only, at most a direct code's length).
+fn mp_code_push(code: &mut String, text: &str) {
+    for c in text.chars() {
+        let u = c.to_ascii_uppercase();
+        if code.len() < DIRECT_LEN && u.is_ascii() && imsim_net::CODE_ALPHABET.contains(&(u as u8)) {
+            code.push(u);
+        }
+    }
+}
+
+/// A code as shown: a direct code's characters in groups of five.
+fn mp_code_shown(code: &str) -> String {
+    if code.len() <= 4 {
+        return code.to_string();
+    }
+    let mut s = String::with_capacity(DIRECT_LEN + 2);
+    for (i, c) in code.chars().enumerate() {
+        if i > 0 && i % 5 == 0 {
+            s.push('-');
+        }
+        s.push(c);
+    }
+    s
+}
+
+/// What Join Room does with the code typed: look a lobby code up, or join a direct code.
+fn mp_join_act(code: &str) -> Option<Act> {
+    if code.len() == 4 && imsim_net::valid_code(code) {
+        return Some(Act::Join(code.to_string()));
+    }
+    let shown = mp_code_shown(code);
+    (code.len() == DIRECT_LEN && crate::netplay::is_direct_code(&shown)).then_some(Act::MpDirect(shown))
+}
+
 /// Enter on a multiplayer screen: step the focused host choice, join the typed code or the selected room.
 fn mp_enter(win: &mut Win, acts: &mut Vec<Act>) {
     match (&mut win.body, win.focus) {
-        (Body::Host(h), Some(W::ChoiceBtn(i))) => mp_host_cycle(h, i, 1),
-        (Body::Join(j), _) if imsim_net::valid_code(&j.code) => acts.push(Act::Join(j.code.clone())),
+        (Body::Host(h), Some(W::ChoiceBtn(i))) => {
+            if let Some(e) = mp_host_cycle(h, i, 1) {
+                acts.push(Act::Msg("Host Room".into(), e, false, MsgPurpose::Info));
+            }
+        }
+        (Body::Join(j), _) => acts.extend(mp_join_act(&j.code)),
         (Body::Browse(b), _) => acts.extend(mp_browse_join(b)),
         (Body::Chars(c), _) => acts.extend(mp_chars_go(c)),
         (Body::Addr(a), _) => acts.push(Act::MpSetAddr(a.edit.get())),
+        (Body::Wait(w), _) => {
+            crate::netplay::set_ready(!w.ready);
+            w.ready = !w.ready;
+        }
         _ => {}
     }
 }
@@ -5202,7 +5591,13 @@ fn mp_variant(w: &mut Win) {
             w.f.title = "New Multiplayer Character".into();
             w.focus = Some(W::Edit(0));
         }
-        Body::SaveLoad(_) => w.f.actions.push((0, ACT_MP_NEWGAME, "New Game".into(), String::new())),
+        Body::SaveLoad(_) => {
+            w.f.title = "Host: Choose Your Game".into();
+            w.f.actions.push((0, ACT_MP_NEWGAME, "New Character".into(), String::new()));
+            if !intro_map() {
+                w.f.actions.push((0, ACT_MP_PLAYON, "Play On".into(), String::new()));
+            }
+        }
         _ => {}
     }
 }
@@ -5232,6 +5627,11 @@ fn mp_leave(st: &mut Menus) {
 }
 
 /// Choose Character: the selected row's way in.
+/// The box when a name is already played by someone in the room.
+fn name_taken_text(who: &str) -> String {
+    format!("{who} is already in this room. Every player needs their own name: pick another character or give this one a different name.")
+}
+
 fn mp_chars_go(c: &MpChars) -> Option<Act> {
     match c.sel? {
         0 => Some(Act::Push("MenuScreenNewGame:mp".into())),
@@ -5254,10 +5654,20 @@ fn mp_chars_move(c: &mut MpChars, d: i32) {
 
 /// Into the found room with the chosen character (netplay.rs): the character screens close, a box says how it went.
 fn mp_join_room(st: &mut Menus, hud: &mut ClassicHud, assets: &mut RuntimeAssets) {
-    let text = match st.mp.joined.as_ref().map(crate::netplay::join_room) {
+    let r = match (&st.mp.direct, &st.mp.joined) {
+        (Some(code), _) => Some(crate::netplay::join_code(code)),
+        (None, Some(j)) => Some(crate::netplay::join_room(j)),
+        _ => None,
+    };
+    let text = match r {
         Some(Ok(())) => {
+            // Connected: the waiting room until the host starts.
             st.stack.retain(|w| !matches!(&w.body, Body::Chars(_)) && !matches!(&w.body, Body::NewGame(ng) if ng.multiplayer));
-            "Joining the host's game...".to_string()
+            st.mp.waiting = true;
+            st.mp.poll = 0.0;
+            let w = open_window(hud, assets, "MenuScreenWaitingRoom");
+            st.push(w);
+            return;
         }
         Some(Err(e)) => e,
         None => "The room was lost. Look it up again.".into(),
@@ -5269,16 +5679,62 @@ fn mp_join_room(st: &mut Menus, hud: &mut ClassicHud, assets: &mut RuntimeAssets
 /// The action bar of a multiplayer screen. True when the room was closed.
 fn mp_action(win: &mut Win, action: u8, acts: &mut Vec<Act>) -> bool {
     match (action, &mut win.body) {
-        (ACT_START, Body::Host(h)) if h.code.is_some() => {
-            // On a playable map: back to the game, the room open. On the logo map: the host's story first (a save,
-            // or New Game on the same screen).
-            if intro_map() {
-                acts.push(Act::Push("MenuScreenLoadGame:mp".into()));
-            } else {
-                acts.push(Act::PopAll);
+        (ACT_START, Body::Host(h)) if h.open && h.all_ready => {
+            // The lobby's players come in once a map is up. On a playable map: back to the game, the room open. On
+            // the logo map: the host's story first (a save, or New Game on the same screen).
+            // The host picks his game every time: a save (any character's), a new character (New Game: the
+            // character creator), or, with a game up, carrying on with it.
+            if crate::deathmatch::versus() {
+                // A deathmatch room: the host's story isn't used - the chosen map loads for everyone, each
+                // player as his deathmatch character.
+                match crate::dmchar::blocked() {
+                    Some(why) => acts.push(Act::Msg("Host Room".into(), why.into(), false, MsgPurpose::Info)),
+                    None => match crate::dmchar::last() {
+                        None => {
+                            acts.push(Act::Push("MenuScreenDmCharacter".into()));
+                            acts.push(Act::Msg("Host Room".into(), "Make your deathmatch character first, then Start Game.".into(), false, MsgPurpose::Info));
+                        }
+                        Some(c) => {
+                            mp_apply_dm(h);
+                            let map = crate::deathmatch::rules().map(|r| r.map).unwrap_or_else(|| "DXMP_Cathedral".into());
+                            let was_on = crate::netplay::started();
+                            crate::dmchar::apply(&c);
+                            crate::netplay::start_game();
+                            let file = format!("{map}.dx");
+                            if was_on && !intro_map() {
+                                crate::netplay::host_travel(&map);
+                            }
+                            crate::loader::request(&file, crate::loader::Goal::NewGame(crate::dmchar::new_game(&c)));
+                            acts.push(Act::PopAll);
+                        }
+                    },
+                }
+                return false;
             }
+            crate::netplay::start_game();
+            acts.push(Act::Push("MenuScreenLoadGame:mp".into()));
         }
         (ACT_MP_NEWGAME, _) => acts.push(Act::Push("MenuSelectDifficulty".into())),
+        (ACT_MP_PLAYON, _) => acts.push(Act::PopAll),
+        (ACT_MATCH, _) => acts.push(Act::Push("MenuScreenMatchSettings".into())),
+        (ACT_DMCHAR, _) => match crate::dmchar::blocked() {
+            Some(why) => acts.push(Act::Msg("Deathmatch Character".into(), why.into(), false, MsgPurpose::Info)),
+            None => acts.push(Act::Push("MenuScreenDmCharacter".into())),
+        },
+        (ACT_DMCHAR_SAVE, Body::DmChar(d)) => match dm_char_save(d) {
+            Ok(()) => {
+                crate::sound::play_player("DeusExSounds.UserInterface.Menu_OK", 0.25, 0.0);
+                acts.push(Act::Pop);
+            }
+            Err(m) => acts.push(Act::Msg("Deathmatch Character".into(), m, false, MsgPurpose::Info)),
+        },
+        (ACT_DMCHAR_DEL, Body::DmChar(d)) => {
+            if !d.c.id.is_empty() {
+                crate::dmchar::delete(&d.c.id);
+            }
+            let next = crate::dmchar::list().into_iter().next().unwrap_or_else(crate::dmchar::fresh);
+            *d = DmEdit::new(next);
+        }
         (ACT_ADDR, _) => {
             // From the connect-failed box: the box goes, the address screen comes.
             acts.push(Act::Pop);
@@ -5299,10 +5755,100 @@ fn mp_action(win: &mut Win, action: u8, acts: &mut Vec<Act>) -> bool {
             mp_browse_rebuild(b);
         }
         (ACT_JOIN_ROW, Body::Browse(b)) => acts.extend(mp_browse_join(b)),
-        (ACT_JOIN_CODE, Body::Join(j)) if imsim_net::valid_code(&j.code) => acts.push(Act::Join(j.code.clone())),
+        (ACT_JOIN_CODE, Body::Join(j)) => acts.extend(mp_join_act(&j.code)),
+        (ACT_OFFLINE, _) => {
+            acts.push(Act::Pop);
+            acts.push(Act::MpOffline);
+        }
+        (ACT_READY, Body::Wait(w)) => {
+            crate::netplay::set_ready(!w.ready);
+            w.ready = !w.ready;
+        }
+        (ACT_LEAVE, Body::Wait(_)) => {
+            crate::netplay::leave("");
+            acts.push(Act::Pop);
+        }
         _ => {}
     }
     false
+}
+
+/// Join with a direct code: choose a character first (Choose Character, then netplay::join_code).
+fn mp_direct(st: &mut Menus, hud: &mut ClassicHud, assets: &mut RuntimeAssets, code: String) {
+    if !crate::netplay::is_direct_code(&code) {
+        let w = msg_box(hud, assets, "Join Room", "That isn't a room code.", false, MsgPurpose::MpResult);
+        st.push(w);
+        return;
+    }
+    let room = format!("Direct code {code}: the host's PC is reached without online services.");
+    st.mp.direct = Some(code);
+    st.mp.joined = None;
+    let mut w = open_window(hud, assets, "MenuScreenChooseCharacter");
+    if let Some(Body::Chars(c)) = w.as_mut().map(|w| &mut w.body) {
+        c.room = room;
+    }
+    st.push(w);
+}
+
+/// Play Offline (online services couldn't be reached): the Multiplayer screen without the lobby - rooms are hosted
+/// and joined by direct code.
+fn mp_offline(st: &mut Menus, hud: &mut ClassicHud, assets: &mut RuntimeAssets) {
+    crate::online::disconnect();
+    st.mp = MpLink { online: true, offline: true, ..Default::default() };
+    let mut w = open_window(hud, assets, "MenuScreenMultiplayer");
+    if let Some(Body::Menu { buttons, notes, .. }) = w.as_mut().map(|w| &mut w.body) {
+        for b in buttons.iter_mut().filter(|b| b.invoke == "MenuScreenLobbyBrowser") {
+            b.enabled = false;
+        }
+        if let Some(n) = notes.first_mut() {
+            n.1 = "Offline: rooms by direct code".into();
+        }
+    }
+    st.push(w);
+}
+
+/// A connected joiner's waiting room (or why the host turned him away), a few times a second.
+fn mp_wait_tick(st: &mut Menus, hud: &mut ClassicHud, assets: &mut RuntimeAssets) {
+    let Some(Body::Wait(w)) = st.stack.last_mut().map(|w| &mut w.body) else { return };
+    if crate::netplay::in_game() {
+        // The host started: he travels us in.
+        st.mp.waiting = false;
+        st.stack.clear();
+        return;
+    }
+    if !crate::netplay::active() {
+        let why = crate::netplay::last_end();
+        let why = if why.is_empty() { "The connection to the host was lost.".to_string() } else { why };
+        st.mp.waiting = false;
+        st.pop();
+        let w = msg_box(hud, assets, "Join Room", &why, false, MsgPurpose::MpResult);
+        st.push(w);
+        return;
+    }
+    let lobby = crate::netplay::in_lobby();
+    w.connected |= lobby;
+    w.ready = crate::netplay::is_ready();
+    let rows: Vec<Vec<String>> = crate::netplay::lobby_players()
+        .into_iter()
+        .map(|p| {
+            let who = if p.host { format!("{} (host)", p.name) } else if p.me { format!("{} (you)", p.name) } else { p.name };
+            let state = if p.ready || p.host { "Ready" } else { "Not ready" };
+            let ping = if p.me { String::new() } else { format!("{} ms", p.ping.round() as u32) };
+            vec![who, state.to_string(), ping]
+        })
+        .collect();
+    if rows != w.rows {
+        w.rows = rows;
+    }
+    // The Ready button says what it will do.
+    let label = if w.ready { "Not Ready" } else { "Ready" };
+    if let Some(top) = st.stack.last_mut() {
+        if let Some(a) = top.f.actions.iter_mut().find(|a| a.1 == ACT_READY) {
+            if a.2 != label {
+                a.2 = label.into();
+            }
+        }
+    }
 }
 
 /// Multiplayer pressed: in at once when connected, else connect behind "Connecting to online services...".
@@ -5320,6 +5866,13 @@ fn mp_connect(st: &mut Menus, hud: &mut ClassicHud, assets: &mut RuntimeAssets) 
 
 /// Look a room up by code behind "Looking for room...".
 fn mp_join(st: &mut Menus, hud: &mut ClassicHud, assets: &mut RuntimeAssets, code: String) {
+    if st.mp.offline {
+        let t = "Four-character room codes are looked up by online services. Without them, ask the host for the long direct code.";
+        let w = msg_box(hud, assets, "Join Room", t, false, MsgPurpose::MpResult);
+        st.push(w);
+        return;
+    }
+    st.mp.direct = None;
     crate::online::join(&code);
     st.mp.join_code = code;
     let w = mp_wait_box(hud, assets, "Join Room", "Looking for room...", MsgPurpose::Joining);
@@ -5340,13 +5893,27 @@ fn mp_wait_box(hud: &mut ClassicHud, assets: &mut RuntimeAssets, title: &str, te
 fn mp_opened(link: &mut MpLink, w: &mut Win) {
     match &mut w.body {
         Body::Host(h) => {
-            crate::online::host(mp_host_settings(h));
+            if link.offline {
+                // Without online services: the game socket alone (direct code only), no lobby room.
+                h.offline = true;
+                if let Some(c) = h.choices.iter_mut().find(|c| c.key == "MpRoom") {
+                    c.kind = ChoiceKind::Enum(vec!["Direct Code".into()]);
+                    c.value = 0.0;
+                    c.help = "Without online services the room isn't listed: players join with its direct code.".into();
+                }
+                if let Err(e) = crate::netplay::open_host(crate::online::rules_of(&mp_host_settings(h))) {
+                    link.host_error = Some(e);
+                }
+            } else {
+                crate::online::host(mp_host_settings(h));
+            }
             crate::netplay::set_friendly_fire(h.choices.iter().any(|c| c.key == "MpFriendly" && c.value > 0.5));
             link.hosting = true;
             w.focus = Some(W::ChoiceBtn(0));
         }
         Body::Browse(_) => crate::online::refresh_list(),
         Body::Join(_) | Body::Addr(_) => w.focus = Some(W::ChoiceBtn(0)),
+        Body::Wait(_) => link.waiting = true,
         _ => {}
     }
     link.poll = 0.0;
@@ -5354,7 +5921,7 @@ fn mp_opened(link: &mut MpLink, w: &mut Win) {
 
 /// A window of the multiplayer screens (or one of their boxes).
 fn mp_win(w: &Win) -> bool {
-    matches!(w.body, Body::Host(_) | Body::Join(_) | Body::Browse(_) | Body::Chars(_))
+    matches!(w.body, Body::Host(_) | Body::Join(_) | Body::Browse(_) | Body::Chars(_) | Body::Wait(_))
         || matches!(&w.body, Body::NewGame(ng) if ng.multiplayer)
         || w.f.class == "MenuScreenMultiplayer"
         || matches!(&w.body, Body::Msg(m) if matches!(m.purpose, MsgPurpose::Connecting | MsgPurpose::Joining | MsgPurpose::MpResult))
@@ -5380,8 +5947,16 @@ fn mp_tick(st: &mut Menus, dt: f32, hud: &mut ClassicHud, assets: &mut RuntimeAs
         }
         st.mp.hosting = false;
     }
+    // The waiting room closed (Leave, Escape) before the host started: out of his lobby.
+    if st.mp.waiting && !st.stack.iter().any(|w| matches!(w.body, Body::Wait(_))) {
+        st.mp.waiting = false;
+        if crate::netplay::in_lobby() || (session && !crate::netplay::in_game() && !crate::netplay::is_host()) {
+            crate::netplay::leave("");
+        }
+    }
     if !st.stack.iter().any(mp_win) {
-        if !session {
+        // (Asked again: closing the room above ends the host's session.)
+        if !crate::netplay::active() {
             crate::online::disconnect();
         }
         st.mp = MpLink::default();
@@ -5399,8 +5974,12 @@ fn mp_tick(st: &mut Menus, dt: f32, hud: &mut ClassicHud, assets: &mut RuntimeAs
         return;
     }
     st.mp.poll = MP_POLL;
+    if matches!(st.stack.last().map(|w| &w.body), Some(Body::Wait(_))) {
+        mp_wait_tick(st, hud, assets);
+        return;
+    }
     if matches!(st.stack.last().map(|w| &w.body), Some(Body::Host(_))) {
-        if let Some(e) = crate::online::take_host_error() {
+        if let Some(e) = st.mp.host_error.take().or_else(crate::online::take_host_error) {
             // Hosting failed: back off the room's screen, with the reason.
             st.pop();
             st.mp.hosting = false;
@@ -5420,7 +5999,7 @@ fn mp_tick(st: &mut Menus, dt: f32, hud: &mut ClassicHud, assets: &mut RuntimeAs
     let Some(top) = st.stack.last_mut() else { return };
     let multiplayer = top.f.class == "MenuScreenMultiplayer";
     match &mut top.body {
-        Body::Menu { notes, .. } if multiplayer => {
+        Body::Menu { notes, .. } if multiplayer && !st.mp.offline => {
             if let Some((_, n)) = notes.first_mut() {
                 let t = mp_status_text();
                 if *n != t {
@@ -5444,9 +6023,11 @@ fn mp_connecting(st: &mut Menus, hud: &mut ClassicHud, assets: &mut RuntimeAsset
         }
         crate::online::Status::Failed(m) => {
             st.pop();
-            let mut w = msg_box(hud, assets, "Multiplayer", &m, false, MsgPurpose::Info);
+            let text = format!("{m}|nPlay Offline: rooms by direct code.");
+            let mut w = msg_box(hud, assets, "Multiplayer", &text, false, MsgPurpose::Info);
             if let Some(w) = w.as_mut() {
-                w.f.actions.push((0, ACT_ADDR, "Change Address".into(), String::new()));
+                w.f.actions.push((2, ACT_OFFLINE, "Play Offline".into(), String::new()));
+                w.f.actions.push((0, ACT_ADDR, "Server...".into(), String::new()));
             }
             st.push(w);
         }
@@ -5470,7 +6051,13 @@ fn mp_join_answer(st: &mut Menus, hud: &mut ClassicHud, assets: &mut RuntimeAsse
                 j.max_players,
                 if j.tough { ", tougher enemies" } else { "" },
             );
+            let versus = j.mode != Mode::Coop;
             st.mp.joined = Some(j);
+            if versus {
+                // A deathmatch room: in as the deathmatch character (story characters stay out of it).
+                mp_dm_join(st, hud, assets);
+                return;
+            }
             let mut w = open_window(hud, assets, "MenuScreenChooseCharacter");
             if let Some(Body::Chars(c)) = w.as_mut().map(|w| &mut w.body) {
                 c.room = room;
@@ -5484,10 +6071,33 @@ fn mp_join_answer(st: &mut Menus, hud: &mut ClassicHud, assets: &mut RuntimeAsse
     }
 }
 
+/// Joining a deathmatch room: Augmentique is needed; the last deathmatch character plays (a new one named after
+/// the story character when there's none yet; Deathmatch Character edits it).
+fn mp_dm_join(st: &mut Menus, hud: &mut ClassicHud, assets: &mut RuntimeAssets) {
+    if let Some(why) = crate::dmchar::blocked() {
+        let w = msg_box(hud, assets, "Join Room", why, false, MsgPurpose::MpResult);
+        st.push(w);
+        return;
+    }
+    let c = crate::dmchar::last().unwrap_or_else(|| {
+        let mut c = crate::dmchar::fresh();
+        if let Some(n) = crate::travel::with_session(|s| s.name.clone()).filter(|n| !n.trim().is_empty()) {
+            c.name = n;
+        }
+        crate::dmchar::save(&mut c);
+        crate::dmchar::set_current(c.clone());
+        c
+    });
+    crate::dmchar::apply(&c);
+    crate::netplay::choose_character(crate::dmchar::new_game(&c), None);
+    mp_join_room(st, hud, assets);
+}
+
 fn mp_mode_name(m: Mode) -> &'static str {
     match m {
         Mode::Coop => "Co-op",
         Mode::Deathmatch => "Deathmatch",
+        Mode::TeamDeathmatch => "Team DM",
     }
 }
 
@@ -5500,15 +6110,40 @@ fn mp_look_name(l: Look) -> &'static str {
 
 /// The host's screen: the room's code and players, who found it.
 fn mp_poll_host(h: &mut MpHost) {
+    // Match Settings may have changed under the room: the rules, and the browser's line.
+    mp_apply_dm(h);
+    static DETAIL: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let settings = mp_host_settings(h);
+    if let Ok(mut d) = DETAIL.lock() {
+        if *d != settings.detail {
+            d.clone_from(&settings.detail);
+            crate::online::update(settings);
+        }
+    }
     if let Some(hd) = crate::online::hosted() {
         if h.code.as_deref() != Some(hd.code.as_str()) {
             h.code = Some(hd.code);
         }
         h.players = hd.players;
     }
-    let j = crate::online::joiners();
-    if j != h.joiners {
-        h.joiners = j;
+    h.open = crate::netplay::is_host();
+    let direct = crate::netplay::direct_code();
+    if direct != h.direct {
+        h.direct = direct;
+    }
+    let note = crate::netplay::direct_note();
+    if note != h.note {
+        h.note = note;
+    }
+    let lobby: Vec<(u8, String, bool, u32, bool, bool)> =
+        crate::netplay::lobby_players().into_iter().map(|p| (p.id, p.name, p.ready || p.host, p.ping.round().max(0.0) as u32, p.host, p.me)).collect();
+    if lobby != h.lobby {
+        h.lobby = lobby;
+    }
+    h.players = h.players.max(h.lobby.len() as u8);
+    h.all_ready = crate::netplay::all_ready();
+    if h.copied.is_some_and(|t| t.elapsed().as_secs_f32() > 2.0) {
+        h.copied = None;
     }
 }
 
@@ -5554,7 +6189,8 @@ fn mp_browse_rebuild(b: &mut MpBrowse) {
                 r.code.clone(),
                 r.name.clone(),
                 mp_mode_name(r.mode).into(),
-                mp_look_name(r.look).into(),
+                // Deathmatch rooms are always Modern: their map instead.
+                if r.mode == Mode::Coop || r.detail.is_empty() { mp_look_name(r.look).into() } else { r.detail.split('/').next().unwrap_or("").replace('_', " ") },
                 format!("{}/{}", r.players, r.max_players),
                 if r.tough { "+".into() } else { String::new() },
                 format!("{} ms", mp_ping(b, r)),
@@ -5622,58 +6258,264 @@ fn draw_menu_note(u: &mut Ui<W>, x: i32, w: i32, y: i32, text: &str, cx: i32, cy
     u.c.set_clip(None);
 }
 
-/// MenuScreenHostRoom: the choices, then the room's box on the right (code, players, who found it).
+/// MenuScreenHostRoom: the choices, the room's box on the right (lobby code, direct code + Copy Code, the router
+/// note), and the players panel under them (ready, ping, Kick).
+/// The deathmatch character creator: the character being edited, its name field, the list's selection.
+struct DmEdit {
+    c: crate::dmchar::DmChar,
+    name: Edit,
+    sel: Option<usize>,
+    scroll: i32,
+    /// The saved characters (Character row cycles through them and a new one).
+    others: Vec<crate::dmchar::DmChar>,
+    /// The weapon rows (classes with Augmentique skins).
+    weapons: Vec<String>,
+}
+
+/// The creator's fixed rows before the weapons.
+const DM_ROWS: usize = 5;
+
+impl DmEdit {
+    fn new(c: crate::dmchar::DmChar) -> DmEdit {
+        let mut name = Edit::new(20);
+        name.text = c.name.chars().collect();
+        name.cur = name.text.len();
+        name.anchor = 0;
+        DmEdit { c, name, sel: Some(1), scroll: 0, others: crate::dmchar::list(), weapons: crate::dmchar::skin_weapons() }
+    }
+    fn rows(&self) -> Vec<Vec<String>> {
+        let c = &self.c;
+        let mut v = vec![
+            vec!["Character".into(), if c.id.is_empty() { "New character".into() } else { "Saved".into() }],
+            vec!["Body".into(), if c.female { "Female (Lay D Denton)".into() } else { "Male".into() }],
+            vec!["Face".into(), format!("{} of 5", c.skin.min(4) + 1)],
+            vec!["Augmentique Outfit".into(), crate::dmchar::outfit_name(c)],
+            vec!["Record".into(), format!("{} kills, {} deaths, {} wins", c.total_kills, c.deaths, c.wins)],
+        ];
+        for w in &self.weapons {
+            let skins = crate::dmchar::skins_for(c, w);
+            let cur = crate::dmchar::chosen_skin(c, w);
+            let name = skins.iter().find(|s| s.0 == cur).map_or_else(|| cur.clone(), |s| s.1.clone());
+            let locked = skins.iter().filter(|s| s.2 > 0).count();
+            let val = if locked > 0 { format!("{name} ({locked} locked)") } else { name };
+            v.push(vec![format!("{} skin", crate::dmchar::weapon_name(w)), val]);
+        }
+        v
+    }
+    /// Change the selected row (Enter / click / Right: next; Left: back). A message for a box.
+    fn step(&mut self, dir: i32) -> Option<String> {
+        let r = self.sel?;
+        self.c.name = self.name.get().trim().to_string();
+        match r {
+            0 => {
+                // Saved characters, then a new one.
+                let n = self.others.len() as i32 + 1;
+                let cur = self.others.iter().position(|o| o.id == self.c.id).map_or(n - 1, |i| i as i32);
+                let next = (cur + dir).rem_euclid(n) as usize;
+                let c = self.others.get(next).cloned().unwrap_or_else(|| crate::dmchar::DmChar { name: "Agent".into(), outfit: "default".into(), ..Default::default() });
+                *self = DmEdit { sel: Some(0), ..DmEdit::new(c) };
+            }
+            1 => {
+                if !self.c.female && !crate::dmchar::female_possible() {
+                    return Some("The female body is Lay D Denton's: add that mod on the launcher's Mods page.".into());
+                }
+                self.c.female = !self.c.female;
+                if !crate::augmentique::outfits_for(self.c.female).iter().any(|o| o.1 == self.c.outfit) {
+                    self.c.outfit = "default".into();
+                }
+            }
+            2 => self.c.skin = ((self.c.skin as i32 + dir).rem_euclid(5)) as u8,
+            3 => crate::dmchar::cycle_outfit(&mut self.c, dir),
+            4 => {}
+            i => {
+                if let Some(w) = self.weapons.get(i - DM_ROWS).cloned() {
+                    crate::dmchar::cycle_skin(&mut self.c, &w, dir);
+                }
+            }
+        }
+        None
+    }
+    fn move_sel(&mut self, d: i32) {
+        let n = (DM_ROWS + self.weapons.len()) as i32;
+        let next = (self.sel.map_or(-1, |s| s as i32) + d).clamp(0, n - 1);
+        self.sel = Some(next as usize);
+        let (y, h) = (next * ROW_H, 268 - 22);
+        if y < self.scroll {
+            self.scroll = y;
+        }
+        if y + ROW_H > self.scroll + h {
+            self.scroll = y + ROW_H - h;
+        }
+    }
+    fn help(&self) -> String {
+        let c = &self.c;
+        match self.sel {
+            Some(0) => "Your saved deathmatch characters (click to switch), or a new one. Kills and skins belong to each character.".into(),
+            Some(1) => if crate::dmchar::female_possible() { "Male, or Lay D Denton's female JC.".into() } else { "Male. The female body needs the Lay D Denton mod.".into() },
+            Some(2) => "Your face: the five new-game faces.".into(),
+            Some(3) => "Every Augmentique outfit for this body. The other players see you in it.".into(),
+            Some(4) => format!("{} matches played. Kills with each weapon earn its skins.", c.matches),
+            Some(i) if i >= DM_ROWS => {
+                let Some(w) = self.weapons.get(i - DM_ROWS) else { return String::new() };
+                let kills = crate::dmchar::kills_with(c, w);
+                let list: Vec<String> = crate::dmchar::skins_for(c, w)
+                    .into_iter()
+                    .skip(1)
+                    .map(|(_, n, need)| if need == 0 { n } else { format!("{n} ({need} more)") })
+                    .collect();
+                format!("{} kills with the {}. Skins: {}. Others see your skin on your weapon.", kills, crate::dmchar::weapon_name(w), list.join(", "))
+            }
+            _ => "Name your deathmatch character above.".into(),
+        }
+    }
+}
+
+/// The creator: Name field over the list's headers, the rows.
+fn draw_dm_char(u: &mut Ui<W>, d: &mut DmEdit, cx: i32, cy: i32) {
+    header_button(u, W::Header(0), cx + 10, cy + 3, 62, "Name");
+    u.c.fill(cx + 73, cy + 3, 262, 18, Style::Normal, BLACK);
+    edit_field(u, W::Edit(5), cx + 75, cy + 3, 257, &mut d.name, true, true);
+    let rows = d.rows();
+    list(u, 0, (cx + 11, cy + 23, 369, 268), &[170, 199], &rows, d.sel, &mut d.scroll, false);
+}
+
+/// Save Character: named, kept, played from now on.
+fn dm_char_save(d: &mut DmEdit) -> Result<(), String> {
+    let name = d.name.get().trim().to_string();
+    if name.is_empty() {
+        return Err("Give your character a name.".into());
+    }
+    if let Some(who) = crate::netplay::name_taken(&name) {
+        return Err(name_taken_text(&who));
+    }
+    d.c.name = name;
+    crate::dmchar::save(&mut d.c);
+    crate::dmchar::set_current(d.c.clone());
+    Ok(())
+}
+
 fn draw_mp_host(u: &mut Ui<W>, h: &MpHost, f: &Frame, drop: &mut Option<(u8, i32)>, cx: i32, cy: i32) {
     draw_choices(u, &h.choices, f, drop, cx, cy);
-    let (bx, by, bw, bh) = (cx + 394, cy + 22, 136, 198);
+    draw_mp_host_codes(u, h, cx, cy);
+    draw_mp_host_players(u, h, cx, cy);
+}
+
+/// A black box with the menu's border colour (as the save screen's snapshot well).
+fn mp_box(u: &mut Ui<W>, (bx, by, bw, bh): Rect) {
     u.c.fill(bx, by, bw, bh, Style::Normal, BLACK);
     for (x, y, w, hh) in [(0, 0, bw, 1), (0, bh - 1, bw, 1), (0, 0, 1, bh), (bw - 1, 0, 1, bh)] {
         u.c.fill(bx + x, by + y, w, hh, Style::Normal, m_col(3));
     }
+}
+
+/// The Host Room's codes box: the lobby code (with online services), the direct code and its Copy Code button, the
+/// note about the router's port.
+fn draw_mp_host_codes(u: &mut Ui<W>, h: &MpHost, cx: i32, cy: i32) {
+    let (bx, by, bw, bh) = (cx + 394, cy + 22, 136, 210);
+    mp_box(u, (bx, by, bw, bh));
     let (fh, fs) = (u.f.headers.clone(), u.f.small.clone());
     let big = u.hud.font(u.assets, "FontMenuExtraLarge").unwrap_or_else(|| u.f.title.clone());
-    u.c.text(&fh, bx, by + 8, bw, fh.height, HAlign::Center, VAlign::Top, m_col(8), "Room Code:");
-    match &h.code {
-        Some(code) => u.c.text(&big, bx, by + 24, bw, big.height, HAlign::Center, VAlign::Top, WHITE, code),
-        None => u.c.text(&fs, bx, by + 30, bw, fs.height, HAlign::Center, VAlign::Top, m_col(8), "Creating room..."),
-    }
-    let max = mp_host_settings(h).max_players;
-    let public = h.choices.iter().any(|c| c.key == "MpRoom" && c.value < 0.5);
-    let y0 = by + 28 + big.height;
-    u.c.text(&fs, bx, y0, bw, fs.height, HAlign::Center, VAlign::Top, m_col(8), &format!("Players: {} / {max}", h.players));
-    let reach = if public { "Listed in the browser" } else { "Private: share the code" };
-    u.c.text(&fs, bx, y0 + fs.height + 2, bw, fs.height, HAlign::Center, VAlign::Top, m_col(8), reach);
-    // Who looked the room up, newest first, as many as fit.
-    let (lx, lw) = (bx + 5, bw - 10);
-    let mut ly = y0 + 2 * fs.height + 10;
     u.c.set_clip(Some((bx + 1, by + 1, bw - 2, bh - 2)));
-    for j in h.joiners.iter().rev() {
-        // (The lobby's line may carry more after the IP.)
-        let ip = j.split_whitespace().next().unwrap_or(j);
-        let lines = wrap(&fs, &format!("Someone at {ip} found your room"), lw);
-        if ly + lines.len() as i32 * fs.height > by + bh - 4 {
-            break;
-        }
-        for l in &lines {
-            u.c.text(&fs, lx, ly, lw, fs.height, HAlign::Left, VAlign::Top, m_col(3), l);
-            ly += fs.height;
-        }
-        ly += 2;
+    u.c.text(&fh, bx, by + 6, bw, fh.height, HAlign::Center, VAlign::Top, m_col(8), "Room Code:");
+    let mut y = by + 20;
+    match (&h.code, h.offline) {
+        (Some(code), false) => u.c.text(&big, bx, y, bw, big.height, HAlign::Center, VAlign::Top, WHITE, code),
+        (None, false) => u.c.text(&fs, bx, y + 6, bw, fs.height, HAlign::Center, VAlign::Top, m_col(8), "Creating room..."),
+        (_, true) => u.c.text(&fs, bx, y + 6, bw, fs.height, HAlign::Center, VAlign::Top, m_col(8), "Offline: none"),
     }
+    y += big.height + 6;
+    u.c.text(&fh, bx, y, bw, fh.height, HAlign::Center, VAlign::Top, m_col(8), "Direct Code:");
+    y += fh.height + 2;
+    let direct = h.direct.as_deref().unwrap_or("Working it out...");
+    u.c.text(&fs, bx, y, bw, fs.height, HAlign::Center, VAlign::Top, if h.direct.is_some() { WHITE } else { m_col(8) }, direct);
+    y += fs.height + 4;
+    u.c.set_clip(None);
+    let copy = if h.copied.is_some() { "Copied!" } else { "Copy Code" };
+    action_button(u, W::Header(HDR_COPY), bx + 14, y, bw - 28, copy, h.direct.is_some());
+    y += 23;
+    u.c.set_clip(Some((bx + 1, by + 1, bw - 2, bh - 2)));
+    u.wrapped(&fs, bx + 6, y, bw - 12, by + bh - 4 - y, HAlign::Left, VAlign::Top, m_col(3), &h.note);
     u.c.set_clip(None);
 }
 
-/// MenuScreenJoinRoom: "Room Code" and the code box (the letters still to type shown as _).
+/// The Host Room's players panel (over the art's last three rows): name, ready, ping, Kick for joiners.
+fn draw_mp_host_players(u: &mut Ui<W>, h: &MpHost, cx: i32, cy: i32) {
+    let (px, py, pw, ph) = (cx + 7, cy + 238, 523, 110);
+    mp_box(u, (px, py, pw, ph));
+    let max = mp_host_settings(h).max_players;
+    let head = format!("Players {} / {max}", h.lobby.len().max(1));
+    let cols = [(250, head.as_str()), (110, "Status"), (80, "Ping"), (73, "")];
+    let mut hx = px + 3;
+    for (k, (w, t)) in cols.iter().enumerate() {
+        header_button(u, W::Header(60 + k as u8), hx, py + 3, *w, t);
+        hx += w;
+    }
+    let fs = u.f.small.clone();
+    let row_h = 15;
+    for (r, (_, name, ready, ping, host, me)) in h.lobby.iter().take(HOST_ROWS).enumerate() {
+        let ry = py + 21 + r as i32 * row_h;
+        let name = if name.trim().is_empty() { "Player" } else { name.as_str() };
+        let who = match (*host, *me) {
+            (true, true) => format!("{name} (host, you)"),
+            (true, false) => format!("{name} (host)"),
+            (false, true) => format!("{name} (you)"),
+            _ => name.to_string(),
+        };
+        let col = m_col(8);
+        u.c.set_clip(Some((px + 6, ry, 244, row_h)));
+        u.c.text(&fs, px + 8, ry, 242, row_h, HAlign::Left, VAlign::Center, col, &who);
+        u.c.set_clip(None);
+        let state = if *ready { "Ready" } else { "Not ready" };
+        u.c.text(&fs, px + 3 + 250 + 5, ry, 105, row_h, HAlign::Left, VAlign::Center, col, state);
+        if !*me {
+            u.c.text(&fs, px + 3 + 360 + 5, ry, 75, row_h, HAlign::Left, VAlign::Center, col, &format!("{ping} ms"));
+        }
+        if !*host {
+            header_button(u, W::Header(HDR_KICK + r as u8), px + 3 + 440 + 6, ry, 62, "Kick");
+        }
+    }
+    let more = h.lobby.len().saturating_sub(HOST_ROWS);
+    let note = if more > 0 {
+        format!("and {more} more")
+    } else if h.lobby.len() <= 1 {
+        "Nobody has joined yet. Share a code: players wait here until you start.".to_string()
+    } else {
+        String::new()
+    };
+    if !note.is_empty() {
+        let ry = py + 21 + h.lobby.len().min(HOST_ROWS) as i32 * row_h;
+        u.c.text(&fs, px + 8, ry, pw - 16, row_h, HAlign::Left, VAlign::Center, m_col(3), &note);
+    }
+}
+
+/// MenuScreenJoinRoom: "Room Code" and the code box (a lobby code's letters still to type shown as _; a direct code
+/// in groups of five).
 fn draw_mp_join(u: &mut Ui<W>, j: &MpJoin, cx: i32, cy: i32) {
     let y = cy + 27;
     action_button(u, W::ChoiceBtn(0), cx + 7, y, 243, "|&Room Code", true);
-    let mut shown = String::with_capacity(4);
-    shown.push_str(&j.code);
-    while shown.len() < 4 {
+    let mut shown = mp_code_shown(&j.code);
+    if j.code.len() < 4 {
+        while shown.len() < 4 {
+            shown.push('_');
+        }
+    } else if j.code.len() < DIRECT_LEN {
         shown.push('_');
     }
-    info_button(u, cx + 7 + 270, y, 77, &shown, m_btn(1));
-    u.hit(W::Edit(3), (cx + 7 + 270, y, 77, 19), true);
+    info_button(u, cx + 7 + 270, y, 220, &shown, m_btn(1));
+    u.hit(W::Edit(3), (cx + 7 + 270, y, 220, 19), true);
+}
+
+/// MenuScreenWaitingRoom: who's in the host's lobby and whether they're ready.
+fn draw_mp_wait(u: &mut Ui<W>, w: &mut MpWait, cx: i32, cy: i32) {
+    header_button(u, W::Header(0), cx + 10, cy + 3, 162, "Player");
+    header_button(u, W::Header(1), cx + 175, cy + 3, 157, "Status");
+    let (lx, ly, lw, lh) = (cx + 11, cy + 23, 369, 268);
+    list(u, 0, (lx, ly, lw, lh), &[164, 110, 95], &w.rows, None, &mut w.scroll, false);
+    if w.rows.is_empty() {
+        let fs = u.f.small.clone();
+        let t = if w.connected { "Waiting for the host..." } else { "Connecting to the host..." };
+        u.wrapped(&fs, lx + 10, ly + 10, lw - 20, 40, HAlign::Center, VAlign::Top, m_col(8), t);
+    }
 }
 
 /// MenuScreenLobbyBrowser: filter headers, the room list, the selected room's card, the list's state.
@@ -5717,6 +6559,7 @@ fn draw_mp_browse(u: &mut Ui<W>, b: &mut MpBrowse, cx: i32, cy: i32) {
         y += fh.height + 3;
         let lines = [
             format!("{}, {} look", mp_mode_name(r.mode), mp_look_name(r.look)),
+            r.detail.replace('/', ", ").replace('_', " "),
             format!("{} / {} players", r.players, r.max_players),
             if r.tough { "Tougher enemies".to_string() } else { "Normal enemies".to_string() },
             format!("Ping about {} ms", mp_ping(b, r)),
@@ -5949,7 +6792,7 @@ mod tests {
             ("Secret Agent", Mode::Coop, Look::Modern, 2, false, false, 1),
         ] {
             let mut c = Client::connect(&addr, Duration::from_secs(2)).unwrap();
-            let s = RoomSettings { mode, public, max_players: max, look, tough, name: name.into() };
+            let s = RoomSettings { mode, public, max_players: max, look, tough, name: name.into(), detail: String::new() };
             let (code, token) = c.host(&s, 7790, &"ab".repeat(32), None).unwrap();
             c.update(&token, players, &s).unwrap();
             others.push((c, code));
@@ -5969,18 +6812,37 @@ mod tests {
         assert_eq!(j.max_players, RoomSettings::default().max_players);
         // Game Mode -> Deathmatch, Players 4 -> 6: the lobby hears of each.
         if let Some(Body::Host(h)) = st.stack.last_mut().map(|w| &mut w.body) {
-            mp_host_cycle(h, 0, 1);
-            mp_host_cycle(h, 2, 1);
-            mp_host_cycle(h, 2, 1);
+            assert!(mp_host_cycle(h, 0, 1).is_none());
+            assert!(mp_host_cycle(h, 2, 1).is_none());
+            assert!(mp_host_cycle(h, 2, 1).is_none());
         }
-        wait(&mut st, hud, assets, "the guest's lookup", &|st| matches!(st.stack.last().map(|w| &w.body), Some(Body::Host(h)) if !h.joiners.is_empty()));
+        // The game session is up; the direct code (and its router note) can take a moment.
+        wait(&mut st, hud, assets, "the room's session", &|st| matches!(st.stack.last().map(|w| &w.body), Some(Body::Host(h)) if h.open));
+        mp_wait_direct(&mut st, hud, assets);
         shot(&mut st, hud, assets, "MenuScreenHostRoom");
-        // Start Game: back to the game on a playable map; on the logo map the Load Game screen, with New Game.
+        // The players panel with joiners (one not ready: Start Game waits) and Copy Code's feedback.
+        if let Some(Body::Host(h)) = st.stack.last_mut().map(|w| &mut w.body) {
+            h.lobby.push((1, "Paul Denton".into(), true, 42, false, false));
+            h.lobby.push((2, "Anna Navarre".into(), false, 118, false, false));
+            h.all_ready = false;
+            h.copied = Some(Instant::now());
+        }
+        shot(&mut st, hud, assets, "MP_HostPlayers");
+        {
+            let w = st.stack.last().unwrap();
+            assert!(!action_enabled(w, ACT_START, ""));
+        }
+        if let Some(Body::Host(h)) = st.stack.last_mut().map(|w| &mut w.body) {
+            h.lobby.truncate(1);
+            h.all_ready = true;
+            h.copied = None;
+        }
+        // Start Game: the host's game screen (saves, New Character, and Play On with a game up).
         {
             let mut acts = Vec::new();
             let w = st.stack.last_mut().unwrap();
             mp_action(w, ACT_START, &mut acts);
-            assert!(matches!(acts.as_slice(), [Act::PopAll]));
+            assert!(matches!(acts.as_slice(), [Act::Push(c)] if c == "MenuScreenLoadGame:mp"));
             let m = MISSION.swap(-2, Ordering::Relaxed);
             let mut acts = Vec::new();
             mp_action(st.stack.last_mut().unwrap(), ACT_START, &mut acts);
@@ -6019,9 +6881,12 @@ mod tests {
         mp_opened(&mut st.mp, &mut w);
         if let Body::Join(j) = &mut w.body {
             for t in ["d", "x", "0", "2"] {
-                mp_join_typing(j, &KeyCode::KeyA, &Some(t.into()));
+                mp_join_typing(j, &KeyCode::KeyA, &Some(t.into()), false);
             }
             assert_eq!(j.code, "DX2");
+            assert!(mp_join_act(&j.code).is_none());
+            mp_join_typing(j, &KeyCode::KeyA, &Some("3".into()), false);
+            assert!(matches!(mp_join_act(&j.code), Some(Act::Join(c)) if c == "DX23"));
         }
         st.push(Some(w));
         shot(&mut st, hud, assets, "MenuScreenJoinRoom");
@@ -6045,8 +6910,19 @@ mod tests {
         shot(&mut st, hud, assets, "MP_NewCharacter");
         mp_join_room(&mut st, hud, assets);
         assert!(!st.stack.iter().any(|w| matches!(&w.body, Body::Chars(_)) || matches!(&w.body, Body::NewGame(ng) if ng.multiplayer)));
-        shot(&mut st, hud, assets, "MP_JoinFound");
-        st.stack.pop();
+        // Connected (to a host that never answers here): the waiting room, then as it looks in the host's lobby.
+        assert!(matches!(st.stack.last().map(|w| &w.body), Some(Body::Wait(_))));
+        assert!(st.mp.waiting);
+        shot(&mut st, hud, assets, "MP_WaitingConnecting");
+        if let Some(Body::Wait(w)) = st.stack.last_mut().map(|w| &mut w.body) {
+            w.connected = true;
+            w.rows = vec![
+                vec!["Gunther (host)".into(), "Ready".into(), "38 ms".into()],
+                vec!["Paul Denton".into(), "Ready".into(), "61 ms".into()],
+                vec!["JC Denton (you)".into(), "Not ready".into(), String::new()],
+            ];
+        }
+        shot(&mut st, hud, assets, "MenuScreenWaitingRoom");
         // In a session the main menu offers Leave Multiplayer.
         if crate::netplay::active() {
             let mut w = open_window(hud, assets, "MenuMain").unwrap();
@@ -6058,6 +6934,16 @@ mod tests {
             shot(&mut st, hud, assets, "MP_MainLeave");
             st.stack.pop();
         }
+        // Leave on the waiting room: out of the session.
+        {
+            let mut acts = Vec::new();
+            mp_action(st.stack.last_mut().unwrap(), ACT_LEAVE, &mut acts);
+            assert!(matches!(acts.as_slice(), [Act::Pop]));
+            st.stack.pop();
+            mp_tick(&mut st, 0.02, hud, assets);
+            assert!(!st.mp.waiting && !crate::netplay::active());
+        }
+        st.stack.retain(|w| !matches!(&w.body, Body::Msg(_)));
         let bad = if private == "ZZZZ" { "YYYY" } else { "ZZZZ" };
         mp_join(&mut st, hud, assets, bad.into());
         wait(&mut st, hud, assets, "the failed join", &|st| top_box(st, MsgPurpose::MpResult));
@@ -6084,7 +6970,7 @@ mod tests {
         shot(&mut st, hud, assets, "MP_ConnectFailed");
         // Change Address on that box: the Online Services screen, then saving there rewrites only LobbyServer= and
         // connects again (still nothing there: the reason again).
-        let (i, _) = st.stack.last().unwrap().f.actions.iter().enumerate().find(|(_, a)| a.1 == ACT_ADDR).expect("Change Address");
+        let (i, _) = st.stack.last().unwrap().f.actions.iter().enumerate().find(|(_, a)| a.1 == ACT_ADDR).expect("Server...");
         let mut acts = Vec::new();
         let top = st.stack.len() - 1;
         activate(&mut st, top, W::Act(i as u8), false, hud, assets, &mut acts);
@@ -6119,6 +7005,93 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&launcher).unwrap(), "GamePath=C:\\Games\\Deus Ex\r\nModPath=D:\\Mods\r\n");
         let _ = std::fs::remove_file(&launcher);
         drop(others);
+        preview_offline(out, &mut st, hud, assets, fonts);
+    }
+
+    /// Wait (at most 10 s, no failure) for the Host Room's direct code.
+    fn mp_wait_direct(st: &mut Menus, hud: &mut ClassicHud, assets: &mut RuntimeAssets) {
+        let t = std::time::Instant::now();
+        while t.elapsed() < std::time::Duration::from_secs(10) {
+            if matches!(st.stack.last().map(|w| &w.body), Some(Body::Host(h)) if h.direct.is_some()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            st.mp.poll = 0.0;
+            mp_tick(st, 0.02, hud, assets);
+        }
+        println!("multiplayer preview: no direct code after 10 s");
+    }
+
+    /// Without online services: Play Offline on the connect-failed box, the Multiplayer screen without the browser,
+    /// a Host Room with only the direct code, Join Room taking that code (and refusing a lobby code).
+    fn preview_offline(out: &str, st: &mut Menus, hud: &mut ClassicHud, assets: &mut RuntimeAssets, fonts: &Fonts) {
+        let shot = |st: &mut Menus, hud: &mut ClassicHud, assets: &mut RuntimeAssets, name: &str| {
+            let w = st.stack.last_mut().unwrap();
+            render(hud, assets, fonts, w, &format!("{out}/menu_{name}.rgba"));
+        };
+        std::env::set_var("DXVIEW_LOBBY", "127.0.0.1:1");
+        mp_connect(st, hud, assets);
+        let t = std::time::Instant::now();
+        while !top_box(st, MsgPurpose::Info) {
+            assert!(t.elapsed() < std::time::Duration::from_secs(8), "offline preview: no failure box");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            mp_tick(st, 0.02, hud, assets);
+        }
+        let (i, _) = st.stack.last().unwrap().f.actions.iter().enumerate().find(|(_, a)| a.1 == ACT_OFFLINE).expect("Play Offline");
+        let mut acts = Vec::new();
+        let top = st.stack.len() - 1;
+        activate(st, top, W::Act(i as u8), false, hud, assets, &mut acts);
+        assert!(matches!(acts.as_slice(), [Act::Pop, Act::MpOffline]));
+        st.stack.pop();
+        mp_offline(st, hud, assets);
+        assert!(st.mp.offline);
+        if let Some(Body::Menu { buttons, .. }) = st.stack.last().map(|w| &w.body) {
+            assert!(buttons.iter().any(|b| b.invoke == "MenuScreenLobbyBrowser" && !b.enabled));
+        }
+        shot(st, hud, assets, "MP_Offline");
+        // Host Room offline: the game socket alone.
+        let mut w = open_window(hud, assets, "MenuScreenHostRoom").unwrap();
+        mp_opened(&mut st.mp, &mut w);
+        st.push(Some(w));
+        assert!(st.mp.host_error.is_none(), "{:?}", st.mp.host_error);
+        st.mp.poll = 0.0;
+        mp_tick(st, 0.02, hud, assets);
+        assert!(matches!(st.stack.last().map(|w| &w.body), Some(Body::Host(h)) if h.open && h.offline));
+        mp_wait_direct(st, hud, assets);
+        shot(st, hud, assets, "MP_HostOffline");
+        let direct = match &st.stack.last().unwrap().body {
+            Body::Host(h) => h.direct.clone(),
+            _ => None,
+        };
+        // Join Room offline: the direct code goes to Choose Character, a lobby code is refused.
+        let mut w = open_window(hud, assets, "MenuScreenJoinRoom").unwrap();
+        mp_opened(&mut st.mp, &mut w);
+        if let (Body::Join(j), Some(code)) = (&mut w.body, direct.as_ref()) {
+            mp_join_typing(j, &KeyCode::KeyA, &Some(code.to_ascii_lowercase()), false);
+            assert_eq!(mp_code_shown(&j.code), *code);
+        }
+        st.push(Some(w));
+        shot(st, hud, assets, "MP_JoinDirect");
+        if let Some(code) = direct {
+            let act = match &st.stack.last().unwrap().body {
+                Body::Join(j) => mp_join_act(&j.code),
+                _ => None,
+            };
+            assert!(matches!(&act, Some(Act::MpDirect(c)) if *c == code));
+            mp_direct(st, hud, assets, code.clone());
+            assert!(matches!(st.stack.last().map(|w| &w.body), Some(Body::Chars(c)) if c.room.contains(&code)));
+            assert_eq!(st.mp.direct.as_deref(), Some(code.as_str()));
+            shot(st, hud, assets, "MP_ChooseDirect");
+            st.stack.pop();
+        }
+        mp_join(st, hud, assets, "DX23".into());
+        assert!(top_box(st, MsgPurpose::MpResult));
+        shot(st, hud, assets, "MP_JoinOfflineCode");
+        // Leaving: the room and the session close, nothing stays connected.
+        st.stack.retain(|w| w.f.class == "MenuMain");
+        mp_tick(st, 0.02, hud, assets);
+        assert!(!crate::netplay::active());
+        assert!(!st.mp.online && !st.mp.offline);
     }
 }
 

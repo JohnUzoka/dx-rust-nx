@@ -145,6 +145,9 @@ enum Win {
     Fps,
     /// Debug Mode's corner readout (main.rs overlay_update), top left.
     Debug,
+    /// Multiplayer (ours): the news of the game (joined, left, went down, chat) at the top, and the chat line
+    /// being typed under it.
+    Net,
 }
 
 /// The Debug Mode readout's text (None = hidden).
@@ -209,7 +212,7 @@ pub fn quote_text(lines: &[String], secs: f32) {
 }
 
 impl Win {
-    const ALL: [Win; 20] = [
+    const ALL: [Win; 21] = [
         Win::Hit,
         Win::Compass,
         Win::Ammo,
@@ -230,6 +233,7 @@ impl Win {
         Win::Msg,
         Win::Fps,
         Win::Debug,
+        Win::Net,
     ];
     /// Fixed window sizes in UI units (InitWindow SetSize / ParentRequestedPreferredSize); the log is sized
     /// by the layout.
@@ -250,7 +254,8 @@ impl Win {
             | Win::Info
             | Win::Msg
             | Win::Fps
-            | Win::Debug => (0, 0),
+            | Win::Debug
+            | Win::Net => (0, 0),
             Win::ConCursor | Win::InfoLinkFace => (64, 64),
             Win::InfoLink => crate::conui::INFOLINK_SIZE,
             // DamageHUDDisplay: arrowiconWidth + iconMargin, (iconHeight + iconMargin) x 7 + arrowiconHeight.
@@ -578,7 +583,7 @@ pub fn spawn_classic_hud(
             Pickable::IGNORE,
             GlobalZIndex(-2),
             // The windows share a GlobalZIndex, so ZIndex decides: the InfoLink's portrait lies over the InfoLink.
-            ZIndex(if matches!(w, Win::InfoLinkFace | Win::Fps | Win::Debug) { 1 } else { 0 }),
+            ZIndex(if matches!(w, Win::InfoLinkFace | Win::Fps | Win::Debug | Win::Net) { 1 } else { 0 }),
             HudWindow(w),
         ));
     }
@@ -687,6 +692,9 @@ struct HudFrame {
     debug_lines: Vec<String>,
     debug_w: i32,
     debug_h: i32,
+    net_lines: Vec<(String, [u8; 3])>,
+    net_w: i32,
+    net_h: i32,
     msg_w: i32,
     msg_h: i32,
     ammo_visible: bool,
@@ -791,6 +799,7 @@ pub fn classic_hud_system(
             Win::Msg => "hud::Msg",
             Win::Fps => "hud::Fps",
             Win::Debug => "hud::Debug",
+            Win::Net => "hud::Net",
         });
         // Windows that only change with what they show are redrawn only when that changes.
         let key = window_key(w, &f, snap, hud, &inv, ww, wh, y, dt);
@@ -1030,6 +1039,14 @@ fn hud_frame(
         ),
         _ => (1, 1),
     };
+    let net_lines = crate::netplay::hud_lines();
+    let (net_w, net_h) = match &msg_font {
+        Some(f) if !net_lines.is_empty() => (
+            net_lines.iter().map(|(l, _)| f.width(l)).max().unwrap_or(1).min(sw - 40) + 4,
+            net_lines.len() as i32 * (f.height + 1) + 2,
+        ),
+        _ => (1, 1),
+    };
     let (msg_w, msg_h) = match (&stay_msg, &msg_font) {
         (Some(t), Some(f)) => (f.width(t) + 2, f.height + 2),
         _ => (1, 1),
@@ -1095,6 +1112,9 @@ fn hud_frame(
         debug_lines,
         debug_w,
         debug_h,
+        net_lines,
+        net_w,
+        net_h,
         msg_w,
         msg_h,
         ammo_visible,
@@ -1231,6 +1251,9 @@ impl HudFrame {
             ref debug_lines,
             debug_w,
             debug_h,
+            ref net_lines,
+            net_w,
+            net_h,
             msg_w,
             msg_h,
             ammo_visible,
@@ -1324,6 +1347,7 @@ impl HudFrame {
             }
             Win::Fps => (sw - fps_w - 4, 2, fps_w.max(1), fps_h.max(1), fps_text.is_some()),
             Win::Debug => (4, 4, debug_w.max(1), debug_h.max(1), !debug_lines.is_empty()),
+            Win::Net => (sw / 2 - net_w / 2, 8, net_w.max(1), net_h.max(1), !net_lines.is_empty()),
             Win::Msg => (
                 sw / 2 - msg_w / 2,
                 sh - Win::Belt.size().1 - msg_h - 20,
@@ -1399,7 +1423,7 @@ fn window_key(
     y: i32,
     dt: f32,
 ) -> Option<u64> {
-    let HudFrame { s, sw, face_split, ref con, info_id, ref stay_msg, ref fps_text, ref debug_lines, ref log_lines, .. } = *f;
+    let HudFrame { s, sw, face_split, ref con, info_id, ref stay_msg, ref fps_text, ref debug_lines, ref net_lines, ref log_lines, .. } = *f;
     match w {
         // With the portrait on a window of its own, the InfoLink changes only with its text.
         Win::InfoLink if face_split => con.link.as_ref().map(|l| {
@@ -1436,6 +1460,7 @@ fn window_key(
         Win::Msg => Some(hkey(&(stay_msg, ww, wh, s))),
         Win::Fps => Some(hkey(&(fps_text, ww, wh, s))),
         Win::Debug => Some(hkey(&(debug_lines, ww, wh, s))),
+        Win::Net => Some(hkey(&(net_lines, ww, wh, s))),
         Win::ConCursor => Some(hkey(&(ww, wh, s))),
         // The ammo display changes with the gun, its rounds, the pool and the lock line.
         Win::Ammo => {
@@ -1545,6 +1570,7 @@ fn draw_window(
         ref msg_font,
         ref fps_text,
         ref debug_lines,
+        ref net_lines,
         ref log_font,
         ref log_lines,
         ..
@@ -1613,6 +1639,16 @@ fn draw_window(
                     let y = i as i32 * f.height;
                     canvas.text(f, 1, y + 1, ww, f.height, HAlign::Left, VAlign::Top, [0, 0, 0], l);
                     canvas.text(f, 0, y, ww, f.height, HAlign::Left, VAlign::Top, [220, 255, 220], l);
+                }
+            }
+        }
+        Win::Net => {
+            if let Some(f) = msg_font {
+                for (i, (l, c)) in net_lines.iter().enumerate() {
+                    let y = i as i32 * (f.height + 1);
+                    let x = (ww - f.width(l).min(ww)) / 2;
+                    canvas.text(f, x + 1, y + 1, ww, f.height, HAlign::Left, VAlign::Top, [0, 0, 0], l);
+                    canvas.text(f, x, y, ww, f.height, HAlign::Left, VAlign::Top, *c, l);
                 }
             }
         }
@@ -1716,6 +1752,22 @@ fn place_window(
             (fx, fy)
         };
         let lf = |v: f32| v * s as f32 / window.scale_factor();
+        // Touch: where the window is, for taps on the HUD (touch.rs).
+        if hw.0 == w {
+            let name = match w {
+                Win::Hit => Some("Hit"),
+                Win::Compass => Some("Compass"),
+                Win::Ammo => Some("Ammo"),
+                Win::Belt => Some("Belt"),
+                Win::Log => Some("Log"),
+                Win::Active => Some("Active"),
+                _ => None,
+            };
+            if let Some(n) = name {
+                let r = Rect::new(lf(sx), lf(sy), lf(sx + ww as f32 * k), lf(sy + wh as f32 * k));
+                crate::touch::note_hud(n, visible.then_some(r), lf(k));
+            }
+        }
         let (l, t, wd, ht) = (
             Val::Px(lf(sx)),
             Val::Px(lf(sy)),
@@ -1939,12 +1991,29 @@ fn draw_active(
 ) {
     let (augs_at, items_at, _) = active_layout(snap, avail_h);
     let bg = hud.ui(assets, "HUDIconsBackground");
+    // Touch: where each aug icon is, so a tap switches it (touch.rs).
+    let mut touch_icons = Vec::new();
     if !snap.augs.is_empty() {
         let h = column_height(&AUG_COLUMN, snap.augs.len());
         draw_column_border(hud, assets, c, &AUG_COLUMN, augs_at.0, augs_at.1, h);
         for (k, (hotkey, icon, on)) in snap.augs.iter().enumerate() {
             let x = augs_at.0 + AUG_COLUMN.tile.0;
             let y = augs_at.1 + AUG_COLUMN.tile.1 + k as i32 * (ACTIVE_ICON + 2);
+            const FKEYS: [KeyCode; 10] = [
+                KeyCode::F3,
+                KeyCode::F4,
+                KeyCode::F5,
+                KeyCode::F6,
+                KeyCode::F7,
+                KeyCode::F8,
+                KeyCode::F9,
+                KeyCode::F10,
+                KeyCode::F11,
+                KeyCode::F12,
+            ];
+            if let Some(&key) = (*hotkey as usize).checked_sub(3).and_then(|i| FKEYS.get(i)) {
+                touch_icons.push((Rect::new(x as f32, y as f32, (x + ACTIVE_ICON) as f32, (y + ACTIVE_ICON) as f32), key));
+            }
             if let Some(t) = &bg {
                 c.texture(
                     x,
@@ -2044,6 +2113,7 @@ fn draw_active(
             );
         }
     }
+    crate::touch::note_aug_icons(touch_icons);
 }
 
 /// TextLogWindow: each message word-wrapped to the width; only the newest LOG_LINES lines are kept.

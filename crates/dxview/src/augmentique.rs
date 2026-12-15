@@ -1102,6 +1102,9 @@ fn hdtp_jc() -> bool {
 
 /// Outfit.ApplyOutfitToActor: (mesh, carcass mesh, Texture, MultiSkins).
 fn look(carcass: bool) -> Option<(String, String, String, [String; 8])> {
+    if !active() {
+        return None;
+    }
     let (gi, mesh_id, parts) = worn()?;
     let g = DATA.read().ok()?;
     let d = g.as_ref()?;
@@ -1130,6 +1133,54 @@ fn look(carcass: bool) -> Option<(String, String, String, [String; 8])> {
     }
     let _ = carcass;
     Some((mesh, cmesh, tex, skins))
+}
+
+/// What JC wears now, resolved to paths (mesh, Texture, MultiSkins): a deathmatch player sends it so the others
+/// dress his body the same (deathmatch.rs / dmchar.rs).
+pub fn worn_look() -> Option<(String, String, [String; 8])> {
+    look(false).map(|(m, _, t, s)| (m, t, s))
+}
+
+/// Every outfit for one body (male / female), whether found or not: (outfit index, id, name), by name with the
+/// default first. The deathmatch character creator offers them all.
+pub fn outfits_for(female: bool) -> Vec<(usize, String, String)> {
+    let Ok(g) = DATA.read() else { return Vec::new() };
+    let Some(d) = g.as_ref() else { return Vec::new() };
+    let mut v: Vec<(usize, String, String)> = d
+        .outfits
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|(_, o)| d.groups.get(o.group).is_some_and(|g| g.correct_gender(female)))
+        .map(|(i, o)| (i, o.id.clone(), o.name.clone()))
+        .collect();
+    v.sort_by_key(|o| (o.1 != "default", o.2.to_ascii_lowercase()));
+    v
+}
+
+/// Every skin the mod has for a weapon class ("WeaponPistol"), in the mod's order: (skin id, name).
+pub fn weapon_skins(weapon_class: &str) -> Vec<(String, String)> {
+    let Ok(g) = DATA.read() else { return Vec::new() };
+    let Some(d) = g.as_ref() else { return Vec::new() };
+    let w = format!("DeusEx.{weapon_class}");
+    d.skins.iter().filter(|s| s.weapon.eq_ignore_ascii_case(&w)).map(|s| (s.id.clone(), s.name.clone())).collect()
+}
+
+/// The skin name the mod gives an id on a weapon ("default": the mod's word for none).
+pub fn weapon_skin_name(weapon_class: &str, id: &str) -> String {
+    if id == "default" || id.is_empty() {
+        return text("msgDefault");
+    }
+    weapon_skins(weapon_class).into_iter().find(|s| s.0 == id).map_or_else(|| id.to_string(), |s| s.1)
+}
+
+/// A deathmatch character's outfit and weapon skins on (the mod's state for this session: dmchar.rs).
+pub fn wear(outfit: Option<usize>, weapon_skins: Vec<(String, String)>) {
+    state(|s| {
+        s.equipped = outfit;
+        s.weapon_skins = weapon_skins;
+    });
+    applied();
 }
 
 /// The outfit's mesh for JC (third person, reflections, conversations).
@@ -1506,6 +1557,9 @@ pub fn player_skin(class: &str) -> String {
 
 /// SetDefaultSkin: the skin an NPC's weapon has (its class is among the skin's owners).
 pub fn npc_skin(npc_class: &str, weapon_class: &str) -> String {
+    if !active() {
+        return "default".into();
+    }
     let Ok(g) = DATA.read() else { return "default".into() };
     let Some(d) = g.as_ref() else { return "default".into() };
     let (o1, o2) = (format!("DeusEx.{npc_class}"), format!("DeusEx.{npc_class}Carcass"));

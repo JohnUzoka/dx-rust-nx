@@ -2,6 +2,127 @@
 
 ## Unreleased
 
+## v0.12.0
+
+The highlights since v0.11.0 (the detailed notes for each day follow):
+- **Multiplayer**: co-op for up to 16 players, with the host's game as the story and one shared world: NPCs, doors,
+  switches, alarms, cameras, turrets, mines and bodies. Every player keeps his own character, skills and saves,
+  and players can heal each other with medkits. Our own lobby server has room codes and a public browser; long codes
+  work without it, players on one network find each other, and the router's port is opened by UPnP. Rooms have
+  ready-up, chat and a news feed, and one name per player. Classic rooms switch your mods off while you play.
+- **Deathmatch and Team Deathmatch** (up to 8 v 8) on the original's five multiplayer maps, with the original's
+  rules and damage from a table. Pickups are balanced so each map has one GEP gun that respawns every two minutes.
+  Deathmatch characters unlock Augmentique weapon skins as kill rewards; a Tab scoreboard and the host's Match
+  Settings (frag and time limits, what comes next) round it out.
+- **Android (Classic)**: an APK for 64-bit phones and tablets (Android 10+) that finds your copied game folder,
+  with floating-stick touch controls, a tappable HUD, Bluetooth / USB controllers, optional gyro aim, and Classic
+  co-op online.
+- **Classic completeness**: the original's datacube window, frob info boxes with lock and bypass bars, the key
+  ring's use animation, scroll bars on every persona pane, notes on DataVault images, and the Gore Level and
+  Augmentation Display settings.
+- **Hazards and the world**: pain zones on every map that switch off as the original's do, water currents, map
+  exits that arrive at the right spot, swaying hanging decorations and rolling carts.
+- **Combat and animation**: GMDX's NPC combat for Smarter AI (firing positions, strafing, grenades, wider alarms),
+  Third-Person Cover, Melee Bash, Smooth Animation, Posable Bodies, and glowing surfaces that light their
+  surroundings.
+- **Platforms**: macOS on Apple Silicon (thanks to poltak), a Large HUD by default on a Steam Deck, and the
+  Release Builder for Windows, Linux / Steam Deck, macOS and Android from one window.
+- **Performance**: JohnUzoka's Performance settings from his Nintendo Switch port (Lean Rendering, Lean Updates,
+  Anti-Aliasing, HDR, an FPS counter) and his speed-ups. Procedural textures are made off the main thread, sound
+  no longer holds up the frame, and the renderer's own bookkeeping runs on one thread.
+- **Fixes** from GitHub reports #11, #12, #13, #14, #16 and #37-#40 (training pickups, the key ring, Classic water,
+  doors while carrying a body, mouse look, the toxic pool, thrown bodies), plus a burn timer that ran faster with
+  more people around.
+- Coat cloth is out of the Modern mix; far water in storms is flat.
+
+### Android (Classic) (November 6-7, night)
+- **DX RUST on Android**: 64-bit phones and tablets, Android 10 or newer, as an APK (`dxrust-android.apk`), in
+  Classic (no mods or Modern features). The first run asks for All Files Access, finds your copied Deus Ex folder on
+  the phone or an SD card, and restarts into the game.
+- **Touch controls**: a floating move stick on the left half, drag-to-look and tap-to-fire on the right (a finger
+  held still keeps firing), Use / Jump / Duck / Reload / Zoom over the right thumb, Lean on the left edge, Menu and
+  Items at the top (Chat and Scores in multiplayer). The HUD is tappable: belt slots, augmentation icons, the health
+  figure (Health screen), the compass (Goals), the ammo display (change ammo) and the log. In menus and screens a
+  finger is the mouse (long press = right click, two fingers scroll), with a button for the on-screen keyboard.
+  Android's Back is Escape.
+- **Controllers** over Bluetooth or USB, through the same controller code as the PC (our copy of winit hands their
+  sticks, triggers and buttons to the game instead of turning them into touches).
+- **Gyro Aim** (off by default) and Touch settings (look speed, button size and opacity, vibration) under
+  Settings > Enhancements > Touch.
+- **Multiplayer**: Android joins and hosts Classic co-op rooms.
+- Android defaults: a Large HUD, Lean Rendering and Lean Updates on, HDR off, 60 fps at most.
+- The Release Builder and the *Release builds* workflow make the APK on GitHub.
+- The game is now a library (`dxview`) that the desktop exe and the Android app both start.
+
+### Deathmatch and co-op fixes (November 6, night)
+- **Deathmatch and Team Deathmatch** (up to 8 v 8) on the original's five multiplayer maps (Area 51 Bunker,
+  Cathedral, Vandenberg CMD, Missile Silo, Smuggler's Lair), Modern with Augmentique. The original's rules: spawns
+  away from enemies, the multiplayer start kit, scoring, frag and time limits, kill lines. Damage from a table
+  (headshots with a pistol or rifle kill). Balanced pickups per map: one GEP gun (back 2 minutes after it's taken),
+  at most one of each heavy weapon, the rest spread evenly; pickups are shared and respawn for everyone.
+- **Deathmatch Character** (Multiplayer screen): name, body (female with Lay D Denton), face, Augmentique outfit,
+  record, and a skin per weapon - kills with a weapon unlock its Augmentique skins (10, 25, 50... kills).
+- **Scoreboard** on Tab in any multiplayer session: kills, deaths, heals given, streak, ping; teams side by side.
+- **One name per player**: a room won't take a second player under a name someone already plays as (the joiner is
+  told to pick or rename a character), and the host can't load or make a character under a joiner's name.
+- **Match Settings** for the host: map, frag limit, time limit, what comes after a match, team auto-balance; a
+  results screen at the end of a match.
+- Co-op fixes: floating items no longer jitter; NPCs killed on the host die (and ragdoll) for everyone; mines and gas
+  grenades, turrets, cameras, alarms and hacking are one shared world run by the host; on Hard and Realistic a
+  fallen player waits 10 s to respawn and the level restarts if everyone is down at once.
+- Coat cloth is out of the Modern mix (switched off once); far water in storms no longer shows facets.
+
+### Multiplayer fixes (November 6, evening)
+- **Classic rooms with mods installed**: hosting (or joining) a Classic room switches your mods off while you play
+  instead of refusing; they come back when you leave. The Look choice says which mods are switched off.
+- **Heal each other**: Use on another player with a medkit in your inventory heals him (the medkit's amount with
+  your Medicine skill). His name tag shows his health and how many medkits you carry.
+- **The host picks his game**: Start Game opens "Host: Choose Your Game" - any character's saves, New Character (the
+  character creator), or Play On with the game that's up. The others see the host's chosen name and look.
+- Fix: a male JC looked broken (his face on Lay D Denton's body) on the screen of a player who plays Lay D Denton.
+
+### Release Builder (November 6)
+- **DXBuilder.exe** (built by `BUILD_BUILDER.bat`) makes the Windows, Linux / Steam Deck and macOS releases from one
+  window: Windows on the PC, Linux in WSL (or on GitHub), macOS on GitHub's Macs, with live logs, Cancel, and a
+  *Draft GitHub release* button. It replaces `BUILD_RELEASE.bat`.
+- `tools/release/build_linux.sh` and `setup_linux.sh` (the Linux build, usable on any Linux too) and the
+  *Release builds* GitHub workflow.
+
+### Multiplayer, round two (November 6)
+- **Play without the online services**: every room also gets a long code (like `ABCDE-FGHIJ-KLMNO`) holding the
+  host's address and his key's fingerprint, so players can join with it even when the lobby server is down. *Copy
+  Code* puts it on the clipboard. The game asks the host's router to open its port (UPnP) and says when you need
+  to forward it by hand; players on the same network find the host by themselves.
+- **Ready-up**: everyone in the room marks Ready, then the host's *Start Game* lights up. The host can remove a
+  player.
+- **Chat** (Y) and a **news feed** at the top of the screen: who joined or left, who died and who did it, chat lines.
+- **Mod parity**: Classic rooms are played without mods; in a Modern room every player needs the host's mods (the
+  room says which to turn on or off).
+- **Play Offline**: when the online services can't be reached, host and join by long code from the Multiplayer
+  screen. After joining, a waiting room shows who's ready.
+- **Shared world, round two**: decorations (broken, pushed, carried, thrown) and items dropped in the world are the
+  same for everyone; bodies are searched through the host, so each is looted once; joiners see laser tripwires and
+  NPC rockets and darts; guards see joiners by their own light, speed, crouch and camo; name tags over players;
+  the player list on P; "An alarm was raised!" and how each player died in the feed; a lost host returns you to
+  the title.
+- `dxlobby` gained *Open port on router (UPnP)*, which forwards 27962 TCP and UDP to the PC running it.
+
+### Combat and animation (November 6)
+- **Smarter AI** gains GMDX's combat: firing positions picked between shots, strafing across your aim, sprinting
+  sideways and backing off from blades, some guards running round corners gun up, others holding their ground;
+  soldiers throw grenades (gas, and for MJ12 also EMP, scramble and LAM) at a player who stays put; alarms are
+  heard 3096 units away, soldiers and robots answer any alarm and search where it points.
+- **Third-Person Cover**: in third person, Q / E swap shoulders and peek round the wall or corner beside you.
+- **Melee Bash** (F): club with the gun in your hands; it can knock a guard out.
+- **Smooth Animation**: longer, eased blends between moves for people, JC's body and the weapon in hand, and smooth
+  turning; shots and blows stay on the original's frames.
+- **Posable Bodies**: take hold of a ragdoll's arm, leg or head with Use and drag it into a new pose.
+- **Glowing Surfaces** now light their surroundings: screens, signs and lamps cast their own colour on nearby
+  walls, floors and people (baked when the map loads; nothing extra per frame).
+- Fix: an alarm box that went off always searches at itself (it kept an old search point).
+- The README and the welcome screen explain multiplayer in a few lines.
+- ROADMAP.md is now a short list.
+
 ### Multiplayer, first playable co-op (November 5-6, night)
 - **Multiplayer** on the main menu (Achievements moved below it). Nothing goes online until you press it, then a
   "Connecting to online services..." box (Cancel stops it). Its screens are drawn like the rest of the menus:

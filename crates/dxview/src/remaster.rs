@@ -31,11 +31,12 @@ pub const PRESET: &[(&str, f32)] = &[
     ("EnhancedFX", 1.0),
     ("SkeletalCharacters", 1.0),
     ("Ragdolls", 1.0),
+    ("PosableBodies", 1.0),
+    ("SmoothAnimation", 1.0),
     ("FluidBlood", 1.0),
     ("RemasteredLighting", 1.0),
     ("EmissiveSurfaces", 1.0),
     ("AugGlows", 1.0),
-    ("CoatCloth", 1.0),
     ("DiegeticHealing", 1.0),
     ("FirstPersonBody", 1.0),
     ("HurtPoses", 1.0),
@@ -79,6 +80,7 @@ pub const PRESET: &[(&str, f32)] = &[
     ("Mantling", 1.0),
     ("Sprint", 1.0),
     ("MeleeArc", 1.0),
+    ("MeleeBash", 1.0),
     ("ModernAim", 1.0),
     ("DiegeticScope", 1.0),
     ("NPCFiniteAmmo", 1.0),
@@ -87,6 +89,7 @@ pub const PRESET: &[(&str, f32)] = &[
     ("SmoothLean", 1.0),
     ("SurfaceFootsteps", 1.0),
     ("ThirdPerson", 1.0),
+    ("ThirdPersonCover", 1.0),
     ("ThrownNoise", 1.0),
     // Interface.
     ("AmmoMaxCyan", 1.0),
@@ -134,6 +137,19 @@ fn applies(key: &str) -> bool {
     key != "Weather" || crate::weather::available()
 }
 
+/// A setting only the Modern look or a mod has (left out of Android's Enhancements: Android is Classic only).
+pub fn modern_only(key: &str) -> bool {
+    PRESET.iter().any(|p| p.0 == key) || MOD_KEYS.iter().any(|m| m.0 == key) || key.starts_with("Modern")
+}
+
+/// Android: every Modern feature off for this run (Classic only), whatever the settings file says.
+pub fn force_classic() {
+    for (k, _) in PRESET {
+        crate::settings::set(k, 0.0);
+    }
+    crate::settings::set("ModernMode", 0.0);
+}
+
 /// Modern right now. Before the switch was ever used, the look of the settings decides: Modern when most of the
 /// enhancements are on.
 pub fn is_modern() -> bool {
@@ -149,6 +165,16 @@ pub fn is_modern() -> bool {
 /// until a menu saves), as it would have been had the switch been made after it existed. Only keys the file doesn't
 /// mention at all - a feature the player turned off stays off.
 pub fn fill_new_modern_keys() {
+    // Coat Cloth left the Modern mix (2026-11-06: the coats looked better swaying as one piece): switched off once
+    // for players who had it from the preset; a player who turns it back on keeps it.
+    if !crate::settings::has("CoatClothRetired") {
+        crate::settings::set("CoatClothRetired", 1.0);
+        crate::settings::set("CoatCloth", 0.0);
+        if crate::settings::has("Modern.CoatCloth") {
+            crate::settings::set("Modern.CoatCloth", 0.0);
+        }
+        crate::settings::save();
+    }
     if !crate::settings::has("ModernMode") || !is_modern() {
         return;
     }
@@ -206,6 +232,53 @@ pub fn switch(to_modern: bool) -> bool {
 }
 
 /// The save the in-place reload goes through.
+/// 0 idle, 1 asked, 2 saving, 3 loading.
+static RELOAD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Rebuild the map being played in place (save, then load that save), without the wipe: multiplayer uses it when a
+/// room's look turns mods or the visual mod settings on or off while a map is up. Nothing happens on the logo map
+/// or where the game can't save (the next map load picks the change up there).
+pub fn request_reload() {
+    if !crate::menus::intro_map() {
+        let _ = RELOAD.compare_exchange(0, 1, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+fn reload_system(time: Res<Time<Real>>, mut since: Local<f32>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    match RELOAD.load(Relaxed) {
+        1 => {
+            if crate::loader::busy() {
+                return;
+            }
+            if !crate::save::can_save(false) {
+                RELOAD.store(0, Relaxed);
+                return;
+            }
+            let _ = std::fs::remove_file(swap_path());
+            crate::save::request(swap_path(), "Multiplayer look");
+            *since = 0.0;
+            RELOAD.store(2, Relaxed);
+        }
+        2 => {
+            *since += time.delta_secs();
+            if swap_path().exists() {
+                crate::save::load(std::path::Path::new(""), &swap_path());
+                RELOAD.store(3, Relaxed);
+            } else if *since > 3.0 {
+                RELOAD.store(0, Relaxed);
+            }
+        }
+        3 => {
+            if !crate::loader::busy() {
+                let _ = std::fs::remove_file(swap_path());
+                RELOAD.store(0, Relaxed);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn swap_path() -> std::path::PathBuf {
     crate::save::dir().join("ClassicModernSwap.ron")
 }
@@ -280,7 +353,7 @@ impl Plugin for RemasterPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(bevy::ui_render::UiMaterialPlugin::<WipeMaterial>::default())
             .add_systems(Startup, setup_wipe_shader)
-            .add_systems(Update, wipe_system);
+            .add_systems(Update, (wipe_system, reload_system));
         use bevy::render::{Render, RenderApp, RenderSystems};
         if let Some(r) = app.get_sub_app_mut(RenderApp) {
             r.add_systems(Render, count_waiting.in_set(RenderSystems::Cleanup));
@@ -390,10 +463,7 @@ pub fn wipe_system(
                 let _ = switch(!is_modern());
                 return;
             }
-            // Multiplayer: the room sets the look for everyone.
-            if keys.just_pressed(KeyCode::Tab) && free && crate::netplay::look_locked() {
-                crate::classic_hud::client_message("The room's host chose the look for everyone.");
-            }
+            // Multiplayer: the room sets the look for everyone, and Tab is the scoreboard there (scoreboard.rs).
             let free = free && !crate::netplay::look_locked();
             if (keys.just_pressed(KeyCode::Tab) && free) || auto {
                 eprintln!("REMASTER capture");
