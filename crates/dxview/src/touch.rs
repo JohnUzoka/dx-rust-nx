@@ -327,9 +327,10 @@ fn layout(w: f32, h: f32, ui: bool) -> Vec<Placed> {
     let mut v = Vec::new();
     let mut put = |btn: Btn, at: Vec2, r: f32| v.push(Placed { btn, at, r, lit: false, down: false });
     if ui {
-        // A screen: Android gets the keyboard key, bottom-left. The Switch has none: tapping a field
-        // opens its own system keyboard (`type_into`, through the click the tap makes).
-        if crate::platform::android() {
+        // A screen: the KEYS button shows where a tap on a field doesn't open a system keyboard by
+        // itself (Android's on-screen keys; the desktop test keeps it). The Switch has none: tapping
+        // a field opens its own system keyboard (`type_into`, through the click the tap makes).
+        if !cfg!(target_os = "horizon") {
             put(Btn::Keyboard, Vec2::new(1.2 * b, h - 1.2 * b), 0.8 * b);
         }
         return v;
