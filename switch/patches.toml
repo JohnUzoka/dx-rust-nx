@@ -15,6 +15,10 @@ gilrs-core = { path = "switch/patches/gilrs-core" }
 # hidapi 2.6.7, whose build script stops on an OS it has no backend for. This copy builds on Horizon and
 # reports that there are no HID devices (src/horizon.rs); dualsense.rs then runs without a DualSense.
 hidapi = { path = "switch/patches/hidapi" }
+# sevenz-rust2 0.20.2 (crates/modkit reads TNM's .7z layers) with crate-type ["rlib"] only: crates.io's also
+# builds a cdylib, and linking a shared object on aarch64-nintendo-horizon asks for -lc/-lm, which the target's
+# C runtime (static libsystem only) can't answer. modkit only ever uses it as an rlib.
+sevenz-rust2 = { path = "switch/patches/sevenz-rust2" }
 # bevy_pbr 0.19.1 with these changes for the Switch build, each marked "Patched" or "Switch build patch" in its source:
 # - src/lightmap/mod.rs: entities whose lightmap is the same image share one slot. Without binding arrays, which the
 #   Switch build turns off (horizon.rs), Bevy gave every lightmapped surface a slot of its own, and a bind group for
