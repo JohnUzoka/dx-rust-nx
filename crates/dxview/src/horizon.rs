@@ -1003,11 +1003,17 @@ fn wake_reaper(device: Res<bevy::render::renderer::RenderDevice>, mut reaper: Lo
     }
 }
 
-/// A `[Clocks]` line whenever the console is docked or undocked.
+/// A `[Clocks]` line whenever the console is docked or undocked, and touch's view of it (touch.rs
+/// `handheld`: the panel's own points only reach the screen as drawn in handheld).
 #[cfg(target_os = "horizon")]
 fn dock_clocks(mode: Res<bevy_horizon::HorizonDisplayMode>) {
-    if mode.is_changed() && !mode.is_added() {
-        clocks::log("display mode changed");
+    if mode.is_changed() {
+        let handheld = *mode == bevy_horizon::HorizonDisplayMode::Handheld;
+        crate::touch::note_mode(handheld);
+        if !mode.is_added() {
+            clocks::log(&format!("display mode changed ({} touch)", if handheld { "handheld:" } else { "docked:" }));
+            eprintln!("[Touch] {}", if handheld { "handheld: touch controls on" } else { "docked: touch controls off" });
+        }
     }
 }
 

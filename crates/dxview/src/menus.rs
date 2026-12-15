@@ -1147,11 +1147,16 @@ const DISPLAY_ADVANCED: [&str; 8] = [
     "FPSCounter",
 ];
 
-/// Ours, Android only (touch::enabled): Settings > Touch Controls, the touch and gyro options on one screen.
-const TOUCH_SCREEN: [&str; 9] = [
-    "TouchLookSpeed", "TouchLookVertical", "TouchInvertY", "TouchTapFire", "TouchSize", "TouchOpacity", "TouchVibrate",
-    "GyroAim", "GyroSensitivity",
-];
+/// Ours, where a touchscreen is available (touch::available): Settings > Touch Controls, the touch
+/// options on one screen. The Switch has no gyro and no rumble, so its rows leave those out.
+fn touch_rows() -> Vec<&'static str> {
+    let mut rows: Vec<&'static str> =
+        ["TouchLookSpeed", "TouchLookVertical", "TouchInvertY", "TouchTapFire", "TouchSize", "TouchOpacity"].into();
+    if crate::platform::android() {
+        rows.extend(["TouchVibrate", "GyroAim", "GyroSensitivity"]);
+    }
+    rows
+}
 
 /// The Enhancements list's choices for these keys, in this order (missing ones - hidden on this platform - left out).
 fn enhancement_picks(keys: &[&str]) -> Vec<Choice> {
@@ -1187,7 +1192,7 @@ impl Enhance {
         Self::option_items(&mut items);
         Self::performance_items(&mut items);
         Self::hud_items(&mut items);
-        if crate::touch::enabled() {
+        if crate::touch::available() {
             Self::touch_items(&mut items);
         }
         // Classic-only phones (gpuinit::modern_capable): no Modern feature to turn on one by one, no mods.
@@ -1554,8 +1559,9 @@ impl Enhance {
             items.push(tag(c, "Visuals"));
         }
     }
-    /// Touch controls and gyro aiming (Android).
+    /// Touch controls, and gyro aiming where there's a gyro (Android).
     fn touch_items(items: &mut Vec<Choice>) {
+        let rows = touch_rows();
         for (key, label, help, values) in [
             ("TouchLookSpeed", "Touch Look Speed", "How far the view turns for a drag on the right half of the screen.", vec!["1", "2", "3", "4", "5 (Normal)", "6", "7", "8", "9", "10"]),
             ("TouchLookVertical", "Up / Down Look Speed", "How fast the view tilts up and down, against the turn left and right.", vec!["50%", "75%", "100%", "125%", "150%"]),
@@ -1567,6 +1573,9 @@ impl Enhance {
             ("GyroAim", "Gyro Aim", "Tilt the phone to fine-tune your aim; dragging still turns the view.", vec!["Off", "On"]),
             ("GyroSensitivity", "Gyro Speed", "How far the view turns for a tilt of the phone.", vec!["Slowest", "Slow", "Normal", "Fast", "Fastest"]),
         ] {
+            if !rows.contains(&key) {
+                continue;
+            }
             let mut c = debug_mode_choice();
             c.key = key.into();
             c.label = label.into();
@@ -1934,11 +1943,11 @@ fn open_window(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str) ->
                     at,
                     MenuBtn { label: "Enhancements".into(), y, action: 1, invoke: "MenuScreenEnhancements".into(), key: String::new(), enabled: true },
                 );
-                // Ours: Mods (the mod manager; not on Classic-only phones, which play without mods) and, on Android,
-                // Touch Controls. The art has no wells for them: the Enhancements well is drawn again (as the main
-                // menu's Achievements) and Previous Menu moves down a row for each.
+                // Ours: Mods (the mod manager; not on Classic-only phones, which play without mods) and, where
+                // there's a touchscreen, Touch Controls. The art has no wells for them: the Enhancements well is
+                // drawn again (as the main menu's Achievements) and Previous Menu moves down a row for each.
                 let mut extra: Vec<(&str, &str)> = Vec::new();
-                if crate::touch::enabled() {
+                if crate::touch::available() {
                     extra.push(("Touch Controls", "MenuScreenTouch"));
                 }
                 if !crate::platform::classic_only() {
@@ -2167,11 +2176,11 @@ fn open_window(hud: &mut ClassicHud, assets: &mut RuntimeAssets, class: &str) ->
             Body::Choices { choices }
         }
         "MenuScreenTouch" => {
-            // Ours (Android), on the Display screen's frame (nine rows): touch look speed, buttons, gyro.
+            // Ours, on the Display screen's frame: touch look speed, buttons, and on a phone gyro aiming.
             f = frame(assets, "MenuScreenDisplay");
             f.class = class.to_string();
             f.title = "Touch Controls".into();
-            let choices = enhancement_picks(&TOUCH_SCREEN);
+            let choices = enhancement_picks(&touch_rows());
             let slots = art_rows(&f);
             cut_empty_rows(&mut f, choices.len(), slots);
             Body::Choices { choices }
@@ -4778,9 +4787,16 @@ fn left_press(cx: &mut InCx) -> Option<&'static str> {
                 }
                 W::Edit(n) => {
                     win.focus = Some(w);
-                    // On the Switch there are no keys to type with: the new game's name opens its keyboard.
-                    if let (0, Body::NewGame(ng)) = (n, &mut win.body) {
-                        crate::horizon::type_into(&mut ng.name, "Name", false, Some(NAME_CHARS));
+                    // On the Switch there are no keys to type with: the field opens its keyboard (the new
+                    // game's name and the save's name; a finger's tap and the pad's cursor both click here).
+                    match &mut win.body {
+                        Body::NewGame(ng) if n == 0 => {
+                            crate::horizon::type_into(&mut ng.name, "Name", false, Some(NAME_CHARS));
+                        }
+                        Body::SaveLoad(sl) if sl.saving => {
+                            crate::horizon::type_into(&mut sl.edit, "Save name", false, None);
+                        }
+                        _ => {}
                     }
                 }
                 W::Row(l, r) => {

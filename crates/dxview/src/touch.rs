@@ -1,4 +1,6 @@
-//! Touch controls (Android; DXVIEW_TOUCH=1 shows them on the desktop with the mouse as one finger, for testing).
+//! Touch controls (Android's own, and the Switch's in handheld; DXVIEW_TOUCH=1 shows them on the
+//! desktop with the mouse as one finger, for testing). The Switch's events come from bevy-horizon's
+//! HID read as Bevy's own TouchInput; the touch layer itself is platform-agnostic.
 //!
 //! In play:
 //! - the left half is a floating move stick: it appears where the thumb lands (a light push walks, a full push runs);
@@ -24,9 +26,40 @@ use bevy::input::ButtonState;
 use bevy::prelude::*;
 use std::sync::Mutex;
 
-/// Touch controls are on: Android, or the desktop test switch.
+/// Touch controls are on: a touchscreen the game can drive (see `available`) and `DXVIEW_NO_TOUCH`
+/// not in options.txt. The desktop test switch counts on its own.
 pub fn enabled() -> bool {
-    crate::platform::android() || emulating()
+    (available() && !env_on!("DXVIEW_NO_TOUCH")) || emulating()
+}
+
+/// A touchscreen the game can drive as a control: Android, or the Switch's own screen. Docked, the
+/// panel still reports its own 1280x720 points while the game draws at 1920x1080, so it's not there.
+pub fn available() -> bool {
+    crate::platform::android() || handheld()
+}
+
+/// The Switch in handheld (or tabletop): the game runs at the panel's own 1280x720, so a finger's
+/// point lands where it's drawn. Once a frame's worth on Horizon; false elsewhere.
+pub fn handheld() -> bool {
+    #[cfg(target_os = "horizon")]
+    {
+        // bevy_horizon's HorizonDisplayPlugin tracks the mode from appletGetOperationMode every
+        // frame; horizon.rs's dock_clocks mirrors it here (the default at start is handheld).
+        HANDHELD.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(target_os = "horizon"))]
+    {
+        false
+    }
+}
+
+#[cfg(target_os = "horizon")]
+static HANDHELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// horizon.rs's `dock_clocks`: the display mode as Bevy sees it, mirrored for `handheld()`.
+#[cfg(target_os = "horizon")]
+pub fn note_mode(handheld: bool) {
+    HANDHELD.store(handheld, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The desktop test: the mouse plays one finger (DXVIEW_TOUCH=1).
@@ -294,8 +327,11 @@ fn layout(w: f32, h: f32, ui: bool) -> Vec<Placed> {
     let mut v = Vec::new();
     let mut put = |btn: Btn, at: Vec2, r: f32| v.push(Placed { btn, at, r, lit: false, down: false });
     if ui {
-        // A screen: only the keyboard key, bottom-left.
-        put(Btn::Keyboard, Vec2::new(1.2 * b, h - 1.2 * b), 0.8 * b);
+        // A screen: Android gets the keyboard key, bottom-left. The Switch has none: tapping a field
+        // opens its own system keyboard (`type_into`, through the click the tap makes).
+        if crate::platform::android() {
+            put(Btn::Keyboard, Vec2::new(1.2 * b, h - 1.2 * b), 0.8 * b);
+        }
         return v;
     }
     // The right thumb's cluster sits above the object belt (bottom right).
@@ -430,7 +466,9 @@ pub fn touch_system(
         if !list.is_empty() {
             s.last_touch = now;
             // A finger is the input in use, as keyboard and mouse are: the pad stops counting as "last used" (some
-            // phones report built-in keys as a gamepad, which kept the overlay faded out).
+            // phones report built-in keys as a gamepad, which kept the overlay faded out). The Switch is the
+            // exception: its pad is the console's own, so a touch there takes no glyphs away from it.
+            #[cfg(not(target_os = "horizon"))]
             crate::gamepad::note_kbm();
         }
         // New fingers take a role by where they land.
