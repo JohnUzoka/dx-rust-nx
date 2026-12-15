@@ -83,7 +83,7 @@ pub fn scoreboard_system(
     let show = crate::netplay::active() && (held || deathmatch::match_over()) && !crate::loader::busy();
     if !show {
         if *key != 0 {
-            crate::prompts::present::<ScoreNode, _>(&mut commands, &mut images, &mut layers, &mut node, img, None, (1, 1), 1, Vec2::ZERO, 1.0);
+            crate::prompts::present::<ScoreNode, _>(&mut commands, &mut images, &mut layers, &mut node, img, None, (1, 1), 1, false, Vec2::ZERO, 1.0);
             *key = 0;
         }
         return;
@@ -198,5 +198,6 @@ pub fn scoreboard_system(
         c.text(&small, 0, y + 4, w, small.height, HAlign::Center, VAlign::Top, header, &format!("{} seconds to {after}.", board.next_in.max(0.0).ceil() as i32));
     }
     let _ = y;
-    crate::prompts::present::<ScoreNode, _>(&mut commands, &mut images, &mut layers, &mut node, img, Some(&c), (w, hgt), s, pos, k);
+    // (s above is int(ui_scale); filtered down when the shown scale is fractional, prompts.rs.)
+    crate::prompts::present::<ScoreNode, _>(&mut commands, &mut images, &mut layers, &mut node, img, Some(&c), (w, hgt), s, s as f32 != crate::hud::ui_scale(win), pos, k);
 }

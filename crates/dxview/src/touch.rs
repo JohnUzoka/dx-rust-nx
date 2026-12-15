@@ -784,11 +784,11 @@ pub fn draw_system(
             let bs = (ru * 2.0 + 2.0) as i32;
             let mut c = Canvas::new(bs, bs, 2);
             disc(&mut c, ru, ring, [0.02, 0.02, 0.03], 0.25 * alpha, 0.7 * alpha);
-            crate::prompts::present::<StickBaseNode, _>(&mut commands, &mut images, &mut layers, &mut base_nodes, &mut ds.base, Some(&c), (bs, bs), 2, base - Vec2::splat(bs as f32 * unit / 2.0), unit);
+            crate::prompts::present::<StickBaseNode, _>(&mut commands, &mut images, &mut layers, &mut base_nodes, &mut ds.base, Some(&c), (bs, bs), 2, unit != 2.0, base - Vec2::splat(bs as f32 * unit / 2.0), unit);
             let ks = (ru * 0.9 + 2.0) as i32;
             let mut c = Canvas::new(ks, ks, 2);
             disc(&mut c, ru * 0.45, ring, ring, 0.55 * alpha, 0.9 * alpha);
-            crate::prompts::present::<StickKnobNode, _>(&mut commands, &mut images, &mut layers, &mut knob_nodes, &mut ds.knob, Some(&c), (ks, ks), 2, knob - Vec2::splat(ks as f32 * unit / 2.0), unit);
+            crate::prompts::present::<StickKnobNode, _>(&mut commands, &mut images, &mut layers, &mut knob_nodes, &mut ds.knob, Some(&c), (ks, ks), 2, unit != 2.0, knob - Vec2::splat(ks as f32 * unit / 2.0), unit);
         }
         let push = (knob - base).clamp_length_max(r);
         place_centred(&mut base_nodes, base);
