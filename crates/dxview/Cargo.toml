@@ -9,7 +9,8 @@ winresource = "0.1"
 
 [dependencies]
 bevy = { version = "0.19.1", default-features = false }
-# The GPU timer's query sets and buffers (horizon/gpu_frame_time.rs) name wgpu types; bevy's version, default features off.
+# The renderer's own crate (the version Bevy's): its own start-up adapter probe in gpuinit.rs, and the GPU timer's
+# query sets and buffers (horizon/gpu_frame_time.rs) name wgpu types. Default features off.
 wgpu = { version = "29.0.4", default-features = false }
 dx-level = { path = "../dx-level" }
 imsim-core = { path = "../imsim-core" }
@@ -40,14 +41,20 @@ patched_bevy_pbr = []
 # a frame): --features patched_bevy_render --config 'patch.crates-io.bevy_render.path="switch/patches/bevy_render"'.
 patched_bevy_render = []
 
-# The desktop only: the clipboard, the DualSense over HID and its USB audio, the mimalloc heap.
+# The desktop only: the clipboard, the DualSense over HID and its USB audio.
 [target.'cfg(not(target_os = "android"))'.dependencies]
 arboard = { version = "3.6.1", default-features = false }
 cpal = "0.15"
 # macos-shared-device: gilrs reads the same pad, and hidapi otherwise opens it exclusively on macOS.
 hidapi = { version = "2.6", default-features = false, features = ["linux-static-hidraw", "macos-shared-device"] }
-# The heap (alloc.rs): faster than the system allocators for many small allocations.
+
+# The heap (alloc.rs): faster than the system allocators for many small allocations, and the source of the
+# profiler's resident/committed figures (mi_process_info) and page return (mi_collect). Neither Android (mimalloc's
+# C build isn't set up for the NDK) nor the Switch (bevy-horizon's allocator) gets it: alloc.rs falls back to the
+# system heap there.
+[target.'cfg(not(any(target_os = "android", target_os = "horizon")))'.dependencies]
 mimalloc = { version = "0.1", default-features = false }
+libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended"] }
 
 # Android (crates/dxandroid builds the APK): NativeActivity, JNI for permissions / clipboard / keyboard, sensors
 # for gyro aim, and winit for its controller hook (our patched copy in vendor/winit).
@@ -68,8 +75,6 @@ raw-window-handle = "0.6"
 # stands in (src/horizon.rs). bevy stays in [dependencies] too: Bevy's derive macros look for it only there.
 [target.'cfg(not(target_os = "horizon"))'.dependencies]
 bevy = { version = "0.19.1", default-features = false, features = ["3d", "ui", "experimental_pbr_pcss"] }
-# The heap (alloc.rs): faster than the system allocators for many small allocations. On the Switch, bevy-horizon's.
-mimalloc = { version = "0.1", default-features = false }
 
 # Nintendo Switch: bevy-horizon checked out next to this repository; switch/build.sh builds the NRO.
 [target.'cfg(target_os = "horizon")'.dependencies]

@@ -97,21 +97,20 @@ fn value(name: &str) -> Option<&'static str> {
     OPTIONS.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('=')).map(str::trim)
 }
 
-/// Bevy's render plugin: without the binding-array features when drawing as the Switch does (`direct_drawing`), so
-/// every material and lightmap binds on its own.
-pub fn render_plugin() -> bevy::render::RenderPlugin {
+/// Bevy's render plugin: gpuinit's settings (the API named outright, indirect-draw validation off), plus ours for
+/// the Switch — without the binding-array features when drawing as the Switch does (`direct_drawing`), so every
+/// material and lightmap binds on its own.
+pub fn render_plugin(desktop: bevy::render::settings::WgpuSettings) -> bevy::render::RenderPlugin {
+    let mut s = desktop;
     if direct_drawing() {
-        use bevy::render::settings::{WgpuFeatures, WgpuSettings};
-        return bevy::render::RenderPlugin {
-            render_creation: WgpuSettings {
-                disabled_features: Some(WgpuFeatures::TEXTURE_BINDING_ARRAY | WgpuFeatures::BUFFER_BINDING_ARRAY),
-                ..default()
-            }
-            .into(),
-            ..default()
-        };
+        use bevy::render::settings::WgpuFeatures;
+        s.disabled_features = Some(
+            s.disabled_features.unwrap_or_default()
+                | WgpuFeatures::TEXTURE_BINDING_ARRAY
+                | WgpuFeatures::BUFFER_BINDING_ARRAY,
+        );
     }
-    bevy::render::RenderPlugin::default()
+    bevy::render::RenderPlugin { render_creation: s.into(), ..default() }
 }
 
 /// The Switch's drawing (module notes): on the console unless options.txt has `gpu_driven`, on the desktop with

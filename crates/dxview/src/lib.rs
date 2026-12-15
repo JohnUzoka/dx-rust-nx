@@ -23,6 +23,9 @@ mod online;
 mod netplay;
 mod nettags;
 mod deathmatch;
+mod classicmp;
+mod matchmode;
+mod mphud;
 mod dmchar;
 mod scoreboard;
 mod queue;
@@ -44,6 +47,8 @@ mod android;
 mod perf;
 mod skyfollow;
 mod glow;
+mod gpuinit;
+mod conlight;
 mod vision;
 mod shafts;
 mod postfx;
@@ -757,9 +762,10 @@ fn load_first_level(root: &String, map: &String) -> Level {
     };
     prof::hitch_note("first level load", t0.elapsed().as_secs_f64() * 1000.0);
     println!(
-        "loaded in {:.1}s: {} triangles, {} textures ({} missing), {} backdrop / {} invisible faces skipped",
+        "loaded in {:.1}s: {} triangles ({} faces mended at T-junctions), {} textures ({} missing), {} backdrop / {} invisible faces skipped",
         t0.elapsed().as_secs_f32(),
         level.stats.triangles,
+        level.stats.tjunction_faces,
         level.stats.textures,
         level.stats.missing_textures,
         level.stats.skipped_backdrop,
@@ -784,9 +790,11 @@ pub fn run() {
     let root = android_root;
     #[cfg(not(target_os = "android"))]
     let root = game_root(&args);
+    prof::mem_mark("start");
     // The Switch: the game folder found under another name or a level too deep (horizon.rs).
     let root = horizon::game_folder(root);
     setup_mods(&root);
+    prof::mem_mark("mods set up");
     horizon::prefetch_classes(std::path::Path::new(&root));
     if platform::android() {
         remaster::force_classic();
@@ -798,13 +806,16 @@ pub fn run() {
     dx_level::emissive::set_switch(relight::emissive_on);
     unreal_pkg::paths::set_hd_textures_on(setting!("HDTextures") > 0.5);
     init_game_data(&root);
+    prof::mem_mark("game data (classes, mod layers)");
     let map = startup_map(&args);
     // The chosen face on Paul and JC's stand-ins (DeusExPlayer.UpdatePlayerSkin).
     dx_level::actors::set_overrides(travel::skin_overrides(&map));
     hdtp::build_layer();
     visattach::apply();
     augmentique::build_layer();
+    prof::mem_mark("mod layers built");
     let level = load_first_level(&root, &map);
+    prof::mem_mark("first level loaded");
     // The App, one group of plugins / resources / systems at a time, in the order they were always added (plugin
     // build order and the schedules' .before / .after depend on it).
     let mut app = App::new();
@@ -822,6 +833,13 @@ pub fn run() {
     add_world_systems(&mut app);
     add_menu_systems(&mut app);
     app.run();
+    // Android: the loop ended (the activity is going away). End the process too, so the next start is a fresh one
+    // instead of a new activity beside a game still running without a window (its music still playing).
+    if platform::android() {
+        platform::note("game loop ended: exiting");
+        settings::save();
+        std::process::exit(0);
+    }
 }
 
 /// Bevy's plugins (the window from the settings), engine settings, our schedule / profiling plugins, and the
@@ -831,7 +849,9 @@ fn add_core_plugins(app: &mut App, level: Level, root: &String) {
         .add_plugins(DefaultPlugins.set(bevy::log::LogPlugin {
             custom_layer: prof::span_layer,
             ..default()
-        }).set(threads::task_pools()).set(horizon::render_plugin())
+        }).set(threads::task_pools())
+        // The renderer settings (gpuinit.rs) and ours in one plugin: see horizon::render_plugin.
+        .set(horizon::render_plugin(gpuinit::wgpu_settings()))
         // Not used: gamepads are read by our own gilrs / HID code (gamepad.rs), characters are animated by our own
         // systems (actors.rs, gpuanim.rs, skeletal.rs). Bevy's would poll and tick for nothing every frame.
         .disable::<bevy::gilrs::GilrsPlugin>()
@@ -845,10 +865,21 @@ fn add_core_plugins(app: &mut App, level: Level, root: &String) {
                     .copied()
                     .unwrap_or((1600, 900))
                     .into(),
-                mode: menus::start_window_mode(setting!("DisplayMode")),
+                // Android: the whole screen, as Bevy's mobile example has it (exclusive full screen means nothing
+                // there).
+                mode: if platform::android() {
+                    bevy::window::WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
+                } else {
+                    menus::start_window_mode(setting!("DisplayMode"))
+                },
+                position: menus::start_window_position(),
                 present_mode: menus::present_mode(setting!("VSync")),
                 ..default()
             }),
+            // Android: the system ends the app, never a closed window (GitHub issue #62 guess: an exit there left
+            // the game running without its activity).
+            exit_condition: if platform::android() { bevy::window::ExitCondition::DontExit } else { bevy::window::ExitCondition::OnAllClosed },
+            close_when_requested: !platform::android(),
             ..default()
         }))
         .add_plugins(horizon::SwitchPlugin)
@@ -873,6 +904,7 @@ fn add_core_plugins(app: &mut App, level: Level, root: &String) {
         .insert_resource(pickups::GameRoot(PathBuf::from(&root)))
         .insert_resource({
             dx_level::actors::set_zone_ambient(level.collision.zone_tree(), level.zone_ambient.clone());
+            achievements::set_map(&level.name);
             LevelRes(level)
         });
 }
@@ -1054,8 +1086,8 @@ fn add_input_systems(app: &mut App) {
         .add_systems(Startup, sound::setup_sound)
         .init_resource::<keybinds::Bindings>()
         .add_systems(Startup, (gamepad::setup, || dualsense::setup(), || haptics::setup()))
-        .add_systems(Update, (touch::draw_system, platform::lifecycle_system))
-        .add_systems(Update, (augwheel::augwheel_system, dualsense::dualsense_system, gamepad::rumble_system, prompts::prompts_system, scoreboard::scoreboard_system, winicon::window_icon_system, menus::fullscreen_when_ready_system))
+        .add_systems(Update, (touch::draw_system, platform::lifecycle_system, platform::window_log_system))
+        .add_systems(Update, (augwheel::augwheel_system, dualsense::dualsense_system, gamepad::rumble_system, prompts::prompts_system, scoreboard::scoreboard_system, mphud::mphud_system, winicon::window_icon_system, menus::fullscreen_when_ready_system))
         .init_resource::<inventory_screen::InvScreen>()
         .init_resource::<destruct::ItemThrows>()
         .add_systems(
@@ -1080,7 +1112,7 @@ fn add_input_systems(app: &mut App) {
         .add_systems(Update, keybinds::bind_menu_system.before(cursor_grab))
         .add_plugins(PlatformPlugin)
         .add_systems(Last, drop_texture_pixels.run_if(texture_pixels_due))
-        .add_systems(Last, (prof::prof_report_system, prof::scene_frames_system, prof::scene_stats_system, prof::prof_ab_system, prof::prof_features_system, prof::mesh_owner_system, prof::camera_report_system, prof::bounds_report_system, prof::census_system, prof::transform_census_system));
+        .add_systems(Last, (prof::prof_report_system, prof::scene_frames_system, prof::scene_stats_system, prof::prof_ab_system, prof::prof_features_system, prof::mesh_owner_system, prof::camera_report_system, prof::bounds_report_system, prof::census_system, prof::transform_census_system, prof::cpu_asset_report_system));
 }
 
 /// Conversation / trigger / logic resources and the mission-script side systems.
@@ -1095,6 +1127,7 @@ fn add_mission_systems(app: &mut App) {
         .add_systems(Update, credits::credits_system)
         .add_systems(Update, projgen::projgen_system)
         .add_systems(Update, zones::npc_pain_system)
+        .add_systems(Update, zones::barrel_fire_system)
         .add_systems(Update, questrun::quest_system)
         .add_systems(Update, hanging::hanging_system.after(fly).before(actors::deco_physics))
         .add_systems(Update, fogball::fogball_system);
@@ -1217,6 +1250,7 @@ fn add_material_plugins(app: &mut App) {
     app
         .add_plugins(bevy::ui_render::UiMaterialPlugin::<classic_hud::HudLayer>::default())
         .add_plugins(remaster::RemasterPlugin)
+        .add_plugins(gpudrive::GpuDrivePlugin)
         .add_plugins(ragdoll::RagdollPlugin)
         .add_plugins(actors::SmoothTurnPlugin)
         .add_systems(
@@ -1282,6 +1316,7 @@ fn add_hud_light_systems(app: &mut App) {
                 dynlight::aug_light_system.after(fly),
                 dynlight::brightness_key_system,
                 dynlight::glow_lights_system.before(dynlight::dynlight_system),
+                conlight::con_light_system.before(dynlight::dynlight_system),
                 dynlight::dynlight_system
                     .after(dynlight::aug_light_system)
                     .after(projectiles::projectile_system)
@@ -1606,6 +1641,7 @@ fn setup(
     for b in &level.batches {
         spawn_batch(&mut commands, &mut ast, level, b, &mut lb, &mut bs);
     }
+    mirror::mark_covered(&mut lb.mirrors, &level.batches);
     if relight::relief_level() > 0 {
         println!("relight: {} textures with relief maps ({} ms)", bs.relief_mats.len(), bs.relief_t0.elapsed().as_millis());
     }
@@ -1635,6 +1671,8 @@ fn setup(
     spawn_cameras(&mut commands, level, shot.as_deref());
     prof::load_mark("cameras");
     prof::load_report();
+    prof::level_memory(level);
+    prof::mem_mark("level built");
 }
 
 /// The lightmap image (and Lean Rendering's lit copy), and the level textures' GPU images.
@@ -2053,6 +2091,24 @@ fn spawn_open_sea(
     (ocean_geom, ring_mat)
 }
 
+/// Whether water at `p` (just above its surface) is under the open sky: its zone holds sky faces, or a trace
+/// straight up leaves the world or ends in a zone that does. A zone set off by portals for its own ambience (the
+/// Battery Park dock's) has no sky faces of its own but is still outdoors, so the sky test alone left the harbour
+/// beside the dock as an "indoor" flat sheet.
+fn water_under_sky(level: &Level, p: glam::DVec3) -> bool {
+    let sky = |z: i32| z <= 0 || level.zone_sky.get(z as usize).copied().unwrap_or(false);
+    if sky(level.collision.zone_at(p)) {
+        return true;
+    }
+    let end = p + glam::DVec3::Z * 32768.0;
+    let h = level.collision.trace(p, end, glam::DVec3::splat(1.0));
+    if !h.blocked() {
+        return true;
+    }
+    let hit = p + (end - p) * h.fraction - glam::DVec3::Z * 8.0;
+    sky(level.collision.zone_at(hit))
+}
+
 /// Modern Water's wave grid over the map's water (water::grid_mesh), cut to it by the mask.
 fn spawn_wave_grid(
     commands: &mut Commands,
@@ -2065,7 +2121,7 @@ fn spawn_wave_grid(
     // Only water under the open sky gets the waves: indoor water (the pool under Castle Clinton, the subway's)
     // stays a flat sheet, which the water shader draws with its own lit picture (water::is_indoor) - under the
     // grid there it came out black (a dark room's reflection over an unlit body).
-    let outdoor: Vec<(Vec<[f32; 3]>, Vec<u32>)> = level
+    let outdoor: Vec<(Vec<[f32; 3]>, Vec<u32>, bool)> = level
         .batches
         .iter()
         .filter(|b| b.class == SurfaceClass::Water && !b.sky)
@@ -2079,17 +2135,16 @@ fn spawn_wave_grid(
                         [a[0] + p[0] / 3.0, a[1] + p[1] / 3.0, a[2] + p[2] / 3.0]
                     });
                     let u = dx_level::bevy_to_ue(c);
-                    let z = level.collision.zone_at(glam::DVec3::new(u[0] as f64, u[1] as f64, u[2] as f64 + 8.0));
-                    z <= 0 || level.zone_sky.get(z as usize).copied().unwrap_or(false)
+                    water_under_sky(level, glam::DVec3::new(u[0] as f64, u[1] as f64, u[2] as f64 + 8.0))
                 })
                 .flatten()
                 .copied()
                 .collect();
-            (b.positions.clone(), idx)
+            (b.positions.clone(), idx, b.water_opaque)
         })
-        .filter(|(_, i)| !i.is_empty())
+        .filter(|(_, i, _)| !i.is_empty())
         .collect();
-    let sheets: Vec<(&[[f32; 3]], &[u32])> = outdoor.iter().map(|(p, i)| (&p[..], &i[..])).collect();
+    let sheets: Vec<(&[[f32; 3]], &[u32], bool)> = outdoor.iter().map(|(p, i, o)| (&p[..], &i[..], *o)).collect();
     let ring = ocean_geom.map(|(p, i)| (&p[..], &i[..]));
     if let Some((img, rect, heights)) = water::build_mask(&sheets, ring) {
         let mask = ast.images.add(img);
@@ -2396,6 +2451,13 @@ fn drop_texture_pixels(mut level: ResMut<LevelRes>) {
         }
     }
     let mut freed = 0usize;
+    // The lightmap's pixels and per-texel light reach went to the GPU at setup (level_images, relight::mask_image);
+    // nothing reads them on the CPU after that. Its size, lights and patches stay.
+    if let Some(a) = lvl.lightmap.as_mut() {
+        freed += a.rgba.capacity() + a.mask.capacity();
+        a.rgba = Vec::new();
+        a.mask = Vec::new();
+    }
     for (t, k) in lvl.textures.iter_mut().zip(keep) {
         if !k && !t.mips.is_empty() {
             freed += t.mips.iter().map(|m| m.capacity()).sum::<usize>();
@@ -2403,7 +2465,7 @@ fn drop_texture_pixels(mut level: ResMut<LevelRes>) {
         }
     }
     if freed > 0 {
-        println!("dxview: {} MB of texture pixels freed after upload", freed >> 20);
+        println!("dxview: {} MB of texture and lightmap pixels freed after upload", freed >> 20);
     }
 }
 

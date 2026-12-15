@@ -77,6 +77,7 @@ pub fn carry_system(
         ResMut<Assets<Mesh>>,
         Local<u64>,
     ),
+    npcs: Query<&crate::ai::Npc>,
 ) {
     let _prof = crate::prof::scope("carry::carry_system");
     let carrying = &mut *carrying_res;
@@ -226,7 +227,11 @@ pub fn carry_system(
         return;
     }
     carrying.consumed = true;
-    if !d.pushable || d.mass > max_lift() {
+    // DeusExPlayer.CanBeLifted: nothing is lifted while something stands on it (StandingCount > 0) - a chair with
+    // someone sitting in it (Sitting = SetBase(SeatActor)) is "too heavy to lift".
+    let seat_actor = blockers.list[b].actor;
+    let occupied = npcs.iter().any(|n| n.seat.is_some_and(|(s, _, _)| s == seat_actor));
+    if !d.pushable || d.mass > max_lift() || occupied {
         hud.text = if d.pushable {
             "It's too heavy to lift".into()
         } else {
@@ -283,6 +288,11 @@ const CARCASS_RADIUS: f64 = 20.0;
 const CARCASS_HEIGHT: f64 = 7.0;
 
 /// A thrown body becomes a carcass again: shown, falling from where it left our hands.
+/// Setting StrongBodyThrow (Modern): a thrown body flies at a crate's speed and slides on when it lands.
+pub fn strong_body_throw() -> bool {
+    setting!("StrongBodyThrow") > 0.5
+}
+
 pub fn corpse_drop_system(
     mut drops: ResMut<crate::weapons::CorpseDrops>,
     mut q: Query<(
@@ -293,7 +303,7 @@ pub fn corpse_drop_system(
     )>,
 ) {
     let _prof = crate::prof::scope("carry::corpse_drop_system");
-    for (e, pos, vel) in drops.0.drain(..) {
+    for (e, pos, vel, yaw) in drops.0.drain(..) {
         let Ok((mut npc, mut d, mut vis, mut tf)) = q.get_mut(e) else {
             continue;
         };
@@ -311,7 +321,12 @@ pub fn corpse_drop_system(
         d.body.location = pos;
         d.body.velocity = vel;
         d.body.physics = BodyPhysics::Falling;
-        d.thrown_body = true;
+        // The carcass is spawned with the player's Rotation: it lies the way he faces (#53).
+        npc.yaw = yaw;
+        d.rotation = [0, (yaw / std::f64::consts::TAU * 65536.0) as i32, 0];
+        tf.rotation = crate::movers::bevy_rotation(d.rotation);
+        // Strong Body Throw: it thuds and slides on (actors::deco_physics); else it lands where it falls.
+        d.thrown_body = strong_body_throw();
         d.thrown_by_player = true;
         d.last_lit = DVec3::splat(1.0e9);
         let draw = pos + d.pre;

@@ -1,6 +1,206 @@
 # Changelog
 
-## Unreleased
+## v0.13.1
+
+Android hotfix.
+
+### Android: the game no longer drops to the background at start (#62)
+On some phones and handhelds (so far Snapdragon ones) the game went to the background as it started, with its
+music still playing and nothing on screen. Fixed:
+- The activity is never torn down and rebuilt for a configuration change (controllers, display, refresh rate,
+  fonts, locale...), never split-screen or freeform, and the old full-screen window flag on top of the full-screen
+  theme is gone.
+- Bindless materials are off on every Android GPU, so every phone takes the same drawing path.
+- The game no longer quits because its window went away; if Android does end the activity, the whole app ends
+  with it (no music left playing with nothing on screen), and the music stops whenever the game isn't on screen.
+- `Android/data/com.dxrust.game/files/startup.log` now lists every activity event (start, pause, stop, window
+  created / lost...) and any request to quit, for future reports.
+
+## v0.13.0
+
+The highlights since v0.12.0 (the detailed notes for each day follow):
+- **Classic multiplayer**: the original multiplayer patch rebuilt, with no mods. Deathmatch, Basic, Advanced and
+  Custom Team Deathmatch play by the original's rules and numbers (read from your own install): three-region
+  damage, skill points and augmentations earned by kills, the original skill-buying screen, death screen, notices,
+  scoreboard and win screen, team outfits, Player Setup, and turrets and cameras that belong to whoever switches
+  them on. The Host Room now asks for Classic or Modern first. The plan for what's next is in
+  [MULTIPLAYER_ROADMAP.md](MULTIPLAYER_ROADMAP.md).
+- **Smarter enemies, faithful to the original**: guards run out of ammo by default, pick their weapon as the
+  original does, reposition after every shot, reload, check their line of fire and lead moving targets. Every
+  ported piece of the AI is now marked with the original function it follows, and a tool compares the two.
+- **Display settings in the Display menu**: Frame Rate Cap, Field of View and Upscaling, plus an Advanced screen.
+- **Fixes** from GitHub issues #39-#62: hazards that never hurt (77 damage triggers), guards who saw too far,
+  gunfights where guards stood still, overheard conversations, mirrors, Linux windows, Android start-up, the
+  headless lobby server, and more.
+- **Performance and memory**: less video memory and render-thread work (wgpu's indirect-draw check off on
+  Vulkan / Metal), a lower memory peak while loading, half-size sound memory.
+
+
+### Classic multiplayer: the original deathmatch (November 11)
+- Host Room now asks for the look first. Classic offers the original game types: Deathmatch, Basic Team DM (every
+  augmentation, Advanced skills), Advanced Team DM (skill points and augmentations earned by kills) and Custom Team
+  DM; Modern keeps our Deathmatch and Team Deathmatch. Classic matches need no mods (the room turns them off).
+- Classic plays by the original multiplayer patch's rules, read from your own install: every weapon, skill and
+  augmentation takes its multiplayer numbers; damage lands in three regions (head x2, legs, body) with no difficulty
+  scaling; the sniper rifle hits hard only through the scope; you start with a medkit, lockpick and multitool and
+  six seconds of protection; kills bring skill points and augmentations; weapons stay where they lie for everyone and
+  other pickups come back after their respawn time.
+- The original's screens: buy skills with the number keys (Skill menu key, B), "Skills available!", the death screen
+  with "Press <Fire> to restart" and the killer's details (L), the centred notices ("You hit your teammate!", "Only 4
+  more kills, and X will win the match!"), the original scoreboard and win screen.
+- Team games dress everyone as UNATCO troopers or NSF terrorists; in Deathmatch pick JC, an NSF terrorist, a UNATCO
+  trooper or an MJ12 agent in Player Setup (Multiplayer menu, or Character in the Host Room).
+- Turrets and cameras work as in the original's multiplayer: off until someone switches them on at a security
+  computer, then they're his - they never shoot him or his team - and they can't be destroyed.
+- Grenade, mine and turret kills now go to whoever threw, planted or owns them.
+
+### Multiplayer groundwork (November 11)
+- Map data can now hold per-mode spawn sets, play-area blockers, objective spots, loot tables and codes made fresh
+  each match (for the modes to come).
+- Deathmatch characters keep an operative profile: credits earned by kills, heals and matches, weapon mastery,
+  unlocks and loadouts (the store comes with the new modes). The Record row shows your credits.
+- Network budget: `DXVIEW_NETBUDGET=1` prints the bytes sent per message kind every 5 s; big decoration updates go
+  in smaller pieces.
+
+### Enemies run out of ammo (November 10)
+- "NPC Finite Ammo" is now on by default, in Classic too, as in the original: guards use up the ammo they carry,
+  switch weapons when a gun runs dry and draw their knife, baton or crowbar when nothing is left. Existing players
+  get it switched on once; turn it off in Settings > Enhancements for the old endless ammo.
+- Weapon choice follows the original SwitchToBestWeapon fully: a weapon's damage type against the enemy (EMP and
+  scramble grenades only at robots, no gas at robots or at someone already gassed or stunned, explosives preferred),
+  the enemy's own weapon range, projectile weapons' real ranges, and bUseFallbackWeapons (Howard Strong fights with
+  his knife even with a gun). As in the original, a guard with a loaded gun keeps it at close range: melee comes when
+  the guns are empty.
+
+### Display settings in the Display menu (November 10)
+- Settings > Display now has Frame Rate Cap, Field of View and Upscaling beside Vertical Sync, and an Advanced...
+  button for Anti-Aliasing, HDR Rendering, Real-Time Shadows, Lean Rendering, Lean Updates, CPU Worker Threads and
+  the FPS Counter. They're the same settings as on the Enhancements list, which still has them too.
+
+### AI checked against the original, part one (#48, November 10)
+- Every ported piece of the pawn AI now carries a marker naming the original function or state label it follows,
+  and `tools/ucaudit/ucaudit.py` lines the original UnrealScript (extracted from your own install) up with the Rust
+  code: what is ported, what is missing, and which numbers in the original never appear in the port. See the README.
+- Gunfights follow the original Attacking state code: a guard asks where to stand after every leg and every shot,
+  and keeps asking while its gun isn't ready (between shots, reloading), so it repositions, closes in along the paths
+  or takes a random step toward you the way the original does, instead of standing still until it runs dry.
+- Guards check the line of fire before shooting (AICanShoot / AISafeToShoot): no shots through a friend, an
+  explosive barrel, a tough crate or a solid door; projectile weapons lead a moving target and respect their
+  projectile's own ranges (a rocket isn't fired at point blank); they keep shooting at where you really are for the
+  few seconds before they lose track of you, as long as the shot is clear.
+- Guards reload every clip, as in the original (NPCs still have endless ammo unless "NPC Finite Ammo" is on); the
+  reload is when they move.
+- Animals take damage like the original's: straight off their health, with no head shots or lost limbs.
+- Knocked-out people give the unconscious groan instead of a death scream, and nobody hears it.
+- Alarms: a guard who answered one alarm answers the next, a search ends before the klaxon calls it again, and
+  unarmed people react to alarms and loud noises too.
+- A gassed or stunned guard who is shot snaps out of it and fights; a second prod doesn't stun again; no flinch
+  animation plays while gassed, stunned or burning. Paul takes no fire, stun or knockout damage and little from gas;
+  Paul, Anna, Gunther, Walton and MJ12 commandos are never gassed or stunned into helplessness.
+- Civilians who find a body run away from it (and from the killer) instead of walking up to look.
+- Followers (orders Following) keep following: within about 180 units, stepping back after a second when you stand
+  right on them, instead of stopping for good the first time they reach you.
+
+### Android: starts minimized (#62)
+- On Android the game window now asks for full screen outright, and a log of the start-up (`startup.log`) and any
+  crash (`crash.log`) is written to `Android/data/com.dxrust.game/files/` to find out why it minimizes on some phones.
+
+### Fixes from GitHub issues #54-#61 and the list (November 8-10)
+- Achievements no longer unlock in deathmatch (#57): nothing is earned in a versus match or on a DXMP map.
+- Reset All on the achievements screen (main menu > Achievements) clears every character's achievements, after a
+  yes / no box.
+- Throw the item in hand with the middle mouse button (#58), as in the original ("Drop item" in Customize Keys): it
+  is thrown forward (harder with Microfibral Muscle). The key ring and a carried body can't be dropped this way.
+- Dying with an item in hand (medkit, lockpick...) no longer lets you use it with Fire (#60).
+- EMP disables tripwires and laser beams (#61): a confused laser or beam trigger trips nothing.
+- The spinning logo on the main menu is lit all round (#59): it was lit once as it stood when the menu opened and
+  never again as it turned.
+- Classic faces aren't dark brown any more: mesh lighting uses Unreal's falloff (bright close in, then a smooth curve
+  to the light's edge) and its x1.5 glow, instead of a straight-line fade that left people half as bright.
+- Controller: Select closes the inventory instead of closing and reopening it. Under Steam (#54), the arrow / Enter /
+  Escape keys Steam Input sends for a DualSense the game already reads directly are ignored while the pad is in use,
+  so menu entries no longer skip.
+- Android (#55): on phones whose GPU drivers can't cull on the GPU (older Mali and Adreno drivers) the level is culled
+  on the CPU as usual - it wasn't drawn at all there - and binding arrays are turned off when the GPU's limit is too
+  small for them. The log now prints the GPU's name, driver and limits.
+- Mirrored stairs: clipping a reflection a hair past the mirror cut a sliver off the foot of each step standing on it.
+  Mirrors with nothing else in their plane are now clipped a hair short of it. BSP faces with a neighbour's corner in
+  the middle of an edge (a T-junction) are drawn as a fan round their centre, so the edge can't crack open.
+
+### Fixes from GitHub issues #45-#53 (November 8)
+- Guards don't see as far (#47): how visible you are now fades with the square of the distance instead of in a
+  straight line, so someone in the Island's night light is picked out from about 1,900 units rather than nearly the
+  whole 2,500 of a guard's sight, and from less in the dark. Guards also have the vertical field of view the game
+  gives them (160 degrees across, 70 from top to bottom, looking level: they don't see you on a ledge high above them) and
+  its smallest size they can make out (one degree across). Set `DXVIEW_SIGHT_FALLOFF=1` for the old fade.
+- Guards move during a gunfight (#48): after each shot a guard picks where to stand, as the original does
+  (ScriptedPawn.ComputeBestFiringPosition, which only Smarter AI ran before): one farther off than its weapon's range
+  (at most 1,000-1,200 units) steps closer, one in your aim may side-step it, and those that sprint (UNATCO troops
+  often, NSF now and then) dash sideways - instead of standing and firing until the clip ran out.
+- Overheard conversations stop when someone in them turns to fight, raise the alarm, look for someone or flee (#51):
+  the original's FirstPersonConversation ends with an AbortConversation when the pawn leaves it, speech included.
+- The O2 meter shows only while your head is under water (#52): at the surface it kept counting down (the timer runs
+  there, but the original draws the meter only under water).
+- A thrown body drops as in the original (#53): half the throw speed, lying the way you face, and it stays where it
+  lands. The old strong throw that slides on is the new Modern option "Strong Body Throw" (Enhancements > Gameplay).
+- Linux: the window opens centred on the primary monitor and goes full screen on the monitor it is on (#50); it used
+  to open at 0,0 (the leftmost monitor) and full screen always went to the first monitor.
+- Mirrors: the last of the outside showing along floor / wall corners is gone (#45). Reflections are drawn smaller
+  than the screen, so the smooth sampling mixed in a little of what lies past the mirror's clip plane; that empty part
+  is now left out and filled from the reflection next to it.
+- The lobby server runs headless (#46): `dxlobby` built with `--no-default-features` has no window code (no egui,
+  OpenGL or X11) and just serves; `dxlobby status`, `rooms`, `reset`, `stop` and `upnp` control a running server, and
+  `--log PATH|none`, `--name` and `--key-file` set it up.
+
+### Conversation Key Light (November 8)
+- New in Modern (Settings > Enhancements > Visuals, "Conversation Key Light"): a third-person conversation held
+  somewhere dark gets a soft, warm light on the people in it, set on the camera's side, above and a little to one
+  side, so faces can be read. It fades in with how dark the spot is (measured like your visibility to guards) and out
+  when the talk ends, follows the camera's cuts smoothly, and lights only the people - not the walls - and guards
+  don't see by it. JC's own body in Classic conversations now takes dynamic light too (muzzle flashes, this light).
+- Talking to someone through the test aid `DXVIEW_GOTO "secs;<Pawn>;frob"`.
+
+### Performance and memory (November 7)
+- wgpu's check of every indirect draw is off where it isn't needed: the game names Vulkan outright (Windows when a
+  Vulkan GPU answers, Linux, Steam Deck, Android) or Metal (macOS), so Bevy turns the check off as it means to. With
+  the default list of graphics APIs, which includes DirectX 12 everywhere, it stayed on: a compute pass per render
+  pass, about 200 MB of video memory for its buffers and extra work on the render thread each frame. DirectX 12 (no
+  Vulkan GPU, or `WGPU_BACKEND=dx12`) keeps it, as wgpu needs it there.
+- The read-ahead copy of the next map (loaded in the background near an exit) waits until the map in play has
+  finished loading: started at once, it stacked a second level on top of the first one's upload copies (Liberty
+  Island starts beside the boat: the peak dropped from about 1.2 GB of heap to 0.76 GB here). It is let go once you
+  walk well away from that exit, and read ahead again when you come back.
+- The lightmap's pixels are freed after they go to the GPU, like the textures' (32 MB on Liberty Island), and freed
+  memory goes back to the system after each map load.
+- Decoded sounds and speech are kept as 16-bit samples, the depth the game's audio has, instead of 32-bit floats:
+  half the memory for the same sound (the cache of recent speech holds the same 25 minutes in 64 MB).
+- Weapon and debris meshes are decoded once per session instead of each time a character draws a weapon (a dense
+  modded model took several milliseconds each time).
+- Profiling (`DXVIEW_PROF=1`) reports memory (resident and committed), CPU use in cores, video memory (the
+  driver allocator's total and largest allocations, Bevy's textures), what the CPU side keeps of images and meshes,
+  and each map's memory. `PROFILE_RESOURCES.bat` runs Liberty Island and the boat to Battery Park with your settings
+  and writes it all to `prof_res.log`.
+
+### GitHub fixes (November 7)
+- Locks, doors and devices that can't be picked, broken or hacked show a full green bar beside INF, as the original's
+  do (their strength is 1.0) (#43).
+- The repairbot screen has Recharge before Close, as in the original, and the button bar's filler covers the gap
+  after them (#44).
+- Damage triggers work as in the original (#39). They were left switched off until something turned them on, but
+  the original's start on, so 77 hazards across the game never hurt: the training's toxic pool (10 a second while
+  you're in it, on top of the water's own damage), poison gas in the Hong Kong storage and canal and the NYC
+  sewers, electrified water in Vandenberg, steam on Brooklyn Bridge Station and in Area 51, radiation in the MJ12
+  lab and Area 51, EMP fields and the Vandenberg drops. Valves, switches and panels that turn them off now do
+  (UnTrigger actors were missing too), and their state is kept in saves.
+- Burning barrels burn you when you bump into them or stand on them (5 a second), as the original's do.
+- Mirrored floors no longer show the outside of the level in a thin line along the corners where they meet walls
+  and steps (#45): the reflection cut away the bottom 2 cm of every wall standing on the mirror; it now cuts half a
+  millimetre.
+- Battery Park's harbour shows its water again with Modern Water: the moving surface was see-through over water the
+  original draws solid, so the bare harbour bed showed through by the docks. Water by an open-air zone that has no
+  sky of its own counts as outdoors (a trace up to the sky decides).
+- A chair with someone sitting in it is "too heavy to lift", as in the original (nothing is lifted while something
+  rests on it); you could pick up the receptionist with her chair and never put her down.
 
 ## v0.12.0
 

@@ -105,7 +105,7 @@ pub const DEFAULTS: &[(&str, f32)] = &[
     // Enhancement: Joe Wintergreen-style lip sync (smoother mouth tweens, visible blinks). On by default.
     ("SmoothLipSync", 1.0),
     // Small v2 enhancements (all off unless noted).
-    ("NPCFiniteAmmo", 0.0),
+    ("NPCFiniteAmmo", 1.0),
     ("FloorConsumables", 0.0),
     ("LadderGrab", 0.0),
     ("NotesAutofill", 0.0),
@@ -121,10 +121,12 @@ pub const DEFAULTS: &[(&str, f32)] = &[
     ("DiegeticScreens", 0.0),
     ("AlertIndicators", 0.0),
     ("HudFade", 0.0),
+    ("ConversationLight", 0.0),
     ("Upscaling", 0.0),
     ("Grass", 0.0),
     ("Trees", 0.0),
     ("ThrownNoise", 0.0),
+    ("StrongBodyThrow", 0.0),
     ("SurfaceFootsteps", 0.0),
     ("WeaponInertia", 0.0),
     ("FlashlightCone", 0.0),

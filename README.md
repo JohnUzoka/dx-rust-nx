@@ -5,6 +5,11 @@
 **The original Deus Ex, rebuilt in Rust on the Bevy engine and played with your own copy of the game. Now with co-op
 and deathmatch multiplayer.**
 
+<p align="center"><a href="https://discord.gg/cY9kJ7fETm"><img src="https://img.shields.io/badge/Discord-Join%20the%20DX%20RUST%20community-5865F2?logo=discord&logoColor=white" alt="Join the DX RUST Discord"></a></p>
+
+**[Join the DX RUST Discord](https://discord.gg/cY9kJ7fETm)** to report bugs, suggest enhancements and find
+multiplayer matches.
+
 DX RUST is a from-scratch reimplementation of *Deus Ex* (Ion Storm, 2000). It reads the maps, textures, sounds,
 music, conversations and class defaults straight from your install and plays the whole game the way it shipped:
 every mission, all three endings, the AI, stealth, skills, augmentations, computers, saves, and the original menus
@@ -21,7 +26,8 @@ underneath.
   scripts. Every modern change is an optional switch in *Settings > Enhancements* (one searchable list).
 - **Multiplayer**:
   - **co-op** for up to 16 players through the story, in one shared world;
-  - **Deathmatch and Team Deathmatch** on the original's five multiplayer maps;
+  - **Classic deathmatch**: the original multiplayer patch rebuilt (its four game types, rules and screens);
+  - **Modern Deathmatch and Team Deathmatch** with characters and unlockable weapon skins;
   - room codes, a public lobby browser, and direct codes that work without any server.
 - **Classic / Modern in one key.** Press **Tab** and the screen wipes between the game as it shipped and a modern
   look with every enhancement on (your own mix is remembered).
@@ -81,8 +87,9 @@ co-op. Saves are in `Android/data/com.dxrust.game/files`.
 
 ### Multiplayer
 Choose **Multiplayer** on the main menu.
-- **Host Room**: Co-op, Deathmatch or Team Deathmatch; Classic or Modern; public or private. You get a short code
-  (`DX12`) and a long code (`ABCDE-FGHIJ-KLMNO`); everyone marks *Ready*, then the host presses *Start Game*.
+- **Host Room**: Classic or Modern first, then the game mode (co-op or one of that family's deathmatches); public
+  or private. You get a short code (`DX12`) and a long code (`ABCDE-FGHIJ-KLMNO`); everyone marks *Ready*, then the
+  host presses *Start Game*.
 - **Join Room**: type either code and pick or make a multiplayer character. **Lobby Browser** lists public rooms.
 
 **Co-op**: the host plays the story (conversations, scripts and travel follow the host); enemies, doors, computers
@@ -90,12 +97,25 @@ and kills are shared; each player keeps their own inventory, skills and augmenta
 the host (on Hard and Realistic, without their inventory). Use a medkit on another player to heal them. **Y** chats,
 hold **Tab** for the scores. Classic rooms switch your mods off; Modern rooms need the host's mods.
 
-**Deathmatch / Team Deathmatch** (up to 8 v 8) play in Modern with Augmentique. Make a *Deathmatch Character* (body,
-face, outfit); kills unlock weapon skins. The host sets the map and the frag and time limits.
+**Classic deathmatch** is the original multiplayer patch: Deathmatch, Basic, Advanced and Custom Team Deathmatch
+with the original's numbers, skill buying (**B**), augmentations per kill and death screen, and no mods. Pick your
+class in *Player Setup*.
+
+**Modern Deathmatch / Team Deathmatch** (up to 8 v 8) need Augmentique. Make a *Deathmatch Character* (body, face,
+outfit); kills unlock weapon skins. The host sets the map and the frag and time limits.
+
+What's planned for multiplayer, including the new Modern modes, is in
+[MULTIPLAYER_ROADMAP.md](MULTIPLAYER_ROADMAP.md).
 
 **No server needed:** the long code holds the host's address. If the room screen says the router didn't open the
 port itself, forward **UDP 27972** to the host (or turn on UPnP). Players on the same network find the host on their
 own. -- You can also use Radmin VPN or Hamachi to skip port forwarding, similar to playing Minecraft with friends.
+
+**Running your own lobby server:** `dxlobby` (the `dxlobby` crate) is the lobby with a small control window. For a
+server with no graphics stack, build it without the window (`cargo build --release --no-default-features` in
+`crates/dxlobby`): it then just runs the lobby (port 27962 TCP and UDP), logging to stderr and `dxlobby.log`.
+`dxlobby status`, `rooms`, `reset`, `stop` and `upnp` talk to a running server; `--port`, `--admin-port`, `--log PATH|none`,
+`--name` and `--key-file` set it up. Players point the game at it with `LobbyServer=host:port` in `launcher.txt`.
 
 ### Mods (optional)
 1. Unzip each mod into its own folder:
@@ -150,14 +170,28 @@ Then:
 | `imsim-net` | Multiplayer: the lobby server, encrypted game links, NAT punching and UPnP |
 | `dxview` | The game itself, on Bevy |
 | `dxlauncher` | The launcher (egui) |
+| `dxlobby` | The lobby server, with a control window (egui) or headless |
 | `dxbuilder` | The Release Builder (egui) |
 | `dxandroid` | The Android app around `dxview`; `vendor/winit` is winit with an Android controller hook |
 | `dxtool` | Command-line package inspector |
 
+### Checking the AI against the original
+The original game's packages carry their UnrealScript source, so nothing needs decompiling: `dxtool extract-src`
+writes it out, and `tools/ucaudit/ucaudit.py` lines it up with our Rust AI. Every ported function, state function and
+state-code label carries a marker comment (`// uc: ScriptedPawn.Attacking:ContinueFire`), and the tool reports, per
+class and state, what is ported, what isn't, and numbers in the original that the port never mentions:
+
+    cargo run --release -p dxtool -- extract-src "C:\path\to\Deus Ex\System" dx_src
+    python tools/ucaudit/ucaudit.py dx_src crates/dxview/src,crates/imsim-core/src --out ai_audit.md
+    python tools/ucaudit/ucaudit.py dx_src crates/dxview/src --classes ScriptedPawn --state Attacking
+
+The extracted source and the reports stay on your machine (they are the game's own files).
+
 ## Status
 The whole game is implemented. Before 1.0: a full playthrough with fixes, tuning by eye, more render-thread
 performance work (Modern with every mod runs about 70 fps on a Ryzen 5 3600 and RTX 3050), Steam Deck tuning, and
-save round-trip tests on every map. The full list is in [ROADMAP.md](ROADMAP.md).
+save round-trip tests on every map. The full list is in [ROADMAP.md](ROADMAP.md); multiplayer has its own,
+[MULTIPLAYER_ROADMAP.md](MULTIPLAYER_ROADMAP.md).
 
 If your frame rate sits at exactly 30, turn off *Vertical Sync* (Settings > Display). On a CPU with many cores, also
 try *Settings > Enhancements > Display: CPU Worker Threads*. Bug reports are very welcome: say which map you were on
