@@ -26,11 +26,11 @@ use bevy::input::ButtonState;
 use bevy::prelude::*;
 use std::sync::Mutex;
 
-/// The play half of touch (the on-screen move stick, look / tap and the button cluster) is on: a
-/// touchscreen the game can drive (see `available`), the On-Screen Buttons switch in Settings >
-/// Touch Controls on (off to start on the Switch: the pad is that console's own controls; on by
-/// default on Android, where the buttons are the game's main input), and `DXVIEW_NO_TOUCH` not in
-/// options.txt. The desktop test switch counts on its own.
+/// The play half of touch (the on-screen move stick, look / tap) is on: a touchscreen the game can
+/// drive (see `available`), the On-Screen Buttons switch in Settings > Touch Controls at Move + Aim
+/// or Buttons (Off to start on the Switch: the pad is that console's own controls; on by default on
+/// Android, where the controls are the game's main input), and `DXVIEW_NO_TOUCH` not in options.txt.
+/// The desktop test switch counts on its own.
 pub fn play_on() -> bool {
     if emulating() {
         return true;
@@ -38,6 +38,13 @@ pub fn play_on() -> bool {
     available()
         && !env_on!("DXVIEW_NO_TOUCH")
         && (crate::platform::android() || crate::settings::get("TouchButtons") > 0.5)
+}
+
+/// The drawn button cluster (Use / Jump / Crouch / Reload / Zoom, leans, menu keys) is on: play_on
+/// and the switch at Buttons (the middle setting, Move + Aim, gives the stick and look with no
+/// buttons at all). Android and the desktop test are always full.
+pub fn buttons_on() -> bool {
+    play_on() && (emulating() || crate::platform::android() || crate::settings::get("TouchButtons") > 1.5)
 }
 
 /// The menu half of touch (in screens a finger is the cursor) is on. Unlike the play half it
@@ -279,21 +286,15 @@ pub fn move_axes() -> Option<Vec2> {
 /// Touch Look Speed's steps (multiples of the original 0.0045 rad per logical pixel).
 const LOOK_SPEEDS: [f32; 10] = [0.35, 0.5, 0.65, 0.8, 1.0, 1.2, 1.45, 1.75, 2.1, 2.6];
 
-/// fly(): the view turn this frame (yaw, pitch) in radians from dragging on the look side.
+/// fly(): the view turn this frame (yaw, pitch) in radians from dragging on the look side and,
+/// where there is a gyroscope, from tilting.
 pub fn look_delta() -> Vec2 {
-    if !enabled() {
-        return Vec2::ZERO;
-    }
-    // Touch Look Speed (ten steps, 5 = the old Normal) and the up / down share (Android settings screen).
-    let sens = LOOK_SPEEDS[(setting!("TouchLookSpeed") as usize).min(LOOK_SPEEDS.len() - 1)];
-    let vert = [0.5, 0.75, 1.0, 1.25, 1.5][(setting!("TouchLookVertical") as usize).min(4)];
-    let touch_inv = if setting!("TouchInvertY") > 0.5 { -1.0 } else { 1.0 };
+    // Gyro Aim (off to start; Settings > Touch Controls): the phone's or the console's own turn,
+    // on while playing - not in a screen - whatever the touch switches say, so it comes before
+    // `enabled` and works with the on-screen controls off. The engine's gyro keeps its
+    // accumulator warm only while read: take every frame, use it only while on.
     #[allow(unused_mut)]
-    let mut turn = with(|s| {
-        let d = std::mem::take(&mut s.look);
-        Vec2::new(d.x * 0.0045 * sens, -touch_inv * d.y * 0.0045 * sens * vert)
-    });
-    // Gyro Aim: the phone's own turn, on while playing (not in a screen).
+    let mut turn = Vec2::ZERO;
     #[cfg(target_os = "android")]
     {
         let ui = crate::keybinds::UI_MODE.load(std::sync::atomic::Ordering::Relaxed);
@@ -302,10 +303,37 @@ pub fn look_delta() -> Vec2 {
         if on {
             let g = [0.5, 0.75, 1.0, 1.4, 2.0][(setting!("GyroSensitivity") as usize).min(4)];
             let inv = if crate::settings::invert_mouse() { -1.0 } else { 1.0 };
+            // gyro_take: radians, yaw right, pitch up.
             let t = crate::android::gyro_take() * g;
             turn += Vec2::new(t.x, inv * t.y);
         }
     }
+    #[cfg(target_os = "horizon")]
+    {
+        let ui = crate::keybinds::UI_MODE.load(std::sync::atomic::Ordering::Relaxed);
+        let on = setting!("GyroAim") > 0.5 && !ui;
+        bevy_horizon::horizon_gyro_enable(on);
+        let (x, y) = bevy_horizon::horizon_gyro_take();
+        if on {
+            // The turn in degrees as a screen drag reads it (x right, y down). The game's turn is
+            // (yaw right, pitch up), so the drag's y flips: tilting the console's face up looks up.
+            // Same five-step speed and the game's own Invert Mouse Look as the phone's gyro.
+            let g = [0.5, 0.75, 1.0, 1.4, 2.0][(setting!("GyroSensitivity") as usize).min(4)];
+            let inv = if crate::settings::invert_mouse() { -1.0 } else { 1.0 };
+            turn += Vec2::new(x.to_radians(), (-inv * y).to_radians()) * g;
+        }
+    }
+    if !enabled() {
+        return turn;
+    }
+    // Touch Look Speed (ten steps, 5 = the old Normal) and the up / down share (Android settings screen).
+    let sens = LOOK_SPEEDS[(setting!("TouchLookSpeed") as usize).min(LOOK_SPEEDS.len() - 1)];
+    let vert = [0.5, 0.75, 1.0, 1.25, 1.5][(setting!("TouchLookVertical") as usize).min(4)];
+    let touch_inv = if setting!("TouchInvertY") > 0.5 { -1.0 } else { 1.0 };
+    turn += with(|s| {
+        let d = std::mem::take(&mut s.look);
+        Vec2::new(d.x * 0.0045 * sens, -touch_inv * d.y * 0.0045 * sens * vert)
+    });
     turn
 }
 
@@ -502,7 +530,7 @@ pub fn touch_system(
         // tap to skip a line landed on the hidden Crouch key and the player arrived crouched.
         let mut buttons = if (cine || talking) && !ui {
             Vec::new()
-        } else if play || emulating() {
+        } else if buttons_on() {
             layout(w, h, ui)
         } else {
             Vec::new()
