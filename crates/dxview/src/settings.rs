@@ -368,10 +368,13 @@ fn touch_default(key: &str) -> Option<f32> {
         "TouchOpacity" => 2.0,
         "TouchVibrate" => 1.0,
         "GyroAim" => 0.0,
-        // The Switch's on/off switch for the controls (Settings > Touch Controls). Off to start:
-        // a thumb or palm resting near the screen edge hijacks the pad cursor there and eats its
-        // clicks (the user's run29 test). Android needs no switch: the controls are its main input.
-        "TouchControls" => 0.0,
+        // Settings > Touch Controls, the Switch's two switches. The on-screen buttons start off:
+        // the pad is that console's own controls, and a thumb resting near the panel edge used to
+        // take the move stick (the drift in the user's run29 test). Menu touch starts on: picking
+        // through the menus with the pad is slow, and its two-tap rule (tap to move the cursor,
+        // tap again to press) keeps a brush from clicking by itself. Android needs neither: its
+        // buttons are the main input.
+        "TouchButtons" | "TouchMenu" => if key == "TouchMenu" { 1.0 } else { 0.0 },
         _ => return None,
     })
 }

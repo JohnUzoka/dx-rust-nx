@@ -26,18 +26,36 @@ use bevy::input::ButtonState;
 use bevy::prelude::*;
 use std::sync::Mutex;
 
-/// Touch controls are on: a touchscreen the game can drive (see `available`), the Touch Controls
-/// switch in Settings > Touch Controls on (off by default on the Switch, where a thumb or palm
-/// resting near the screen edge hijacks the pad cursor and eats its clicks; on by default on
-/// Android, where the controls are the game's main input), and `DXVIEW_NO_TOUCH` not in options.txt.
-/// The desktop test switch counts on its own.
-pub fn enabled() -> bool {
+/// The play half of touch (the on-screen move stick, look / tap and the button cluster) is on: a
+/// touchscreen the game can drive (see `available`), the On-Screen Buttons switch in Settings >
+/// Touch Controls on (off to start on the Switch: the pad is that console's own controls; on by
+/// default on Android, where the buttons are the game's main input), and `DXVIEW_NO_TOUCH` not in
+/// options.txt. The desktop test switch counts on its own.
+pub fn play_on() -> bool {
     if emulating() {
         return true;
     }
     available()
         && !env_on!("DXVIEW_NO_TOUCH")
-        && (crate::platform::android() || crate::settings::get("TouchControls") > 0.5)
+        && (crate::platform::android() || crate::settings::get("TouchButtons") > 0.5)
+}
+
+/// The menu half of touch (in screens a finger is the cursor) is on. Unlike the play half it
+/// starts ON for the Switch: menu work with the pad is slow, and a two-tap rule (tap once to
+/// move the cursor onto a control, tap again to press it) keeps a stray brush from clicking by
+/// itself. Same gate shape as `play_on`.
+pub fn menu_on() -> bool {
+    if emulating() {
+        return true;
+    }
+    available()
+        && !env_on!("DXVIEW_NO_TOUCH")
+        && (crate::platform::android() || crate::settings::get("TouchMenu") > 0.5)
+}
+
+/// Either half is on: touch events are read at all.
+pub fn enabled() -> bool {
+    play_on() || menu_on()
 }
 
 /// A touchscreen the game can drive as a control: Android, or the Switch's own screen. Docked, the
@@ -140,6 +158,8 @@ enum HudTap {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Role {
+    /// The finger does nothing: the Switch with the play controls off, out in the world.
+    Idle,
     Stick { origin: Vec2 },
     Look { firing: bool },
     Button(Btn),
@@ -193,6 +213,9 @@ struct State {
     /// Last time a finger touched (the overlay fades out while a controller or keyboard is used instead).
     last_touch: f32,
     now: f32,
+    /// The Switch's two-tap menus: a tap that only moved the cursor (position, time) waiting for
+    /// the second tap that presses.
+    last_tap: Option<(Vec2, f32)>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -463,6 +486,12 @@ pub fn touch_system(
     let talking = crate::consys::third_person() && !crate::consys::choosing();
     let cine = crate::cinematic::active();
     let tap_fire = setting!("TouchTapFire") > 0.5;
+    let play = play_on();
+    let menu = menu_on();
+    // The Switch's menus: a tap moves the cursor onto a control, the next tap presses it - so a
+    // brush of the panel while holding the console can never click on its own, whatever the
+    // On-Screen Buttons switch says.
+    let two_tap = cfg!(target_os = "horizon");
     let list = fingers(&touches, &mut emu, &mut mouse_ev, win.cursor_position());
     let map = &binds.map;
     with(|s| {
@@ -471,7 +500,13 @@ pub fn touch_system(
         s.move_axes = Vec2::ZERO;
         // In a cut scene or a conversation the buttons aren't drawn (draw_system), so they take no fingers either: a
         // tap to skip a line landed on the hidden Crouch key and the player arrived crouched.
-        let mut buttons = if (cine || talking) && !ui { Vec::new() } else { layout(w, h, ui) };
+        let mut buttons = if (cine || talking) && !ui {
+            Vec::new()
+        } else if play || emulating() {
+            layout(w, h, ui)
+        } else {
+            Vec::new()
+        };
         if !list.is_empty() {
             s.last_touch = now;
             // A finger is the input in use, as keyboard and mouse are: the pad stops counting as "last used" (some
@@ -488,11 +523,17 @@ pub fn touch_system(
             let role = if let Some(b) = button_at(&buttons, p) {
                 Role::Button(b)
             } else if ui {
-                if s.fingers.iter().any(|f| matches!(f.role, Role::Ui { .. })) {
+                if !menu {
+                    Role::Idle
+                } else if s.fingers.iter().any(|f| matches!(f.role, Role::Ui { .. })) {
                     Role::Scroll
                 } else {
                     Role::Ui { pressed: false, long: false }
                 }
+            } else if !play {
+                // The Switch with the play controls off: out in the world a finger does nothing
+                // (the pad is the console's own controls).
+                Role::Idle
             } else if let Some(t) = hud_at(p) {
                 Role::Hud(t)
             } else if p.x < w * 0.5 && !s.fingers.iter().any(|f| matches!(f.role, Role::Stick { .. })) {
@@ -584,7 +625,17 @@ pub fn touch_system(
                 Role::Ui { pressed, long } => {
                     // A tap that never dragged: a click now (press + release over two frames).
                     if !pressed && !long {
-                        s.taps.push((Input::Mouse(MouseButton::Left), 2));
+                        // The Switch's two-tap menus: this tap only moved the cursor (it stays where
+                        // the finger was, so the control under it shows its hover look); a second tap
+                        // near it now presses. A brush can hover, never press.
+                        let arm = !two_tap
+                            || s.last_tap.is_some_and(|(p, t)| now - t < 0.9 && p.distance(f.pos) < 60.0);
+                        if arm {
+                            s.taps.push((Input::Mouse(MouseButton::Left), 2));
+                            s.last_tap = None;
+                        } else {
+                            s.last_tap = Some((f.pos, now));
+                        }
                     }
                 }
                 _ => {}
@@ -635,8 +686,9 @@ pub fn touch_system(
                 }
                 Role::Ui { pressed, long } => {
                     cursor = Some(f.pos);
-                    if !pressed && !long && f.travel >= 8.0 {
-                        // Dragging: the press lands where the finger first came down.
+                    if !pressed && !long && f.travel >= if two_tap { 24.0 } else { 8.0 } {
+                        // Dragging: the press lands where the finger first came down. (Two-tap mode:
+                        // a longer drag, so a slow slide off the panel edge isn't a slider grab.)
                         s.fingers[i].role = Role::Ui { pressed: true, long: false };
                         cursor = Some(f.start);
                         cursor_down = true;
@@ -670,6 +722,10 @@ pub fn touch_system(
             s.cursor = None;
         } else if let Some(f) = ended.iter().find(|f| matches!(f.role, Role::Ui { .. })) {
             s.cursor = Some(f.pos);
+        } else if !s.fingers.iter().any(|f| matches!(f.role, Role::Ui { .. })) {
+            // No finger down: let the cursor go. Kept, it pinned the pad's cursor to an old touch for
+            // good - the stick and D-pad could not move it and clicks seemed to do nothing.
+            s.cursor = None;
         }
         // The stick shown while held.
         s.stick = s.fingers.iter().find_map(|f| match f.role {
