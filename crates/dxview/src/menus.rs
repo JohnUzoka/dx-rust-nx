@@ -1157,10 +1157,9 @@ fn touch_rows() -> Vec<&'static str> {
     if crate::platform::android() {
         rows.extend(["TouchVibrate", "GyroAim", "GyroSensitivity"]);
     } else {
-        // The Switch: the two switches up front, and gyro aiming (the console's own six-axis)
-        // with its speed. No rumble row (no vibration); inversion follows Invert Mouse Look.
+        // The Switch: the two switches up front. Its gyro rows live with the other aim controls
+        // (Enhancements > Controls), not here: aiming by tilt isn't touch.
         rows.splice(0..0, ["TouchMenu", "TouchButtons"]);
-        rows.extend(["GyroAim", "GyroSensitivity"]);
     }
     rows
 }
@@ -1227,6 +1226,23 @@ impl Enhance {
         }
         items.extend(pad_option_choices().into_iter().map(|c| tag(c, "Controller")));
         items.extend(dualsense_choices().into_iter().map(|c| tag(c, "DualSense")));
+        // The Switch's gyro aiming: with the other aim controls, not with touch (the user's run33
+        // verdict). The phone's gyro rows stay under Touch (android_rows, and its Touch screen).
+        if cfg!(target_os = "horizon") {
+            for (key, label, help, values) in [
+                ("GyroAim", "Gyro Aim", "Tilt the console to fine-tune your aim; the controls and any dragging still turn the view.", vec!["Off", "On"]),
+                ("GyroSensitivity", "Gyro Speed", "How far the view turns for a tilt of the console.", vec!["Slowest", "Slow", "Normal", "Fast", "Fastest"]),
+            ] {
+                let mut c = debug_mode_choice();
+                c.key = key.into();
+                c.label = label.into();
+                c.help = help.into();
+                c.kind = ChoiceKind::Enum(values.iter().map(|v| v.to_string()).collect());
+                c.value = crate::settings::get(key);
+                c.saved = c.value;
+                items.push(tag(c, "Controller"));
+            }
+        }
     }
     /// The on / off enhancements: gameplay, interface, AI, visuals, fixes, quality of life, sound.
     fn toggle_items(items: &mut Vec<Choice>) {
@@ -1589,10 +1605,6 @@ impl Enhance {
             c.key = key.into();
             c.label = label.into();
             c.help = help.into();
-            // The gyro rows were written for the phone; on the Switch it's the console that tilts.
-            if key.starts_with("Gyro") && !crate::platform::android() {
-                c.help = c.help.replace("the phone", "the console");
-            }
             c.kind = ChoiceKind::Enum(values.iter().map(|v| v.to_string()).collect());
             c.value = crate::settings::get(key);
             c.saved = c.value;
