@@ -530,12 +530,18 @@ pub fn touch_system(
                 } else {
                     Role::Ui { pressed: false, long: false }
                 }
+            } else if let Some(t) = hud_at(p) {
+                // The HUD is tappable with menu touch (it's UI clicking, not the play overlay):
+                // a belt slot, an augmentation icon, health / compass / ammo / log.
+                if menu {
+                    Role::Hud(t)
+                } else {
+                    Role::Idle
+                }
             } else if !play {
                 // The Switch with the play controls off: out in the world a finger does nothing
                 // (the pad is the console's own controls).
                 Role::Idle
-            } else if let Some(t) = hud_at(p) {
-                Role::Hud(t)
             } else if p.x < w * 0.5 && !s.fingers.iter().any(|f| matches!(f.role, Role::Stick { .. })) {
                 Role::Stick { origin: p }
             } else {
@@ -605,23 +611,33 @@ pub fn touch_system(
                         }
                     }
                 },
-                Role::Hud(t) if hud_tap => match t {
-                    HudTap::Belt(n) => {
-                        let name = if n == 0 { "Belt 0 (keys)".to_string() } else { format!("Belt {n}") };
-                        if let Some(i) = bound(map, &name) {
-                            s.taps.push((i, 2));
+                Role::Hud(t) if hud_tap => {
+                    // Two-tap on the Switch here too: a brush across the belt could otherwise pick
+                    // a weapon on its own. The first tap near the target arms, the next presses.
+                    let arm = !two_tap || s.last_tap.is_some_and(|(p, tt)| now - tt < 0.9 && p.distance(f.pos) < 60.0);
+                    if !arm {
+                        s.last_tap = Some((f.pos, now));
+                    } else {
+                        s.last_tap = None;
+                        match t {
+                            HudTap::Belt(n) => {
+                                let name = if n == 0 { "Belt 0 (keys)".to_string() } else { format!("Belt {n}") };
+                                if let Some(i) = bound(map, &name) {
+                                    s.taps.push((i, 2));
+                                }
+                            }
+                            HudTap::Aug(k) => s.taps.push((Input::Key(k), 2)),
+                            HudTap::Hit => s.open_screen = Some(crate::persona::SCREEN_HEALTH),
+                            HudTap::Compass => s.open_screen = Some(crate::persona::SCREEN_GOALS),
+                            HudTap::Log => s.open_screen = Some(crate::persona::SCREEN_LOGS),
+                            HudTap::Ammo => {
+                                if let Some(i) = bound(map, "Change ammo") {
+                                    s.taps.push((i, 2));
+                                }
+                            }
                         }
                     }
-                    HudTap::Aug(k) => s.taps.push((Input::Key(k), 2)),
-                    HudTap::Hit => s.open_screen = Some(crate::persona::SCREEN_HEALTH),
-                    HudTap::Compass => s.open_screen = Some(crate::persona::SCREEN_GOALS),
-                    HudTap::Log => s.open_screen = Some(crate::persona::SCREEN_LOGS),
-                    HudTap::Ammo => {
-                        if let Some(i) = bound(map, "Change ammo") {
-                            s.taps.push((i, 2));
-                        }
-                    }
-                },
+                }
                 Role::Ui { pressed, long } => {
                     // A tap that never dragged: a click now (press + release over two frames).
                     if !pressed && !long {
@@ -672,8 +688,12 @@ pub fn touch_system(
                     s.fingers[i].role = Role::Look { firing: fire };
                 }
                 Role::Hud(_) if f.travel >= TAP_TRAVEL => {
-                    // Dragging off the HUD: it was meant to move or look.
-                    s.fingers[i].role = if f.start.x < w * 0.5 { Role::Stick { origin: f.start } } else { Role::Look { firing: false } };
+                    // Dragging off the HUD: it was meant to move or look (when those are on).
+                    if !play {
+                        s.fingers[i].role = Role::Idle;
+                    } else {
+                        s.fingers[i].role = if f.start.x < w * 0.5 { Role::Stick { origin: f.start } } else { Role::Look { firing: false } };
+                    }
                 }
                 Role::Button(b) => {
                     if let Some((a, true)) = b.action() {

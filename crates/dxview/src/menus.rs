@@ -1567,7 +1567,7 @@ impl Enhance {
     fn touch_items(items: &mut Vec<Choice>) {
         let rows = touch_rows();
         for (key, label, help, values) in [
-            ("TouchMenu", "Menu Touch", "In menus, a finger on the screen moves the cursor; tap again to press. On to start: picking through the menus this way is quicker than the controls.", vec!["Off", "On"]),
+            ("TouchMenu", "Menu Touch", "In menus and on the HUD, a finger on the screen moves the cursor (a belt slot, an augmentation icon, health, the compass); tap again to press. On to start: picking through the menus this way is quicker than the controls.", vec!["Off", "On"]),
             ("TouchButtons", "On-Screen Buttons", "Out in the game: a move stick on the left half, look and tap on the right, buttons over the belt. Off to start: holding the console can press them by itself, and the controls are quicker.", vec!["Off", "On"]),
             ("TouchLookSpeed", "Touch Look Speed", "How far the view turns for a drag on the right half of the screen.", vec!["1", "2", "3", "4", "5 (Normal)", "6", "7", "8", "9", "10"]),
             ("TouchLookVertical", "Up / Down Look Speed", "How fast the view tilts up and down, against the turn left and right.", vec!["50%", "75%", "100%", "125%", "150%"]),
