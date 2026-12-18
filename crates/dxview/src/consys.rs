@@ -323,21 +323,10 @@ pub struct Play {
     pub forced: bool,
     /// Wait::Decode: how long this line has waited for its recording.
     decode_held: f32,
-    /// Ours: the player skipped a line with the A / Enter press and a selection lies ahead (`ff`): the script
-    /// runs on through every line silently and instantly - no voice, no typing, no decode wait, whoever
-    /// speaks - to the choice, which shows with its options and nothing picked (a press that started before
-    /// the choices appear never picks one: `ff_settle`). The choice is the stop: the player sees the selection
-    /// and takes a row with the next press.
-    ff: bool,
-    /// Ours: with no selection ahead, the press that skipped a line stops the play-out at the next line
-    /// boundary (`advance_stop`): the line isn't started until its own press, so a skip can't run over the
-    /// answer that follows it.
+    /// Ours: the player skipped a line with the A / Enter press: when the script reaches the next line, stop
+    /// there (`Wait::Input`) instead of playing on - one press ends one line, and the next press brings the
+    /// next speaker (NPC or player) up, so a skip never runs over lines the player meant to see or read.
     advance_stop: bool,
-    /// Ours: seconds to keep the selection from being picked (set when a skip fast-forwards to it): the pad's
-    /// A press that skipped is still moving (its Enter tap, and a mouse release a frame later); it must not
-    /// count as the press that picks. Navigation moves the highlight through the settle; a pick waits for a
-    /// fresh press.
-    ff_settle: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1681,9 +1670,7 @@ impl ConState {
             no_played_flag: false,
             forced: std::mem::take(&mut self.force_next),
             decode_held: 0.0,
-            ff: false,
             advance_stop: false,
-            ff_settle: 0.0,
         });
         true
     }
@@ -2078,54 +2065,6 @@ impl ConState {
         }
     }
 
-    /// Whether a Choice event lies ahead of `ev` in the script: the fall-through walk from `ev`, following the
-    /// label jumps (a jump into another conversation counts as yes - it may have its own selection). A skip
-    /// fast-forwards only when there's a selection to land on; a speech with nothing to choose keeps its
-    /// line-by-line play. Each event is walked once, so loops end the search.
-    fn choice_ahead(db: &ConDb, con: usize, ev: Option<usize>) -> bool {
-        let Some(c) = db.cons.get(con) else {
-            return false;
-        };
-        let Some(start) = ev.filter(|e| *e < c.events.len()) else {
-            return false;
-        };
-        let mut seen = vec![false; c.events.len()];
-        let mut stack = vec![start];
-        while let Some(i) = stack.pop() {
-            if seen[i] {
-                continue;
-            }
-            seen[i] = true;
-            let kind = &c.events[i].kind;
-            // Every label the walk could branch to, in every event kind that carries one.
-            let labels: &[String] = match kind {
-                EventKind::CheckFlag { label, .. }
-                | EventKind::CheckPersona { label, .. }
-                | EventKind::TransferObject { fail_label: label, .. }
-                | EventKind::CheckObject { fail_label: label, .. } => std::slice::from_ref(label),
-                EventKind::Random { labels, .. } => labels,
-                EventKind::Jump { label, .. } => std::slice::from_ref(label),
-                _ => &[],
-            };
-            for l in labels {
-                if !l.is_empty() {
-                    if let Some(j) = c.label_index(l) {
-                        stack.push(j);
-                    }
-                }
-            }
-            match kind {
-                EventKind::Choice { .. } => return true,
-                EventKind::Jump { con: Some(_), .. } => return true,
-                // These always branch to a label (pushed above); they don't fall through.
-                EventKind::End | EventKind::Random { .. } => {}
-                _ if i + 1 < c.events.len() => stack.push(i + 1),
-                _ => {}
-            }
-        }
-        false
-    }
-
     fn play_special(&mut self, flags: &mut FlagBase, con: usize, ev: usize) {
         let c = self.db.cons[con].clone();
         let next = if ev + 1 < c.events.len() {
@@ -2218,21 +2157,13 @@ impl ConState {
                     p.name.clear();
                     p.text.clear();
                 }
-                // Ours: the selection ends the fast-forward (even if every choice was filtered out). A
-                // selection a skip brought up opens settled: the pad's A held through the skip is also a
-                // mouse click, whose release lands a frame or two after the choices appear and used to take
-                // the highlighted row before the player saw the list (`ff_settle`). A selection the play
-                // reached on its own keeps the original's behaviour - nothing was skipped to it.
-                let ff_in = std::mem::take(&mut p.ff);
                 if shown.is_empty() {
                     p.ev = next;
                 } else {
-                    if ff_in {
-                        p.ff_settle = 0.35;
-                    }
                     p.choices = shown;
                     p.focus = 0;
                     p.hover_was = None;
+                    p.advance_stop = false;
                     p.wait = Wait::Input;
                     p.restrict = false;
                 }
@@ -2245,19 +2176,14 @@ impl ConState {
                 continued,
                 ..
             } => {
-                // Ours: a skip fast-forwards to the selection. Once the player skipped a line (`ff`), every
-                // further line runs through here instantly and silently - no voice, no typing, no decode wait,
-                // whoever speaks - until the script reaches the Choice event: the selection shows with its
-                // choices and nothing is picked. The choice is the stop; non-line events (goals, notes) run as
-                // ever, they're silent.
-                if self.play.as_ref().unwrap().ff {
-                    self.play.as_mut().unwrap().ev = next;
-                    return;
-                }
-                // Ours: the line after a skip (no selection ahead) waits for its own press: it isn't started
-                // - no voice, no text change, the skipped line stays on screen - until the player presses.
-                if std::mem::take(&mut self.play.as_mut().unwrap().advance_stop) {
+                // Ours: a skip stops at the line boundary. The press that skipped a line set `advance_stop`;
+                // the next line isn't started (no voice, no text change, the skipped line stays on screen)
+                // until the player presses again - so one press ends one sentence, and the NPC's line and
+                // the player's answer can't be missed in one go. A choice event isn't a line: a skip that
+                // reaches one shows it as ever, and the press is spent (it can't pick a choice it brought up).
+                if self.play.as_ref().unwrap().advance_stop {
                     let p = self.play.as_mut().unwrap();
+                    p.advance_stop = false;
                     p.wait = Wait::Input;
                     p.restrict = false;
                     return;
@@ -2448,30 +2374,17 @@ impl ConState {
     }
 
     /// ConPlay.Tick: one frame of the play-out (timers, the player's presses, choices). Extracted from the
-    /// world system so the skip rules have a test: a skip fast-forwards the script to the selection (`ff`),
-    /// and the press that reaches a fresh choice never picks it (`ff_settle`).
+    /// world system so the skip rule has a test: one press ends one line and stops (`advance_stop`), and the
+    /// press that reaches a fresh choice never picks it.
     fn tick_play(&mut self, dt: f32, input: &ConInput, mouse_dy: f32, fl: &mut FlagBase) {
         use std::sync::atomic::Ordering::Relaxed;
-        // Whether a selection still lies ahead of the play: computed before `p` borrows `play` (the scan
-        // reads `db`). A skip fast-forwards to it when there is one, and stops at the line boundary when not.
-        let ahead = self
-            .play
-            .as_ref()
-            .is_some_and(|p| Self::choice_ahead(&self.db, p.con, p.ev));
         let Some(p) = self.play.as_mut() else { return };
         let interactive = !p.first_person && !p.restrict;
         match p.wait {
             Wait::Speech(t) => {
                 let t = t - dt;
                 if interactive && (input.advance || input.click) {
-                    // Ours: with a selection ahead the press skips the whole rest of the speech to it (`ff`),
-                    // which shows with its choices, nothing picked; with none ahead it ends this line and
-                    // stops at the boundary (`advance_stop`).
-                    if ahead {
-                        p.ff = true;
-                    } else {
-                        p.advance_stop = true;
-                    }
+                    p.advance_stop = true;
                     self.play_next();
                 } else {
                     p.wait = if t <= 0.0 {
@@ -2497,11 +2410,7 @@ impl ConState {
                 let skip = interactive && (input.advance || input.click);
                 if skip || t <= 0.0 {
                     if skip {
-                        if ahead {
-                            p.ff = true;
-                        } else {
-                            p.advance_stop = true;
-                        }
+                        p.advance_stop = true;
                     }
                     self.play_next();
                 } else {
@@ -2509,9 +2418,6 @@ impl ConState {
                 }
             }
             Wait::Input => {
-                if p.ff_settle > 0.0 {
-                    p.ff_settle -= dt;
-                }
                 if !p.choices.is_empty() {
                     let n = p.choices.len();
                     let hover = HOVER.lock().ok().and_then(|h| *h).filter(|&i| i < n);
@@ -2529,23 +2435,17 @@ impl ConState {
                         }
                     }
                     // A click picks the choice under the pointer (anywhere else does nothing); Enter picks the
-                    // highlighted one. Ours: the selection opens settled. The pad's A that skipped to it is
-                    // still moving - held, it is also a mouse click whose release lands a frame or two after
-                    // the choices appear, and its Enter tap right behind that: either used to take the
-                    // highlighted row before the player saw the list. For `ff_settle` seconds after a fresh
-                    // selection no press picks (click, Enter or hotkey); the highlight still moves, and the
-                    // next press after the settle takes a row.
-                    if p.ff_settle <= 0.0 {
-                        if let Some(k) = input.pick.filter(|&k| k < n) {
-                            p.focus = k;
-                            self.choose(fl, k);
-                        } else if let Some(k) = hover.filter(|_| input.click) {
-                            p.focus = k;
-                            self.choose(fl, k);
-                        } else if (input.click && !CURSOR_FREED.load(Relaxed)) || keys_enter(input) {
-                            let f = p.focus;
-                            self.choose(fl, f);
-                        }
+                    // highlighted one. Ours: a press spent getting here can't pick: the choice event clears
+                    // `advance_stop`, and this same frame's input was already spent in the Speech / Text arm.
+                    if let Some(k) = input.pick.filter(|&k| k < n) {
+                        p.focus = k;
+                        self.choose(fl, k);
+                    } else if let Some(k) = hover.filter(|_| input.click) {
+                        p.focus = k;
+                        self.choose(fl, k);
+                    } else if (input.click && !CURSOR_FREED.load(Relaxed)) || keys_enter(input) {
+                        let f = p.focus;
+                        self.choose(fl, f);
                     }
                 } else if input.advance || input.click {
                     // A line already shown (no choices): the press brings the next one up, playing.
@@ -4134,47 +4034,37 @@ mod tests {
         st.play_step(fl);
     }
 
-    /// Skipping Paul's speech fast-forwards the whole speaker's block to the selection: one A / Enter press
-    /// during his lines runs them through silently to the choice, which shows with its options and nothing
-    /// picked - so the player sees the selection instead of having the highlighted one taken. Then it's pickable.
-    /// MeetPaul: several voiced lines, then the weapon choice.
+    /// Skipping a spoken line stops at the line boundary: one A / Enter press ends the current line and the
+    /// next speaker (NPC or player) doesn't start until another press - so a skip can't run over the answer,
+    /// and the press that lands on a fresh choice never picks it. MeetPaul: several voiced lines, then a choice.
     #[test]
-    fn skipping_speech_lands_on_the_selection_unpicked() {
+    fn skipping_a_line_stops_at_the_boundary() {
         let Some(mut st) = state() else { return };
         let mut fl = FlagBase::default();
         assert!(st.start_conversation(&mut fl, Who::Actor(7), Invoke::Frob, None));
-        // Run (no presses) until one of Paul's lines is playing and skippable (its timer ran out). MeetPaul
-        // opens with JC's line, so this waits past that.
-        for _ in 0..600 {
+        // Run (no presses) until a voiced line is playing and skippable (its timer ran out: not restricted).
+        for _ in 0..400 {
             frame(&mut st, &mut fl, false);
             let p = st.play.as_ref().unwrap();
-            if matches!(p.wait, Wait::Speech(_) | Wait::Text(_))
-                && !p.restrict
-                && !p.text.is_empty()
-                && p.speaker == Some(Who::Actor(7))
-            {
-                break;
+            match p.wait {
+                Wait::Speech(_) | Wait::Text(_) if !p.restrict && !p.text.is_empty() => break,
+                Wait::Input if p.choices.is_empty() && !p.text.is_empty() => break,
+                _ => {}
             }
         }
-        let p = st.play.as_ref().unwrap();
-        assert!(!p.text.is_empty() && p.choices.is_empty(), "not mid-speech");
-        assert_eq!(p.speaker, Some(Who::Actor(7)), "not Paul's line: {:?}", p.speaker);
-        // One skip press: the rest of Paul's speech fast-forwards to the choice in this same press.
+        let shown = st.play.as_ref().unwrap().text.clone();
+        assert!(!shown.is_empty(), "no line reached");
+        // One skip press.
         frame(&mut st, &mut fl, true);
-        let p = st.play.as_ref().expect("still playing after the skip");
-        assert_eq!(p.wait, Wait::Input, "not waiting on the choice: {:?}", p.wait);
-        assert_eq!(p.choices.len(), 3, "the skip didn't reach the selection: {:?}", p.choices);
-        assert_eq!(p.focus, 0, "the press moved the highlight");
-        // A deliberate second press, after the settle window the fresh selection opens with, picks the
-        // highlighted row.
-        for _ in 0..10 {
+        // Let time pass with no further press: the play must sit at the boundary showing the SAME line, not
+        // start the next speaker or pick a choice.
+        for _ in 0..40 {
             frame(&mut st, &mut fl, false);
         }
-        assert!(st.gives.is_empty(), "the selection picked an option on its own");
-        frame(&mut st, &mut fl, true);
-        // The chosen line plays out (the follow-up chain runs over frames, as meet_paul's run does).
-        run(&mut st, &mut fl);
-        assert!(!st.gives.is_empty(), "the follow-up press didn't pick");
+        let p = st.play.as_ref().expect("conversation still playing after a skip");
+        assert_eq!(p.text, shown, "the skip ran on into the next line");
+        assert!(p.choices.is_empty(), "the skip landed on and kept a choice");
+        assert!(matches!(p.wait, Wait::Input), "not waiting at the line boundary: {:?}", p.wait);
     }
 
     #[test]
