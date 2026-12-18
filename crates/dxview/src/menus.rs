@@ -5024,9 +5024,23 @@ fn release_and_wheel(cx: &mut InCx, wheel: &mut MessageReader<MouseWheel>) {
     }
 }
 
+/// Whether this frame's merged Escape comes from the pad's B rather than the keyboard, and so should back the
+/// window stack out one level: the pad injects Escape into the merged keys only (`typed` is the physical
+/// keyboard's presses). On the logo map or after death, where the main menu is the only thing there, B can
+/// leave a screen but can't empty the stack (`request_close_all`'s rule).
+fn pad_escape_press(typed: &[(KeyCode, Option<String>)], pressed_escape: bool, depth: usize) -> bool {
+    pressed_escape
+        && !typed.iter().any(|(k, _)| *k == KeyCode::Escape)
+        && (depth > 1 || (!intro_map() && !DEAD.load(Ordering::Relaxed)))
+}
+
 /// The keys typed this frame, until one closes the window.
 fn typed_keys(cx: &mut InCx) {
     let typed = cx.binds.typed.clone();
+    // The pad's B reaches the menus as Escape in the merged keys: feed it into the same window pass so B backs
+    // out one window (Settings > Display back to Settings, the main menu back to the game). Plus's
+    // close-everything ran ahead of this pass; when it did, `acts` holds the PopAll and this stands down.
+    let pad_escape = pad_escape_press(&typed, cx.binds.keys.just_pressed(KeyCode::Escape), cx.st.stack.len());
     for (k, text) in &typed {
         if cx.acts.iter().any(|a| matches!(a, Act::Pop | Act::PopAll)) {
             break;
@@ -5035,6 +5049,9 @@ fn typed_keys(cx: &mut InCx) {
             continue;
         }
         menu_key(cx, k);
+    }
+    if pad_escape && !cx.acts.iter().any(|a| matches!(a, Act::Pop | Act::PopAll)) {
+        menu_key(cx, &KeyCode::Escape);
     }
 }
 
@@ -8463,6 +8480,27 @@ fn draw_mp_chars(u: &mut Ui<W>, c: &mut MpChars, cx: i32, cy: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pad's B (Escape in the merged keys, absent from the keyboard's `typed`) backs the stack out one
+    /// level, a keyboard Escape doesn't double-pop, and on the logo map B can't empty the stack (the title
+    /// menu is the only thing there).
+    #[test]
+    fn pad_escape_backs_one_window_not_the_stack() {
+        let escape = || vec![(KeyCode::Escape, None)];
+        let was = MISSION.swap(0, Ordering::Relaxed);
+        // In a normal map (menu mission 0): pad Escape pops at any depth.
+        assert!(pad_escape_press(&[], true, 3));
+        assert!(pad_escape_press(&[], true, 1));
+        // A physical Escape already in `typed` is handled by the key loop; the pad pass stands down.
+        assert!(!pad_escape_press(&escape(), true, 3));
+        // No Escape this frame: nothing.
+        assert!(!pad_escape_press(&[], false, 3));
+        // The logo map: a screen still closes, but the main menu can't be popped away.
+        MISSION.store(-1, Ordering::Relaxed);
+        assert!(pad_escape_press(&[], true, 2));
+        assert!(!pad_escape_press(&[], true, 1));
+        MISSION.store(was, Ordering::Relaxed);
+    }
 
     /// MENU_PREVIEW=<dir> HUD_GAME=<root> cargo test -p dxview preview_menus -- --nocapture
     #[test]
