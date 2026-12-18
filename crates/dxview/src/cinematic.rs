@@ -815,8 +815,7 @@ pub fn cinematic_system(
     // uc: MissionIntro.InitStateMachine
     // MissionIntro: FirstFrame starts the Intro conversation (forced); Timer sends the player on once it's played.
     if c.intro {
-        if !c.intro_started
-            && !c.intro_started && crate::consys::lock().is_some() && !crate::loader::settling() {
+        if !c.intro_started && crate::consys::lock().is_some() && !crate::loader::settling() {
                 // InitStateMachine / FirstFrame: every flag deleted, PlayerTraveling set.
                 flags.0 = Default::default();
                 flags.0.set("PlayerTraveling", imsim_core::flags::FlagValue::Bool(true), 0);
