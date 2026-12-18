@@ -621,11 +621,19 @@ pub fn outputs(key_map: &[Input], dt: f32, ui: bool, snap_ok: bool) -> PadOut {
     let suppressed = h.suppress.clone();
     let held = |b: PadBtn| f.held.contains(&b) && !suppressed.contains(&b);
     let just = |b: PadBtn| f.just.contains(&b) && !suppressed.contains(&b);
-    // A conversation's choices take either face button: the bottom one (A on an Xbox pad, B on a Switch) and the right
-    // one (B, or A on a Switch) both pick the highlighted choice, as both go on to the next line (below), so no button
-    // skips the lines while the other picks the choices.
+    // A conversation's choices take either face button: the bottom one (A on an Xbox pad, B on a Switch) and the
+    // one (B, or A on a Switch) both pick the highlighted choice, as both go on to the next line (below), so no
+    // button skips the lines while the other picks the choices. Ours: while a third-person conversation is up
+    // (speech or a selection), a face button is one conversation press - an Enter tap - and nothing else: the
+    // pad-as-a-mouse also holds mouse-Left for A and Escape for B, and the conversation changes state under the
+    // held button (speech to selection, selection back to speech), so the merged mouse button released as a
+    // click a frame or two late - it took the choice that had just appeared, and after a pick it skipped the
+    // answer two frames into its recording: voice cut, the conversation ending. Enter does both jobs in one
+    // press: it ends a line and takes the highlighted row. A screen opened over the conversation (inventory,
+    // computer) is a screen again: the pad works there as a mouse, as ever.
     let choosing = crate::consys::choosing();
-    if ui && choosing && (just(PadBtn::South) || just(PadBtn::East)) {
+    let talking = crate::consys::third_person() && !crate::inventory_screen::screen_open();
+    if ui && (choosing || talking) && (just(PadBtn::South) || just(PadBtn::East)) {
         h.taps.push((Input::Key(KeyCode::Enter), 2));
     }
     if ui {
@@ -633,7 +641,7 @@ pub fn outputs(key_map: &[Input], dt: f32, ui: bool, snap_ok: bool) -> PadOut {
         // D-pad arrows, right stick scroll.
         let speed = 900.0 * (0.4 + 0.6 * f.ls.length());
         out.cursor = Vec2::new(f.ls.x, -f.ls.y) * speed * dt;
-        if held(PadBtn::South) && !choosing {
+        if held(PadBtn::South) && !talking {
             out.inputs.push(Input::Mouse(MouseButton::Left));
         }
         // Ours: with Dialogue Hotkeys on, conversation choices 1-4 are X / Y / LB / RB (A still takes the
