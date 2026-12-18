@@ -162,7 +162,20 @@ pub fn prompts_system(
         let text_only = notes && !pad;
         let w = if text_only { font.width(items[0].1) + 14 } else { bar_width(&items, &font) };
         let h = 19;
-        let pos = Vec2::new((win.width() - w as f32 * k) / 2.0, win.height() - (h as f32 + 6.0) * k);
+        let mut y = win.height() - (h as f32 + 6.0) * k;
+        // A conversation's choices are drawn in the lower letterbox, which reaches the bottom of the screen: the
+        // bar goes above it (the letterbox's top, which the HUD stores as it draws) so it never sits over the
+        // options.
+        if crate::consys::third_person() {
+            let low = crate::conui::LOWER_Y.load(Ordering::Relaxed);
+            if low > 0 {
+                // The HUD places its windows at UI units x s / scale_factor (classic_hud.rs place_window).
+                let hudk = s as f32 / win.scale_factor();
+                let top = low as f32 * hudk - (h as f32 + 4.0) * k;
+                y = y.min(top);
+            }
+        }
+        let pos = Vec2::new((win.width() - w as f32 * k) / 2.0, y);
         let key = hash(&format!("{items:?}{kind:?}{s}{d}{w}{}{text_only}", win.width()));
         if key != *hint_key || hint.is_empty() {
             *hint_key = key;
