@@ -323,6 +323,10 @@ pub struct Play {
     pub forced: bool,
     /// Wait::Decode: how long this line has waited for its recording.
     decode_held: f32,
+    /// Ours: the player skipped a line with the A / Enter press: when the script reaches the next line, stop
+    /// there (`Wait::Input`) instead of playing on - one press ends one line, and the next press brings the
+    /// next speaker (NPC or player) up, so a skip never runs over lines the player meant to see or read.
+    advance_stop: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1666,6 +1670,7 @@ impl ConState {
             no_played_flag: false,
             forced: std::mem::take(&mut self.force_next),
             decode_held: 0.0,
+            advance_stop: false,
         });
         true
     }
@@ -2158,6 +2163,7 @@ impl ConState {
                     p.choices = shown;
                     p.focus = 0;
                     p.hover_was = None;
+                    p.advance_stop = false;
                     p.wait = Wait::Input;
                     p.restrict = false;
                 }
@@ -2170,6 +2176,18 @@ impl ConState {
                 continued,
                 ..
             } => {
+                // Ours: a skip stops at the line boundary. The press that skipped a line set `advance_stop`;
+                // the next line isn't started (no voice, no text change, the skipped line stays on screen)
+                // until the player presses again - so one press ends one sentence, and the NPC's line and
+                // the player's answer can't be missed in one go. A choice event isn't a line: a skip that
+                // reaches one shows it as ever, and the press is spent (it can't pick a choice it brought up).
+                if self.play.as_ref().unwrap().advance_stop {
+                    let p = self.play.as_mut().unwrap();
+                    p.advance_stop = false;
+                    p.wait = Wait::Input;
+                    p.restrict = false;
+                    return;
+                }
                 // Ours: hold the line until its recording is decoded (Wait::Decode).
                 if sound_id >= 0 {
                     if let Some(path) = self.speech_path(con, sound_id) {
@@ -2352,6 +2370,105 @@ impl ConState {
             p.cam.set_actors(a, b);
             p.cam.setup_fallback();
             p.setup_initial = true;
+        }
+    }
+
+    /// ConPlay.Tick: one frame of the play-out (timers, the player's presses, choices). Extracted from the
+    /// world system so the skip rule has a test: one press ends one line and stops (`advance_stop`), and the
+    /// press that reaches a fresh choice never picks it.
+    fn tick_play(&mut self, dt: f32, input: &ConInput, mouse_dy: f32, fl: &mut FlagBase) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some(p) = self.play.as_mut() else { return };
+        let interactive = !p.first_person && !p.restrict;
+        match p.wait {
+            Wait::Speech(t) => {
+                let t = t - dt;
+                if interactive && (input.advance || input.click) {
+                    p.advance_stop = true;
+                    self.play_next();
+                } else {
+                    p.wait = if t <= 0.0 {
+                        Wait::Pause(0.5)
+                    } else {
+                        Wait::Speech(t)
+                    };
+                    if t <= 0.0 {
+                        p.restrict = true;
+                    }
+                }
+            }
+            Wait::Pause(t) => {
+                let t = t - dt;
+                if t <= 0.0 {
+                    self.play_next();
+                } else {
+                    p.wait = Wait::Pause(t);
+                }
+            }
+            Wait::Text(t) => {
+                let t = t - dt;
+                let skip = interactive && (input.advance || input.click);
+                if skip || t <= 0.0 {
+                    if skip {
+                        p.advance_stop = true;
+                    }
+                    self.play_next();
+                } else {
+                    p.wait = Wait::Text(t);
+                }
+            }
+            Wait::Input => {
+                if !p.choices.is_empty() {
+                    let n = p.choices.len();
+                    let hover = HOVER.lock().ok().and_then(|h| *h).filter(|&i| i < n);
+                    p.focus = step_focus(p.focus, n, input.up, input.down, hover, p.hover_was);
+                    p.hover_was = hover;
+                    if hover.is_none() && mouse_dy.abs() > 0.0 && !CURSOR_FREED.load(Relaxed) {
+                        let acc = MOUSE_ACC.lock().map(|mut a| {
+                            *a += mouse_dy;
+                            let steps = (*a / 24.0) as i32;
+                            *a -= steps as f32 * 24.0;
+                            steps
+                        });
+                        if let Ok(steps) = acc {
+                            p.focus = (p.focus as i32 + steps).clamp(0, n as i32 - 1) as usize;
+                        }
+                    }
+                    // A click picks the choice under the pointer (anywhere else does nothing); Enter picks the
+                    // highlighted one. Ours: a press spent getting here can't pick: the choice event clears
+                    // `advance_stop`, and this same frame's input was already spent in the Speech / Text arm.
+                    if let Some(k) = input.pick.filter(|&k| k < n) {
+                        p.focus = k;
+                        self.choose(fl, k);
+                    } else if let Some(k) = hover.filter(|_| input.click) {
+                        p.focus = k;
+                        self.choose(fl, k);
+                    } else if (input.click && !CURSOR_FREED.load(Relaxed)) || keys_enter(input) {
+                        let f = p.focus;
+                        self.choose(fl, f);
+                    }
+                } else if input.advance || input.click {
+                    // A line already shown (no choices): the press brings the next one up, playing.
+                    self.play_next();
+                }
+            }
+            Wait::Closing => {
+                p.win_pos -= dt / 0.6;
+                // Forced play (the intro): ConWindowActive's movePeriod is 0, it closes at once (it was held
+                // open forever - win_pos is pinned to 1 below - so the intro never ended).
+                if p.win_pos <= 0.0 || p.forced {
+                    self.finish_play(fl, false);
+                }
+            }
+            Wait::Decode => {
+                p.decode_held += dt;
+                p.wait = Wait::Process;
+                // A cut scene's cameras wait with the line (cinematic.rs).
+                if p.forced {
+                    DECODE_HOLD_AT.store(CON_FRAME.load(Relaxed), Relaxed);
+                }
+            }
+            Wait::Process => {}
         }
     }
 
@@ -3256,92 +3373,8 @@ pub fn consys_system(
         } else if !first && (!inv_actor.alive || ph.dead) {
             st.finish_play(fl, false);
         }
-        if let Some(p) = st.play.as_mut() {
-            p.started += 0.0;
-            let interactive = !p.first_person && !p.restrict;
-            match p.wait {
-                Wait::Speech(t) => {
-                    let t = t - dt;
-                    if interactive && (input.advance || input.click) {
-                        st.play_next();
-                    } else {
-                        p.wait = if t <= 0.0 {
-                            Wait::Pause(0.5)
-                        } else {
-                            Wait::Speech(t)
-                        };
-                        if t <= 0.0 {
-                            p.restrict = true;
-                        }
-                    }
-                }
-                Wait::Pause(t) => {
-                    let t = t - dt;
-                    if t <= 0.0 {
-                        st.play_next();
-                    } else {
-                        p.wait = Wait::Pause(t);
-                    }
-                }
-                Wait::Text(t) => {
-                    let t = t - dt;
-                    if (interactive && (input.advance || input.click)) || t <= 0.0 {
-                        st.play_next();
-                    } else {
-                        p.wait = Wait::Text(t);
-                    }
-                }
-                Wait::Input => {
-                    if !p.choices.is_empty() {
-                        let n = p.choices.len();
-                        let hover = HOVER.lock().ok().and_then(|h| *h).filter(|&i| i < n);
-                        p.focus = step_focus(p.focus, n, input.up, input.down, hover, p.hover_was);
-                        p.hover_was = hover;
-                        if hover.is_none() && mouse_dy.abs() > 0.0 && !CURSOR_FREED.load(std::sync::atomic::Ordering::Relaxed) {
-                            let acc = MOUSE_ACC.lock().map(|mut a| {
-                                *a += mouse_dy;
-                                let steps = (*a / 24.0) as i32;
-                                *a -= steps as f32 * 24.0;
-                                steps
-                            });
-                            if let Ok(steps) = acc {
-                                p.focus = (p.focus as i32 + steps).clamp(0, n as i32 - 1) as usize;
-                            }
-                        }
-                        // A click picks the choice under the pointer (anywhere else does nothing); Enter picks the
-                        // highlighted one.
-                        if let Some(k) = input.pick.filter(|&k| k < n) {
-                            p.focus = k;
-                            st.choose(fl, k);
-                        } else if let Some(k) = hover.filter(|_| input.click) {
-                            p.focus = k;
-                            st.choose(fl, k);
-                        } else if (input.click && !CURSOR_FREED.load(std::sync::atomic::Ordering::Relaxed)) || keys_enter(&input) {
-                            let f = p.focus;
-                            st.choose(fl, f);
-                        }
-                    } else if input.advance || input.click {
-                        st.play_next();
-                    }
-                }
-                Wait::Closing => {
-                    p.win_pos -= dt / 0.6;
-                    // Forced play (the intro): ConWindowActive's movePeriod is 0, it closes at once (it was held
-                    // open forever - win_pos is pinned to 1 below - so the intro never ended).
-                    if p.win_pos <= 0.0 || p.forced {
-                        st.finish_play(fl, false);
-                    }
-                }
-                Wait::Decode => {
-                    p.decode_held += dt;
-                    p.wait = Wait::Process;
-                    // A cut scene's cameras wait with the line (cinematic.rs).
-                    if p.forced {
-                        DECODE_HOLD_AT.store(CON_FRAME.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
-                    }
-                }
-                Wait::Process => {}
-            }
+        if st.play.is_some() {
+            st.tick_play(dt, &input, mouse_dy, fl);
         }
         if let Some(p) = st.play.as_mut() {
             if p.forced {
@@ -3984,6 +4017,54 @@ mod tests {
         assert!(fl.get_bool("M01MoleBoughtDarts"));
         assert_eq!(st.credits, 450);
         assert_eq!(st.gives.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), vec!["AmmoDart"]);
+    }
+
+    /// One world frame of the play-out: what con_system does (tick_play, then the letterbox, then play_step).
+    fn frame(st: &mut ConState, fl: &mut FlagBase, advance: bool) {
+        let input = ConInput {
+            advance,
+            ..Default::default()
+        };
+        st.tick_play(0.05, &input, 0.0, fl);
+        if let Some(p) = st.play.as_mut() {
+            if !p.first_person && p.wait != Wait::Closing {
+                p.win_pos = (p.win_pos + 0.05 / 0.6).min(1.0);
+            }
+        }
+        st.play_step(fl);
+    }
+
+    /// Skipping a spoken line stops at the line boundary: one A / Enter press ends the current line and the
+    /// next speaker (NPC or player) doesn't start until another press - so a skip can't run over the answer,
+    /// and the press that lands on a fresh choice never picks it. MeetPaul: several voiced lines, then a choice.
+    #[test]
+    fn skipping_a_line_stops_at_the_boundary() {
+        let Some(mut st) = state() else { return };
+        let mut fl = FlagBase::default();
+        assert!(st.start_conversation(&mut fl, Who::Actor(7), Invoke::Frob, None));
+        // Run (no presses) until a voiced line is playing and skippable (its timer ran out: not restricted).
+        for _ in 0..400 {
+            frame(&mut st, &mut fl, false);
+            let p = st.play.as_ref().unwrap();
+            match p.wait {
+                Wait::Speech(_) | Wait::Text(_) if !p.restrict && !p.text.is_empty() => break,
+                Wait::Input if p.choices.is_empty() && !p.text.is_empty() => break,
+                _ => {}
+            }
+        }
+        let shown = st.play.as_ref().unwrap().text.clone();
+        assert!(!shown.is_empty(), "no line reached");
+        // One skip press.
+        frame(&mut st, &mut fl, true);
+        // Let time pass with no further press: the play must sit at the boundary showing the SAME line, not
+        // start the next speaker or pick a choice.
+        for _ in 0..40 {
+            frame(&mut st, &mut fl, false);
+        }
+        let p = st.play.as_ref().expect("conversation still playing after a skip");
+        assert_eq!(p.text, shown, "the skip ran on into the next line");
+        assert!(p.choices.is_empty(), "the skip landed on and kept a choice");
+        assert!(matches!(p.wait, Wait::Input), "not waiting at the line boundary: {:?}", p.wait);
     }
 
     #[test]
