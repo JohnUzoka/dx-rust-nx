@@ -423,6 +423,46 @@ pub fn third_person() -> bool {
         .is_some_and(|s| s.play.as_ref().is_some_and(|p| !p.first_person))
 }
 
+/// Test-only (gamepad.rs): stand up a third-person conversation play on the installed state, so
+/// `third_person` answers true and the pad treats a face button as a conversation press.
+#[cfg(test)]
+pub(crate) fn test_third_person_on() {
+    if let Some(st) = lock().as_mut() {
+        st.play = Some(Play {
+            con: 0,
+            invoke: Who::Actor(1),
+            ev: None,
+            first_person: false,
+            passive: false,
+            wait: Wait::Speech(100.0),
+            name: String::new(),
+            text: "test line".into(),
+            player_line: false,
+            choices: Vec::new(),
+            focus: 0,
+            hover_was: None,
+            speaker: None,
+            speaking_to: None,
+            initial_radius: 0.0,
+            radius: 0.0,
+            sound_owner: None,
+            lip: None,
+            history: None,
+            win_pos: 1.0,
+            restrict: false,
+            started: 0.0,
+            cam: ConCamera::default(),
+            pending_cam: None,
+            setup_initial: false,
+            last_len: 0,
+            ending: false,
+            no_played_flag: false,
+            forced: false,
+            decode_held: 0.0,
+        });
+    }
+}
+
 /// consys_system's frames, and the one a cut scene's line last waited for its recording in (Wait::Decode).
 static CON_FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static DECODE_HOLD_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);

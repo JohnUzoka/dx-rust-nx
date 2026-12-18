@@ -618,30 +618,37 @@ pub fn outputs(key_map: &[Input], dt: f32, ui: bool, snap_ok: bool) -> PadOut {
         h.suppress.extend(f.held.iter().copied());
     }
     h.suppress.retain(|b| f.held.contains(b));
+    // Ours: during a third-person conversation a face button is one conversation press, whoever holds the
+    // cursor: it taps Enter (a line's end, and the highlighted row when the options are up) and the
+    // button's bound game action - Jump / swim up for A, Crouch / swim down for B - is suppressed for the
+    // rest of the hold, from the press frame itself. It wasn't: both fired. consys counts Enter AND Space as
+    // "go on", so one A press advanced twice - Space skipped Paul's line (and the play ran on to the fresh
+    // selection) and the tap's Enter a frame or two later took the highlighted weapon before the list was
+    // ever seen; after a pick, the same double skipped the answer two frames into its recording (voice cut,
+    // the conversation ending). One press, one advance. A screen opened over the conversation (inventory,
+    // computer) is a screen again: the pad works there as a mouse, as ever.
+    let talking = crate::consys::third_person() && !crate::inventory_screen::screen_open();
+    if talking {
+        for b in [PadBtn::South, PadBtn::East] {
+            if f.just.contains(&b) {
+                h.taps.push((Input::Key(KeyCode::Enter), 2));
+                h.suppress.push(b);
+            }
+        }
+    }
     let suppressed = h.suppress.clone();
     let held = |b: PadBtn| f.held.contains(&b) && !suppressed.contains(&b);
     let just = |b: PadBtn| f.just.contains(&b) && !suppressed.contains(&b);
     // A conversation's choices take either face button: the bottom one (A on an Xbox pad, B on a Switch) and the
-    // one (B, or A on a Switch) both pick the highlighted choice, as both go on to the next line (below), so no
-    // button skips the lines while the other picks the choices. Ours: while a third-person conversation is up
-    // (speech or a selection), a face button is one conversation press - an Enter tap - and nothing else: the
-    // pad-as-a-mouse also holds mouse-Left for A and Escape for B, and the conversation changes state under the
-    // held button (speech to selection, selection back to speech), so the merged mouse button released as a
-    // click a frame or two late - it took the choice that had just appeared, and after a pick it skipped the
-    // answer two frames into its recording: voice cut, the conversation ending. Enter does both jobs in one
-    // press: it ends a line and takes the highlighted row. A screen opened over the conversation (inventory,
-    // computer) is a screen again: the pad works there as a mouse, as ever.
+    // one (B, or A on a Switch) both pick the highlighted choice, as both go on to the next line (above), so no
+    // button skips the lines while the other picks the choices.
     let choosing = crate::consys::choosing();
-    let talking = crate::consys::third_person() && !crate::inventory_screen::screen_open();
-    if ui && (choosing || talking) && (just(PadBtn::South) || just(PadBtn::East)) {
-        h.taps.push((Input::Key(KeyCode::Enter), 2));
-    }
     if ui {
         // The pad as a mouse: left stick cursor (with acceleration), A click, X right click, B / Start Escape,
         // D-pad arrows, right stick scroll.
         let speed = 900.0 * (0.4 + 0.6 * f.ls.length());
         out.cursor = Vec2::new(f.ls.x, -f.ls.y) * speed * dt;
-        if held(PadBtn::South) && !talking {
+        if held(PadBtn::South) && !choosing {
             out.inputs.push(Input::Mouse(MouseButton::Left));
         }
         // Ours: with Dialogue Hotkeys on, conversation choices 1-4 are X / Y / LB / RB (A still takes the
@@ -744,10 +751,6 @@ pub fn outputs(key_map: &[Input], dt: f32, ui: bool, snap_ok: bool) -> PadOut {
         return out;
     }
     h.scroll_acc = 0.0;
-    // A conversation's lines: either face button goes on (Enter), whatever Jump and Crouch are bound to.
-    if crate::consys::third_person() && (just(PadBtn::South) || just(PadBtn::East)) {
-        h.taps.push((Input::Key(KeyCode::Enter), 2));
-    }
     // In play a touchpad flick turns the belt (like the mouse wheel).
     let t = crate::dualsense::take_touch();
     out.scroll += -(t.swipe as f32);
@@ -1054,6 +1057,35 @@ mod tests {
         let down: Vec<bool> = frames.iter().map(|f| f.contains(&inventory)).collect();
         let presses = (0..down.len()).filter(|&i| down[i] && (i == 0 || !down[i - 1])).count();
         assert_eq!(presses, 1, "Inventory key down per frame: {down:?}");
+    }
+
+    #[test]
+    fn a_conversation_press_advances_once() {
+        let _pad = PAD.lock().unwrap_or_else(|e| e.into_inner());
+        *HOLD.lock().unwrap() = None;
+        let keys: Vec<Input> = ACTIONS.iter().map(|a| a.1).collect();
+        let jump = bound(&keys, "Jump / swim up").unwrap();
+        let enter = Input::Key(KeyCode::Enter);
+        // A third-person conversation is up (Paul talking, cursor locked, the pad in play mode).
+        let mut classes = unreal_pkg::classes::ClassDb::open(std::path::Path::new("/nonexistent-System"));
+        crate::consys::install_test_state(&mut classes, Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        crate::consys::test_third_person_on();
+        // One A press held for four frames. The play must see one conversation advance: the Enter tap (held
+        // two frames, one press to the merged input), and never the bound Jump / swim up as well. It used to
+        // get both - consys counts Enter AND Space as "go on", so the Space on the press frame skipped Paul's
+        // line (the play ran on to the fresh selection) and the tap's Enter a frame later took the
+        // highlighted weapon before the list was ever seen.
+        let mut frames = vec![frame_out(&keys, &[PadBtn::South], &[PadBtn::South], false)];
+        frames.extend((0..3).map(|_| frame_out(&keys, &[PadBtn::South], &[], false)));
+        frames.push(frame_out(&keys, &[], &[], false));
+        assert!(frames.iter().all(|f| !f.contains(&jump)), "A jumped as it spoke: {frames:?}");
+        let down: Vec<bool> = frames.iter().map(|f| f.contains(&enter)).collect();
+        let presses = (0..down.len()).filter(|&i| down[i] && (i == 0 || !down[i - 1])).count();
+        assert_eq!(presses, 1, "conversation presses in one A hold: {down:?}");
+        // Outside a conversation A is the jump again.
+        crate::consys::reset_level();
+        assert!(frame_out(&keys, &[PadBtn::South], &[PadBtn::South], false).contains(&jump), "A stopped jumping");
+        crate::consys::reset_level();
     }
 
     #[test]
